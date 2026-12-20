@@ -1,0 +1,26 @@
+[package]
+name = "meridian-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Meridian domain core: files, media metadata, queues, downloads and persistence."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+url.workspace = true
+unicode-normalization.workspace = true
+sqlx.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

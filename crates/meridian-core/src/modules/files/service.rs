@@ -1,0 +1,163 @@
+//! `AppService` methods for the file module.
+
+use crate::error::CoreError;
+use crate::models::{
+    AccessScope, DirListing, FileFacets, FileListing, FileTagsResponse, SearchResponse,
+};
+use crate::modules::files::access::{self, AccessContext};
+use crate::modules::files::{listing, tags};
+use crate::service::AppService;
+use std::path::PathBuf;
+
+impl AppService {
+    pub(crate) fn access_context(&self, scope: AccessScope) -> AccessContext {
+        let remote_roots = self
+            .inner
+            .remote_roots
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        AccessContext::new(
+            scope,
+            self.inner.root.clone(),
+            access::primary_display_name(&self.inner.root),
+            remote_roots,
+        )
+    }
+
+    pub async fn list_files(
+        &self,
+        rel: &str,
+        sort: Option<&str>,
+        tag: Option<&str>,
+        author: Option<&str>,
+    ) -> Result<FileListing, CoreError> {
+        self.list_files_scoped(AccessScope::Remote, rel, sort, tag, author).await
+    }
+
+    pub async fn list_files_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        sort: Option<&str>,
+        tag: Option<&str>,
+        author: Option<&str>,
+    ) -> Result<FileListing, CoreError> {
+        let ctx = self.access_context(scope);
+        listing::list_files_scoped(&self.inner.pool, &ctx, rel, sort, tag, author).await
+    }
+
+    pub async fn search_files(
+        &self,
+        rel: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<SearchResponse, CoreError> {
+        self.search_files_scoped(AccessScope::Remote, rel, query, limit).await
+    }
+
+    pub async fn search_files_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<SearchResponse, CoreError> {
+        let ctx = self.access_context(scope);
+        listing::search_files_scoped(&self.inner.pool, &ctx, rel, query, limit).await
+    }
+
+    pub async fn file_facets(&self) -> Result<FileFacets, CoreError> {
+        listing::get_facets(&self.inner.pool).await
+    }
+
+    /// List only directories under `rel`, using the same root confinement and
+    /// error semantics as file listings.
+    pub async fn list_directories(&self, rel: &str) -> Result<DirListing, CoreError> {
+        self.list_directories_scoped(AccessScope::Remote, rel).await
+    }
+
+    pub async fn list_directories_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+    ) -> Result<DirListing, CoreError> {
+        let ctx = self.access_context(scope);
+        listing::list_directories_scoped(&ctx, rel).await
+    }
+
+    pub async fn get_file_tags(&self, rel: &str) -> Result<FileTagsResponse, CoreError> {
+        self.get_file_tags_scoped(AccessScope::Remote, rel).await
+    }
+
+    pub async fn get_file_tags_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+    ) -> Result<FileTagsResponse, CoreError> {
+        let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        if !canonical.is_file() {
+            return Err(CoreError::bad_request("只能给普通文件添加标签"));
+        }
+        tags::tags_for_logical(&self.inner.pool, &logical).await
+    }
+
+    pub async fn add_file_tag(&self, rel: &str, name: &str) -> Result<FileTagsResponse, CoreError> {
+        self.add_file_tag_scoped(AccessScope::Remote, rel, name).await
+    }
+
+    pub async fn add_file_tag_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        name: &str,
+    ) -> Result<FileTagsResponse, CoreError> {
+        let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        if !canonical.is_file() {
+            return Err(CoreError::bad_request("只能给普通文件添加标签"));
+        }
+        let result = tags::add_file_tag_for_logical(&self.inner.pool, &logical, name).await?;
+        self.publish("files");
+        Ok(result)
+    }
+
+    pub async fn remove_file_tag(&self, rel: &str, name: &str) -> Result<FileTagsResponse, CoreError> {
+        self.remove_file_tag_scoped(AccessScope::Remote, rel, name).await
+    }
+
+    pub async fn remove_file_tag_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        name: &str,
+    ) -> Result<FileTagsResponse, CoreError> {
+        let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        if !canonical.is_file() {
+            return Err(CoreError::bad_request("只能操作普通文件的标签"));
+        }
+        let result = tags::remove_file_tag_for_logical(&self.inner.pool, &logical, name).await?;
+        self.publish("files");
+        Ok(result)
+    }
+
+    /// Resolve a downloadable/previewable regular file inside root.
+    pub async fn resolve_file_for_read(&self, rel: &str) -> Result<(String, PathBuf), CoreError> {
+        self.resolve_file_for_read_scoped(AccessScope::Remote, rel).await
+    }
+
+    pub async fn resolve_file_for_read_scoped(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+    ) -> Result<(String, PathBuf), CoreError> {
+        let ctx = self.access_context(scope);
+        let rel = rel.to_string();
+        let resolved = tokio::task::spawn_blocking(move || access::resolve_file_path(&ctx, &rel))
+            .await
+            .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
+        if !resolved.canonical.is_file() {
+            return Err(CoreError::bad_request("目标不是可下载的普通文件"));
+        }
+        Ok((resolved.logical, resolved.canonical))
+    }
+}

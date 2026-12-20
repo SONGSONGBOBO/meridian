@@ -1,0 +1,1062 @@
+use meridian_core::models::*;
+use meridian_core::{AppService, CoreConfig, CoreError};
+use std::path::PathBuf;
+use std::time::Duration;
+use tempfile::TempDir;
+use tokio::time::sleep;
+
+fn fake_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_meridian-fake-ytdlp"))
+}
+
+fn base_config(temp: &TempDir, parse_delay_ms: u64, download_delay_ms: u64) -> CoreConfig {
+    let root = temp.path().join("share");
+    std::fs::create_dir_all(root.join("Downloads")).unwrap();
+    let mut config = CoreConfig::new(&root, temp.path().join("data"));
+    config.discover_tools = false;
+    config.yt_dlp_path = Some(fake_bin());
+    config.ffmpeg_path = None;
+    config.ffprobe_path = None;
+    config.parse_timeout_secs = 5;
+    config.verify_timeout_secs = 10;
+    config.tool_env.insert(
+        "FAKE_YTDLP_DOWNLOAD_DELAY_MS".to_string(),
+        download_delay_ms.to_string(),
+    );
+    if parse_delay_ms > 0 {
+        config
+            .tool_env
+            .insert("FAKE_YTDLP_PARSE_DELAY_MS".to_string(), parse_delay_ms.to_string());
+    }
+    config
+}
+
+async fn wait_parse_status(svc: &AppService, id: &str, status: &str) -> ParseItem {
+    for _ in 0..400 {
+        let list = svc.list_parse_items().await.unwrap();
+        if let Some(item) = list.items.into_iter().find(|i| i.id == id) {
+            if item.status == status {
+                return item;
+            }
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    let current = svc.list_parse_items().await.unwrap();
+    panic!("timed out waiting for parse {id} status {status}; current: {current:?}");
+}
+
+async fn wait_history(svc: &AppService, job_id: &str) -> DownloadTask {
+    for _ in 0..500 {
+        let history = svc.download_history(200).await.unwrap();
+        if let Some(task) = history.items.into_iter().find(|t| t.id == job_id) {
+            return task;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for history job {job_id}");
+}
+
+async fn wait_downloads_empty(svc: &AppService) {
+    for _ in 0..400 {
+        if svc.list_downloads().await.unwrap().items.is_empty() {
+            return;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    panic!("downloads did not drain");
+}
+
+fn start_req(parse_id: &str, dir: &str, token: Option<String>) -> StartDownloadRequest {
+    StartDownloadRequest {
+        parse_id: parse_id.to_string(),
+        format_key: None,
+        download_dir: dir.to_string(),
+        fragment_threads: Some(2),
+        duplicate_token: token,
+    }
+}
+
+#[tokio::test]
+async fn files_tags_filters_sorting_and_search() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 30);
+    let root = config.root_dir.clone();
+    std::fs::write(root.join("a10.txt"), "ten").unwrap();
+    std::fs::write(root.join("a2.txt"), "two").unwrap();
+    std::fs::write(root.join("Broll.JPG"), vec![0u8; 64]).unwrap();
+    std::fs::write(root.join("Clip [abc123].mp4"), vec![0u8; 100]).unwrap();
+    std::fs::create_dir_all(root.join("Docs").join("Nested")).unwrap();
+    std::fs::write(root.join("Docs").join("notes-1.md"), "# notes").unwrap();
+    std::fs::write(root.join("Docs").join("notes-10.md"), "# more").unwrap();
+
+    let svc = AppService::new(config).await.unwrap();
+    let listing = svc.list_files("", Some("name-asc"), None, None).await.unwrap();
+    let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["Docs", "Downloads", "a2.txt", "a10.txt", "Broll.JPG", "Clip [abc123].mp4"]
+    );
+    assert_eq!(listing.total, 6);
+
+    let size_sorted = svc.list_files("", Some("size-desc"), None, None).await.unwrap();
+    let names: Vec<&str> = size_sorted.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names[0], "Docs");
+    assert_eq!(names[2], "Clip [abc123].mp4");
+    assert_eq!(names[3], "Broll.JPG");
+
+    let tagged = svc.add_file_tag("a10.txt", "  # 旅行 ").await.unwrap();
+    assert_eq!(tagged.tags.len(), 1);
+    assert_eq!(tagged.tags[0].name, "旅行");
+    let tagged_again = svc.add_file_tag("a10.txt", "旅行").await.unwrap();
+    assert_eq!(tagged_again.tags.len(), 1);
+    let tagged = svc.add_file_tag("a10.txt", "Work").await.unwrap();
+    assert_eq!(tagged.tags.len(), 2);
+    svc.add_file_tag("Clip [abc123].mp4", "Demo").await.unwrap();
+
+    let facets = svc.file_facets().await.unwrap();
+    assert!(facets.tags.iter().any(|t| t.name == "旅行" && t.count == 1));
+
+    let filtered = svc
+        .list_files("", Some("mtime-desc"), Some("旅行"), Some("nobody"))
+        .await
+        .unwrap();
+    assert!(filtered.entries.is_empty());
+    assert!(filtered.filtered);
+    let filtered = svc.list_files("", None, Some("旅行"), None).await.unwrap();
+    assert_eq!(filtered.entries.len(), 1);
+    assert_eq!(filtered.entries[0].path, "a10.txt");
+    assert_eq!(filtered.total, 6);
+
+    let docs = svc.list_files("Docs", Some("name-asc"), None, None).await.unwrap();
+    let names: Vec<&str> = docs.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, vec!["Nested", "notes-1.md", "notes-10.md"]);
+    assert_eq!(docs.parent.as_deref(), Some(""));
+    assert_eq!(docs.breadcrumbs.last().unwrap().path, "Docs");
+
+    let search = svc.search_files("", "NOTES", 20).await.unwrap();
+    assert_eq!(search.items.len(), 2);
+    assert!(search.items.iter().all(|i| i.path.starts_with("Docs/")));
+    let search = svc.search_files("", "a10", 20).await.unwrap();
+    assert_eq!(search.items[0].path, "a10.txt");
+    assert!(search.items[0].tags.iter().any(|t| t.name == "旅行"));
+
+    // Directories cannot be tagged; path traversal is rejected everywhere.
+    assert!(matches!(
+        svc.add_file_tag("Docs", "x").await,
+        Err(CoreError::BadRequest(_))
+    ));
+    assert!(matches!(
+        svc.add_file_tag("../outside.txt", "x").await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.list_files("../", None, None, None).await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.search_files("", "a10", 20).await.map(|_| ()),
+        Ok(())
+    ));
+
+    // Removing the final reference removes the dictionary entry.
+    let after = svc.remove_file_tag("a10.txt", "旅行").await.unwrap();
+    assert_eq!(after.tags.len(), 1);
+    let after = svc.remove_file_tag("a10.txt", "Work").await.unwrap();
+    assert!(after.tags.is_empty());
+    let facets = svc.file_facets().await.unwrap();
+    assert!(!facets.tags.iter().any(|t| t.name == "旅行" || t.name == "Work"));
+
+    // 20 tags per file is the hard limit.
+    for i in 0..20 {
+        svc.add_file_tag("a2.txt", &format!("tag-{i}")).await.unwrap();
+    }
+    assert!(matches!(
+        svc.add_file_tag("a2.txt", "one-too-many").await,
+        Err(CoreError::BadRequest(_))
+    ));
+}
+
+#[tokio::test]
+async fn parse_queue_is_serial_cancellable_persistent_and_retryable() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 260, 30);
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let a_url = "https://example.com/v/slow-alpha".to_string();
+    let b_url = "https://example.com/v/slow-beta".to_string();
+    let created = svc.enqueue_parses(&[a_url.clone(), b_url.clone()]).await.unwrap();
+    assert_eq!(created.len(), 2);
+    let a = created[0].id.clone();
+    let b = created[1].id.clone();
+    sleep(Duration::from_millis(90)).await;
+    let list = svc.list_parse_items().await.unwrap();
+    let ia = list.items.iter().find(|i| i.id == a).unwrap();
+    let ib = list.items.iter().find(|i| i.id == b).unwrap();
+    assert_eq!(ia.status, "parsing");
+    assert_eq!(ib.status, "queued");
+    assert_eq!(ib.position, Some(1));
+    assert_eq!(list.counts.parsing, 1);
+    assert_eq!(list.counts.queued, 1);
+
+    let canceled = svc.cancel_parse(&a).await.unwrap();
+    assert_eq!(canceled.status, "canceled");
+    let ready_b = wait_parse_status(&svc, &b, "ready").await;
+    assert_eq!(ready_b.info.as_ref().unwrap().source_id, "slow-beta");
+
+    let retried = svc.retry_parse(&a).await.unwrap();
+    // The worker may claim the requeued row before this response is built.
+    assert!(matches!(retried.status.as_str(), "queued" | "parsing"));
+    let ready_a = wait_parse_status(&svc, &a, "ready").await;
+    assert_eq!(ready_a.info.as_ref().unwrap().source_id, "slow-alpha");
+
+    // Submitting an already-ready link returns the existing row instead of duplicating it.
+    let dup = svc.enqueue_parses(std::slice::from_ref(&b_url)).await.unwrap();
+    assert_eq!(dup[0].id, b);
+    let list = svc.list_parse_items().await.unwrap();
+    assert_eq!(list.items.len(), 2);
+
+    // Failure does not block the queue, and retry requeues at the tail.
+    let fail = svc
+        .enqueue_parses(&["https://example.com/v/parse-fail".to_string()])
+        .await
+        .unwrap();
+    let failed = wait_parse_status(&svc, &fail[0].id, "error").await;
+    assert!(failed.error.as_deref().unwrap_or("").contains("ERROR:"));
+    let retried_fail = svc.retry_parse(&fail[0].id).await.unwrap();
+    assert!(matches!(retried_fail.status.as_str(), "queued" | "parsing"));
+    wait_parse_status(&svc, &fail[0].id, "error").await;
+    svc.remove_parse(&fail[0].id).await.unwrap();
+
+    let playlist = svc
+        .enqueue_parses(&["https://example.com/v/playlist".to_string()])
+        .await
+        .unwrap();
+    let bad = wait_parse_status(&svc, &playlist[0].id, "error").await;
+    assert!(bad.error.unwrap_or_default().contains("播放列表"));
+
+    let cleared = svc.clear_finished_parses().await.unwrap();
+    assert!(cleared >= 3);
+    let remaining = svc.list_parse_items().await.unwrap();
+    assert!(remaining.items.is_empty());
+    // Metadata archive survives clearing the queue.
+    let library = svc.list_library(None, None, None, None, 50, 0).await.unwrap();
+    assert_eq!(library.total, 2);
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn download_duplicate_confirmation_archive_and_file_links() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 70);
+    let root = config.root_dir.clone();
+    std::fs::write(root.join("Downloads").join("Old Cut [alpha].mkv"), b"existing").unwrap();
+    std::fs::write(root.join("Manual [alpha].mp4"), b"manual file").unwrap();
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let created = svc
+        .enqueue_parses(&["https://example.com/v/alpha".to_string()])
+        .await
+        .unwrap();
+    let parse_id = created[0].id.clone();
+    let ready = wait_parse_status(&svc, &parse_id, "ready").await;
+    let info = ready.info.as_ref().unwrap();
+    assert_eq!(info.source_id, "alpha");
+    assert_eq!(info.suggested_stem, "Meridian Demo - Demo clip alpha [alpha]");
+    assert!(info.formats.iter().any(|f| f.key == "format-3"));
+
+    // The existing `[alpha]` file triggers a 409-like duplicate error.
+    let error = svc
+        .start_download(start_req(&parse_id, "Downloads", None))
+        .await
+        .unwrap_err();
+    let report = match error {
+        CoreError::Duplicate(report) => *report,
+        other => panic!("expected duplicate error, got {other:?}"),
+    };
+    assert_eq!(report.highest_confidence.as_deref(), Some("high"));
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].reason_code, "filename_source_id");
+    assert_eq!(report.items[0].file_name.as_deref(), Some("Old Cut [alpha].mkv"));
+    assert!(report.token.len() == 64);
+    assert!(svc.list_downloads().await.unwrap().items.is_empty());
+    assert_eq!(
+        svc.list_parse_items().await.unwrap().items[0].status,
+        "ready",
+        "a rejected duplicate must leave the parse result untouched"
+    );
+
+    // A stale confirmation token is rejected even if format is the same.
+    let stale = svc
+        .start_download(start_req(&parse_id, "Downloads", Some("deadbeef".to_string())))
+        .await
+        .unwrap_err();
+    assert!(matches!(stale, CoreError::Duplicate(_)));
+
+    let job = svc
+        .start_download(start_req(&parse_id, "Downloads", Some(report.token.clone())))
+        .await
+        .unwrap();
+    assert_eq!(job.status, "queued");
+    assert_eq!(job.format_key, "best-mp4");
+    assert_eq!(job.fragment_threads, 2);
+    assert_eq!(job.output_stem, "Meridian Demo - Demo clip alpha [alpha]");
+
+    // Moving the parse to history happens atomically with job creation.
+    let active = svc.list_parse_items().await.unwrap();
+    assert!(active.items.iter().all(|i| i.id != parse_id));
+    let parse_history = svc.parse_history(100).await.unwrap();
+    assert_eq!(parse_history.total, 1);
+    assert_eq!(parse_history.items[0].download_job_id.as_deref(), Some(job.id.as_str()));
+
+    let archived = wait_history(&svc, &job.id).await;
+    assert_eq!(archived.status, "done", "error: {:?}", archived.error);
+    assert_eq!(
+        archived.file_rel.as_deref(),
+        Some("Downloads/Meridian Demo - Demo clip alpha [alpha].mp4")
+    );
+    assert_eq!(
+        archived.file_name.as_deref(),
+        Some("Meridian Demo - Demo clip alpha [alpha].mp4")
+    );
+    assert!(archived.file_size.unwrap_or(0) > 0);
+    wait_downloads_empty(&svc).await;
+    let parse_history = svc.parse_history(100).await.unwrap();
+    assert_eq!(parse_history.items[0].download_status.as_deref(), Some("done"));
+
+    // Downloaded and pre-existing `[ID]` files get author metadata via links / ID tokens.
+    let downloads = svc.list_files("Downloads", None, None, None).await.unwrap();
+    assert_eq!(downloads.entries.len(), 2);
+    let downloaded = downloads
+        .entries
+        .iter()
+        .find(|e| e.name.ends_with("[alpha].mp4"))
+        .unwrap();
+    assert_eq!(
+        downloaded.video.as_ref().and_then(|v| v.uploader.as_deref()),
+        Some("Meridian Demo")
+    );
+    let by_author = svc
+        .list_files("Downloads", Some("name-asc"), None, Some("Meridian Demo"))
+        .await
+        .unwrap();
+    // `Old Cut [alpha].mkv` also resolves its author through the `[alpha]` token.
+    assert_eq!(by_author.entries.len(), 2);
+    assert!(by_author.entries.iter().any(|e| e.name == downloaded.name));
+    let root_listing = svc.list_files("", None, None, Some("Meridian Demo")).await.unwrap();
+    assert_eq!(root_listing.entries.len(), 1);
+    assert_eq!(root_listing.entries[0].name, "Manual [alpha].mp4");
+
+    svc.add_file_tag(&downloaded.path, "收藏").await.unwrap();
+    let by_tag = svc.list_files("Downloads", None, Some("收藏"), None).await.unwrap();
+    assert_eq!(by_tag.entries.len(), 1);
+
+    // A fresh parse of the same URL: both existing files are reported, and then
+    // clearing history keeps files, links and archive intact.
+    let again = svc
+        .enqueue_parses(&["https://example.com/v/alpha".to_string()])
+        .await
+        .unwrap();
+    wait_parse_status(&svc, &again[0].id, "ready").await;
+    let report = svc
+        .check_duplicates(CheckDuplicatesRequest {
+            parse_id: again[0].id.clone(),
+            format_key: None,
+            download_dir: "Downloads".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.items.len(), 2);
+    assert!(report.items.iter().all(|i| i.confidence == "high"));
+    assert!(report.items.iter().all(|i| i.kind == "file"));
+
+    svc.clear_download_history().await.unwrap();
+    assert_eq!(svc.download_history(50).await.unwrap().total, 0);
+    let parse_history = svc.parse_history(50).await.unwrap();
+    assert_eq!(parse_history.total, 1);
+    assert!(parse_history.items[0].download_status.is_none());
+    assert!(root.join(&downloaded.path).is_file(), "clearing history must never delete files");
+    let by_author = svc
+        .list_files("Downloads", None, None, Some("Meridian Demo"))
+        .await
+        .unwrap();
+    assert_eq!(by_author.entries.len(), 2);
+    let library = svc.list_library(Some("alpha"), None, None, None, 20, 0).await.unwrap();
+    assert_eq!(library.total, 1);
+    assert_eq!(library.items[0].parsed_count, 2, "re-parsing updates the same archive row");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn active_queue_same_source_triggers_high_confidence_duplicate() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 1500);
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+    let url = "https://example.com/v/queue-alpha".to_string();
+    let first = svc.enqueue_parses(std::slice::from_ref(&url)).await.unwrap();
+    wait_parse_status(&svc, &first[0].id, "ready").await;
+    let job = svc
+        .start_download(start_req(&first[0].id, "Downloads", None))
+        .await
+        .unwrap();
+
+    // Same URL is parsed again after the first result was archived.
+    let second = svc.enqueue_parses(&[url]).await.unwrap();
+    assert_ne!(second[0].id, first[0].id);
+    let second_ready = wait_parse_status(&svc, &second[0].id, "ready").await;
+    // The first download is still active (1.5s simulated transfer).
+    assert_eq!(
+        svc.list_downloads().await.unwrap().items[0].status,
+        "downloading"
+    );
+    assert!(!second_ready.url.is_empty());
+    let report = svc
+        .check_duplicates(CheckDuplicatesRequest {
+            parse_id: second[0].id.clone(),
+            format_key: None,
+            download_dir: "Downloads".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.highest_confidence.as_deref(), Some("high"));
+    assert!(report
+        .items
+        .iter()
+        .any(|i| i.kind == "queue" && i.reason_code == "queue_same_source" && i.confidence == "high"));
+
+    let err = svc
+        .start_download(start_req(&second[0].id, "Downloads", None))
+        .await
+        .unwrap_err();
+    let report2 = match err {
+        CoreError::Duplicate(r) => *r,
+        other => panic!("expected duplicate, got {other:?}"),
+    };
+    assert!(report2.items.iter().any(|i| i.kind == "queue"));
+    // Confirming with the current token is allowed (the UI requires explicit consent).
+    let second_job = svc
+        .start_download(start_req(&second[0].id, "Downloads", Some(report2.token)))
+        .await
+        .unwrap();
+    assert_eq!(second_job.status, "queued");
+
+    // Canceling the first active job kills its worker and archives it as canceled.
+    let cancel_result = svc.cancel_download(&job.id).await.unwrap();
+    assert_eq!(cancel_result.status, "canceled");
+    let archived = wait_history(&svc, &job.id).await;
+    assert_eq!(archived.status, "canceled");
+    assert_eq!(archived.error.as_deref(), Some("已取消"));
+    // The second job (confirmed) keeps running; cancel it too and let the test end cleanly.
+    svc.cancel_download(&second_job.id).await.unwrap();
+    wait_history(&svc, &second_job.id).await;
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_download_is_archived_and_does_not_block_later_jobs() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let fail = svc
+        .enqueue_parses(&["https://example.com/v/fail-download".to_string()])
+        .await
+        .unwrap();
+    wait_parse_status(&svc, &fail[0].id, "ready").await;
+    let failed_job = svc
+        .start_download(start_req(&fail[0].id, "Downloads", None))
+        .await
+        .unwrap();
+    let archived = wait_history(&svc, &failed_job.id).await;
+    assert_eq!(archived.status, "error");
+    let error = archived.error.unwrap_or_default();
+    assert!(error.contains("Simulated network failure"), "error was: {error}");
+    assert!(archived.file_rel.is_none());
+
+    let good = svc
+        .enqueue_parses(&["https://example.com/v/okay".to_string()])
+        .await
+        .unwrap();
+    wait_parse_status(&svc, &good[0].id, "ready").await;
+    let job = svc
+        .start_download(start_req(&good[0].id, "NewFolder/Nested", None))
+        .await
+        .unwrap();
+    let archived = wait_history(&svc, &job.id).await;
+    assert_eq!(archived.status, "done", "error: {:?}", archived.error);
+    assert_eq!(archived.download_dir, "NewFolder/Nested");
+    assert!(archived.file_rel.unwrap().starts_with("NewFolder/Nested/"));
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_recovers_queued_parses_and_interrupted_jobs() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 30);
+    let svc = AppService::new(config.clone()).await.unwrap();
+    let now = now_ms();
+    // Simulate a process that died mid-parse and mid-download.
+    sqlx::query(
+        "INSERT INTO parse_items(id, url, status, queue_seq, created_at, started_at, updated_at) \
+         VALUES('par_crashed', 'https://example.com/v/crashed', 'parsing', 1, ?, ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(svc.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO parse_items(id, url, status, queue_seq, created_at, updated_at) \
+         VALUES('par_queued', 'https://example.com/v/resumed', 'queued', 2, ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .execute(svc.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO download_jobs(id, url, title, extractor, source_id, format_key, format_label, \
+            format_selector, download_dir, status, output_stem, created_at, updated_at) \
+         VALUES('dl_crashed', 'https://example.com/v/crash', 'Crash', 'demo', 'crash', 'best-mp4', \
+            'Best', 'best', 'Downloads', 'downloading', 'Crash [crash]', ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .execute(svc.pool())
+    .await
+    .unwrap();
+    drop(svc);
+
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+    let crashed = wait_parse_status(&svc, "par_crashed", "error").await;
+    assert!(crashed.error.unwrap_or_default().contains("服务重启"));
+    let resumed = wait_parse_status(&svc, "par_queued", "ready").await;
+    assert_eq!(resumed.info.unwrap().source_id, "resumed");
+    let history = svc.download_history(50).await.unwrap();
+    let interrupted = history.items.iter().find(|t| t.id == "dl_crashed").unwrap();
+    assert_eq!(interrupted.status, "error");
+    assert!(interrupted.error.as_deref().unwrap_or("").contains("服务重启"));
+    assert!(svc.list_downloads().await.unwrap().items.is_empty());
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn data_directory_inside_share_is_rejected() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("share");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut config = CoreConfig::new(&root, root.join("data"));
+    config.discover_tools = false;
+    let result = AppService::new(config).await;
+    match result {
+        Err(CoreError::BadRequest(message)) => assert!(message.contains("数据目录")),
+        Err(other) => panic!("unexpected error: {other:?}"),
+        Ok(_) => panic!("data directory inside the shared root must be rejected"),
+    }
+}
+
+#[tokio::test]
+async fn concurrent_tag_edits_respect_limit_without_lock_errors() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let root = config.root_dir.clone();
+    std::fs::write(root.join("alpha.txt"), "alpha").unwrap();
+    std::fs::write(root.join("beta.txt"), "beta").unwrap();
+    std::fs::write(root.join("many.txt"), "many").unwrap();
+    let svc = AppService::new(config).await.unwrap();
+
+    // Two files adding the same brand-new tag concurrently used to hit
+    // SQLITE_BUSY_SNAPSHOT because both transactions started as readers.
+    for round in 0..20 {
+        let tag = format!("并发-{round}");
+        let (a, b) = tokio::join!(
+            svc.add_file_tag("alpha.txt", &tag),
+            svc.add_file_tag("beta.txt", &tag),
+        );
+        a.unwrap_or_else(|e| panic!("alpha round {round}: {e}"));
+        b.unwrap_or_else(|e| panic!("beta round {round}: {e}"));
+    }
+
+    // The 20-tag cap must hold atomically: 24 concurrent distinct tags leave
+    // exactly 20 accepted and the rest are clean validation errors.
+    let mut tasks = tokio::task::JoinSet::new();
+    for i in 0..24 {
+        let svc = svc.clone();
+        tasks.spawn(async move { svc.add_file_tag("many.txt", &format!("tag-{i:02}")).await });
+    }
+    let mut accepted = 0;
+    let mut rejected = 0;
+    while let Some(result) = tasks.join_next().await {
+        match result.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(CoreError::BadRequest(_)) => rejected += 1,
+            Err(other) => panic!("unexpected concurrent tag error: {other}"),
+        }
+    }
+    assert_eq!(accepted, 20);
+    assert_eq!(rejected, 4);
+    let tags = svc.get_file_tags("many.txt").await.unwrap();
+    assert_eq!(tags.tags.len(), 20);
+}
+
+#[tokio::test]
+async fn concurrent_partial_settings_updates_do_not_lose_fields() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let svc = AppService::new(config).await.unwrap();
+    for round in 0..12u32 {
+        let max = 3 + (round % 4);
+        let dir = format!("Batch/Dir-{round}");
+        let (a, b) = tokio::join!(
+            svc.update_settings(SettingsPatch {
+                max_concurrent_downloads: Some(max),
+                default_download_dir: None,
+                remote_roots: None,
+            }),
+            svc.update_settings(SettingsPatch {
+                max_concurrent_downloads: None,
+                default_download_dir: Some(dir.clone()),
+                remote_roots: None,
+            }),
+        );
+        a.unwrap();
+        b.unwrap();
+        let saved = svc.settings().await.unwrap();
+        assert_eq!(saved.max_concurrent_downloads, max, "round {round}");
+        assert_eq!(saved.default_download_dir, dir, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn existing_final_file_is_preserved_and_new_download_gets_suffix() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let root = config.root_dir.clone();
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+    let created = svc
+        .enqueue_parses(&["https://example.com/v/freshbytes".to_string()])
+        .await
+        .unwrap();
+    let id = created[0].id.clone();
+    wait_parse_status(&svc, &id, "ready").await;
+
+    let existing = root.join("Downloads").join("Meridian Demo - Demo clip freshbytes [freshbytes].mp4");
+    std::fs::write(&existing, b"old-broken-bytes").unwrap();
+    let report = svc
+        .check_duplicates(CheckDuplicatesRequest {
+            parse_id: id.clone(),
+            format_key: None,
+            download_dir: "Downloads".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(!report.items.is_empty());
+    let started = svc
+        .start_download(StartDownloadRequest {
+            parse_id: id,
+            format_key: None,
+            download_dir: "Downloads".to_string(),
+            fragment_threads: Some(2),
+            duplicate_token: Some(report.token),
+        })
+        .await
+        .unwrap();
+    let task = wait_history(&svc, &started.id).await;
+    assert_eq!(task.status, "done");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"old-broken-bytes");
+    let rel = task.file_rel.unwrap();
+    assert!(rel.ends_with("[freshbytes] (2).mp4"), "unexpected saved name: {rel}");
+    let fresh = root.join(&rel);
+    assert!(std::fs::read_to_string(&fresh).unwrap().contains("Meridian deterministic sample media"));
+    let leftovers: Vec<_> = std::fs::read_dir(root.join("Downloads"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".meridian-tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "temporary download files left behind: {leftovers:?}");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_download_terminates_spawned_grandchild_process() {
+    let temp = TempDir::new().unwrap();
+    let mut config = base_config(&temp, 0, 1500);
+    let marker = temp.path().join("grandchild-heartbeat.txt");
+    let pidfile = temp.path().join("grandchild.pid");
+    config.tool_env.insert(
+        "FAKE_YTDLP_GRANDCHILD_MARKER".to_string(),
+        marker.to_string_lossy().to_string(),
+    );
+    config.tool_env.insert(
+        "FAKE_YTDLP_GRANDCHILD_PIDFILE".to_string(),
+        pidfile.to_string_lossy().to_string(),
+    );
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+    let created = svc
+        .enqueue_parses(&["https://example.com/v/spawn-child".to_string()])
+        .await
+        .unwrap();
+    let id = created[0].id.clone();
+    wait_parse_status(&svc, &id, "ready").await;
+    let started = svc
+        .start_download(StartDownloadRequest {
+            parse_id: id,
+            format_key: None,
+            download_dir: "Downloads".to_string(),
+            fragment_threads: Some(1),
+            duplicate_token: None,
+        })
+        .await
+        .unwrap();
+    let mut observed = String::new();
+    for _ in 0..120 {
+        if pidfile.exists() {
+            if let Ok(text) = std::fs::read_to_string(&marker) {
+                if !text.is_empty() {
+                    observed = text;
+                    break;
+                }
+            }
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!observed.is_empty(), "fake yt-dlp grandchild never started");
+    sleep(Duration::from_millis(180)).await;
+    let before_cancel = std::fs::read_to_string(&marker).unwrap();
+    assert_ne!(before_cancel, observed, "grandchild heartbeat should advance while download is active");
+
+    svc.cancel_download(&started.id).await.unwrap();
+    let history = wait_history(&svc, &started.id).await;
+    assert_eq!(history.status, "canceled");
+    sleep(Duration::from_millis(350)).await;
+    let settled = std::fs::read_to_string(&marker).unwrap();
+    sleep(Duration::from_millis(500)).await;
+    let later = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(settled, later, "a grandchild process survived cancellation and kept writing");
+    let leftovers: Vec<_> = std::fs::read_dir(temp.path().join("share").join("Downloads"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".meridian-tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "canceled download left temporary output: {leftovers:?}");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 30);
+    let root = config.root_dir.clone();
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    // Saving the shared root itself is allowed and persists as an empty string.
+    let saved = svc
+        .update_settings(SettingsPatch {
+            max_concurrent_downloads: None,
+            default_download_dir: Some(String::new()),
+            remote_roots: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.default_download_dir, "");
+    assert_eq!(svc.settings().await.unwrap().default_download_dir, "");
+
+    // Deep directories (> 8 levels) are allowed too.
+    let deep = (1..=12)
+        .map(|i| format!("level{i}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let saved = svc
+        .update_settings(SettingsPatch {
+            max_concurrent_downloads: None,
+            default_download_dir: Some(deep.clone()),
+            remote_roots: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.default_download_dir, deep);
+
+    // Security validation remains in place.
+    for (bad, forbidden) in [
+        ("../escape", true),
+        ("..\\escape", true),
+        ("/abs", true),
+        ("C:\\Windows", true),
+        ("bad:name", true),
+        ("a\0b", false),
+        ("CON", false),
+        ("nested/CON.txt", false),
+        ("trailing.", false),
+    ] {
+        let error = svc
+            .update_settings(SettingsPatch {
+                max_concurrent_downloads: None,
+                default_download_dir: Some(bad.to_string()),
+                remote_roots: None,
+            })
+            .await
+            .unwrap_err();
+        if forbidden {
+            assert!(matches!(error, CoreError::Forbidden(_)), "{bad}: {error:?}");
+        } else {
+            assert!(matches!(error, CoreError::BadRequest(_)), "{bad}: {error:?}");
+        }
+    }
+
+    let created = svc
+        .enqueue_parses(&["https://example.com/v/rootdir".to_string()])
+        .await
+        .unwrap();
+    let id = created[0].id.clone();
+    wait_parse_status(&svc, &id, "ready").await;
+    for bad in ["../escape", "C:\\Windows", "a\0b", "CON"] {
+        let error = svc.start_download(start_req(&id, bad, None)).await.unwrap_err();
+        assert!(
+            matches!(error, CoreError::Forbidden(_) | CoreError::BadRequest(_)),
+            "{bad}: {error:?}"
+        );
+    }
+
+    let job = svc.start_download(start_req(&id, "", None)).await.unwrap();
+    assert_eq!(job.download_dir, "");
+    let archived = wait_history(&svc, &job.id).await;
+    assert_eq!(archived.status, "done", "error: {:?}", archived.error);
+    assert_eq!(archived.download_dir, "");
+    let rel = archived.file_rel.unwrap();
+    assert!(!rel.contains('/'), "root download should land at the top level: {rel}");
+    assert!(root.join(&rel).is_file());
+
+    let created = svc
+        .enqueue_parses(&["https://example.com/v/deepdir".to_string()])
+        .await
+        .unwrap();
+    let id = created[0].id.clone();
+    wait_parse_status(&svc, &id, "ready").await;
+    let job = svc.start_download(start_req(&id, &deep, None)).await.unwrap();
+    assert_eq!(job.download_dir, deep);
+    let archived = wait_history(&svc, &job.id).await;
+    assert_eq!(archived.status, "done", "error: {:?}", archived.error);
+    let rel = archived.file_rel.unwrap();
+    assert!(rel.starts_with(&format!("{deep}/")), "unexpected path: {rel}");
+    assert!(root.join(&rel).is_file());
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn history_pages_support_offset_and_keep_newest_first_order() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let svc = AppService::new(config).await.unwrap();
+    for (id, archived_at) in [("p1", 100i64), ("p2", 200), ("p3", 300)] {
+        sqlx::query(
+            "INSERT INTO parse_items(id, url, status, queue_seq, created_at, finished_at, updated_at, archived_at) \
+             VALUES(?, 'https://example.com/v/x', 'ready', 1, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(archived_at)
+        .bind(archived_at)
+        .bind(archived_at)
+        .bind(archived_at)
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    }
+    for (id, archived_at) in [("h1", 100i64), ("h2", 200), ("h3", 300)] {
+        sqlx::query(
+            "INSERT INTO download_history(id, url, title, extractor, source_id, format_key, \
+             format_label, format_selector, download_dir, status, output_stem, created_at, \
+             finished_at, updated_at, archived_at) \
+             VALUES(?, 'https://example.com/v/x', ?, 'demo', 'x', 'best-mp4', 'Best', 'best', \
+             'Downloads', 'done', 'Title [x]', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(format!("Title {id}"))
+        .bind(archived_at)
+        .bind(archived_at)
+        .bind(archived_at)
+        .bind(archived_at)
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    }
+
+    let page = svc.parse_history_page(2, 0).await.unwrap();
+    assert_eq!(page.total, 3);
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["p3", "p2"]);
+    let page = svc.parse_history_page(2, 2).await.unwrap();
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["p1"]);
+    assert_eq!(page.total, 3);
+    let legacy = svc.parse_history(1).await.unwrap();
+    assert_eq!(legacy.items[0].id, "p3");
+    assert_eq!(legacy.total, 3);
+
+    let page = svc.download_history_page(2, 0).await.unwrap();
+    assert_eq!(page.total, 3);
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["h3", "h2"]);
+    let page = svc.download_history_page(2, 2).await.unwrap();
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, vec!["h1"]);
+    let legacy = svc.download_history(1).await.unwrap();
+    assert_eq!(legacy.items[0].id, "h3");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn library_items_report_linked_local_files_and_disk_state() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let root = config.root_dir.clone();
+    let svc = AppService::new(config).await.unwrap();
+    let present_rel = "Downloads/Local clip [lib1].mp4";
+    let present_path = root.join(present_rel);
+    std::fs::create_dir_all(present_path.parent().unwrap()).unwrap();
+    std::fs::write(&present_path, b"12345").unwrap();
+    let now = now_ms();
+    let video_id: i64 = sqlx::query_scalar(
+        "INSERT INTO videos(extractor, source_id, title, uploader, duration_secs, webpage_url, \
+         metadata_json, first_seen_at, last_parsed_at, parsed_count) \
+         VALUES('demo', 'lib1', 'Local clip', 'Author', 5.0, 'https://example.com/v/lib1', '{}', ?, ?, 1) \
+         RETURNING id",
+    )
+    .bind(now)
+    .bind(now)
+    .fetch_one(svc.pool())
+    .await
+    .unwrap();
+    for (key, rel) in [
+        ("k-present", present_rel),
+        ("k-missing", "Downloads/missing.mp4"),
+        ("k-escape", "../outside.mp4"),
+    ] {
+        sqlx::query(
+            "INSERT INTO file_links(file_key, video_id, file_rel, created_at) VALUES(?, ?, ?, ?)",
+        )
+        .bind(key)
+        .bind(video_id)
+        .bind(rel)
+        .bind(now)
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    }
+    let library = svc
+        .list_library(Some("Local clip"), None, None, None, 20, 0)
+        .await
+        .unwrap();
+    assert_eq!(library.total, 1);
+    let item = &library.items[0];
+    assert_eq!(item.local_files.len(), 3);
+    let present = item
+        .local_files
+        .iter()
+        .find(|file| file.file_rel == present_rel)
+        .unwrap();
+    assert_eq!(present.file_name, "Local clip [lib1].mp4");
+    assert!(present.exists);
+    assert_eq!(present.size, Some(5));
+    let missing = item
+        .local_files
+        .iter()
+        .find(|file| file.file_rel == "Downloads/missing.mp4")
+        .unwrap();
+    assert!(!missing.exists);
+    assert_eq!(missing.size, None);
+    let escaped = item
+        .local_files
+        .iter()
+        .find(|file| file.file_rel == "../outside.mp4")
+        .unwrap();
+    assert!(!escaped.exists, "paths outside the shared root must not be probed");
+    assert_eq!(escaped.size, None);
+
+    std::fs::remove_file(&present_path).unwrap();
+    let library = svc
+        .list_library(Some("Local clip"), None, None, None, 20, 0)
+        .await
+        .unwrap();
+    let present = library.items[0]
+        .local_files
+        .iter()
+        .find(|file| file.file_rel == present_rel)
+        .unwrap();
+    assert!(!present.exists);
+    assert_eq!(present.size, None);
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn enrichment_keeps_tag_and_author_filters_across_listing_and_search() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let root = config.root_dir.clone();
+    std::fs::write(root.join("Clip [vidA].mp4"), b"media").unwrap();
+    std::fs::write(root.join("Other [vidB].mkv"), b"media").unwrap();
+    std::fs::write(root.join("plain.txt"), b"text").unwrap();
+    let svc = AppService::new(config).await.unwrap();
+    let now = now_ms();
+    for (source_id, title, uploader) in [
+        ("vidA", "Clip A", "Alice"),
+        ("vidB", "Clip B", "Bob"),
+    ] {
+        sqlx::query(
+            "INSERT INTO videos(extractor, source_id, title, uploader, webpage_url, metadata_json, \
+             first_seen_at, last_parsed_at, parsed_count) \
+             VALUES('demo', ?, ?, ?, 'https://example.com/v/x', '{}', ?, ?, 1)",
+        )
+        .bind(source_id)
+        .bind(title)
+        .bind(uploader)
+        .bind(now)
+        .bind(now)
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    }
+    svc.add_file_tag("Clip [vidA].mp4", "Work").await.unwrap();
+    svc.add_file_tag("Other [vidB].mkv", "Work").await.unwrap();
+    svc.add_file_tag("plain.txt", "Other").await.unwrap();
+
+    let work = svc.list_files("", None, Some("Work"), None).await.unwrap();
+    assert_eq!(work.entries.len(), 2);
+    let work_by_bob = svc
+        .list_files("", None, Some("Work"), Some("Bob"))
+        .await
+        .unwrap();
+    assert_eq!(work_by_bob.entries.len(), 1);
+    assert_eq!(work_by_bob.entries[0].name, "Other [vidB].mkv");
+    assert_eq!(
+        work_by_bob.entries[0].video.as_ref().unwrap().uploader.as_deref(),
+        Some("Bob")
+    );
+    let alice = svc
+        .list_files("", Some("name-asc"), None, Some("Alice"))
+        .await
+        .unwrap();
+    assert_eq!(alice.entries.len(), 1);
+    assert_eq!(alice.entries[0].name, "Clip [vidA].mp4");
+    assert_eq!(alice.entries[0].tags[0].name, "Work");
+
+    let search = svc.search_files("", "clip", 10).await.unwrap();
+    assert_eq!(search.items.len(), 1);
+    assert_eq!(search.items[0].name, "Clip [vidA].mp4");
+    assert_eq!(
+        search.items[0].video.as_ref().unwrap().uploader.as_deref(),
+        Some("Alice")
+    );
+    assert_eq!(search.items[0].tags[0].name, "Work");
+    let plain = svc.search_files("", "plain", 10).await.unwrap();
+    assert_eq!(plain.items[0].tags[0].name, "Other");
+    assert!(plain.items[0].video.is_none());
+    svc.shutdown().await;
+}

@@ -1,0 +1,1039 @@
+//! Directory listing, recursive search, sorting and metadata enrichment.
+
+use crate::error::CoreError;
+use crate::models::{
+    AccessScope, AuthorFacet, DirEntry, DirListing, FileEntry, FileFacets, FileListing,
+    SearchResponse, TagFacet, TagRef, VideoBrief,
+};
+use crate::modules::files::access::{self, AccessContext, SpaceKind};
+use crate::modules::files::paths::{
+    file_key, file_kind_from_name,
+};
+use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+pub const MAX_SEARCH_VISITED: usize = 50_000;
+pub const MAX_SEARCH_DEPTH: usize = 8;
+
+/// Natural, case-insensitive comparison: `a2` sorts before `a10`.
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    #[derive(Debug)]
+    enum Token {
+        Number(String),
+        Text(String),
+    }
+
+    fn tokenize(s: &str) -> Vec<Token> {
+        let chars: Vec<char> = s.chars().collect();
+        let mut tokens = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let raw: String = chars[start..i].iter().collect();
+                let trimmed = raw.trim_start_matches('0');
+                tokens.push(Token::Number(if trimmed.is_empty() {
+                    "0".to_string()
+                } else {
+                    trimmed.to_string()
+                }));
+            } else {
+                let start = i;
+                while i < chars.len() && !chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let raw: String = chars[start..i].iter().collect();
+                tokens.push(Token::Text(raw.to_lowercase()));
+            }
+        }
+        tokens
+    }
+
+    let ta = tokenize(a);
+    let tb = tokenize(b);
+    for (x, y) in ta.iter().zip(tb.iter()) {
+        let ord = match (x, y) {
+            (Token::Number(x), Token::Number(y)) => x.len().cmp(&y.len()).then_with(|| x.cmp(y)),
+            (Token::Text(x), Token::Text(y)) => x.cmp(y),
+            (Token::Number(_), Token::Text(_)) => Ordering::Less,
+            (Token::Text(_), Token::Number(_)) => Ordering::Greater,
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    ta.len()
+        .cmp(&tb.len())
+        .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+        .then_with(|| a.cmp(b))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortMode {
+    NameAsc,
+    NameDesc,
+    MtimeDesc,
+    MtimeAsc,
+    SizeDesc,
+    SizeAsc,
+    TypeAsc,
+    TypeDesc,
+}
+
+impl SortMode {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.unwrap_or("name-asc") {
+            "name-desc" => Self::NameDesc,
+            "mtime-desc" => Self::MtimeDesc,
+            "mtime-asc" => Self::MtimeAsc,
+            "size-desc" => Self::SizeDesc,
+            "size-asc" => Self::SizeAsc,
+            "type-asc" => Self::TypeAsc,
+            "type-desc" => Self::TypeDesc,
+            _ => Self::NameAsc,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NameAsc => "name-asc",
+            Self::NameDesc => "name-desc",
+            Self::MtimeDesc => "mtime-desc",
+            Self::MtimeAsc => "mtime-asc",
+            Self::SizeDesc => "size-desc",
+            Self::SizeAsc => "size-asc",
+            Self::TypeAsc => "type-asc",
+            Self::TypeDesc => "type-desc",
+        }
+    }
+}
+
+fn ext_of(entry: &FileEntry) -> &str {
+    entry.extension.as_deref().unwrap_or("")
+}
+
+fn compare_entries(a: &FileEntry, b: &FileEntry, sort: SortMode) -> Ordering {
+    let dir_ord = b.is_dir.cmp(&a.is_dir);
+    if dir_ord != Ordering::Equal {
+        return dir_ord;
+    }
+    let field = match sort {
+        SortMode::NameAsc => natural_cmp(&a.name, &b.name),
+        SortMode::NameDesc => natural_cmp(&b.name, &a.name),
+        SortMode::MtimeDesc => b.modified_at.cmp(&a.modified_at),
+        SortMode::MtimeAsc => a.modified_at.cmp(&b.modified_at),
+        SortMode::SizeDesc => {
+            if a.is_dir || b.is_dir {
+                Ordering::Equal
+            } else {
+                b.size.cmp(&a.size)
+            }
+        }
+        SortMode::SizeAsc => {
+            if a.is_dir || b.is_dir {
+                Ordering::Equal
+            } else {
+                a.size.cmp(&b.size)
+            }
+        }
+        SortMode::TypeAsc => {
+            if a.is_dir || b.is_dir {
+                Ordering::Equal
+            } else {
+                ext_of(a).cmp(ext_of(b))
+            }
+        }
+        SortMode::TypeDesc => {
+            if a.is_dir || b.is_dir {
+                Ordering::Equal
+            } else {
+                ext_of(b).cmp(ext_of(a))
+            }
+        }
+    };
+    if field != Ordering::Equal {
+        return field;
+    }
+    natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))
+}
+
+/// Extract every `[token]` group from a file stem. Used for `[source-id]` recognition.
+pub fn bracket_tokens(stem: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut inside = false;
+    for ch in stem.chars() {
+        match ch {
+            '[' => {
+                if inside && !current.trim().is_empty() {
+                    out.push(current.trim().to_string());
+                }
+                current.clear();
+                inside = true;
+            }
+            ']' => {
+                if inside && !current.trim().is_empty() {
+                    out.push(current.trim().to_string());
+                }
+                current.clear();
+                inside = false;
+            }
+            _ => {
+                if inside {
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+const ENRICHMENT_CHUNK_SIZE: usize = 400;
+
+fn chunked<T>(items: &[T], size: usize) -> impl Iterator<Item = &[T]> {
+    items.chunks(size.max(1))
+}
+
+fn push_in_clause(qb: &mut QueryBuilder<'static, Sqlite>, len: usize) {
+    for index in 0..len {
+        if index > 0 {
+            qb.push(",");
+        }
+        qb.push("?");
+    }
+}
+
+const SKIP_NAMES: &[&str] = &[
+    "$recycle.bin",
+    "system volume information",
+    "pagefile.sys",
+    "hiberfil.sys",
+    "swapfile.sys",
+    "dumpstack.log.tmp",
+    ".git",
+    "node_modules",
+];
+
+/// Hide OS bookkeeping and repository metadata from the browser, matching the
+/// legacy lan-files behavior (important when sharing a whole drive root).
+fn skip_entry_name(name: &str) -> bool {
+    SKIP_NAMES
+        .iter()
+        .any(|skipped| name.eq_ignore_ascii_case(skipped))
+}
+
+fn read_entries_at(
+    canonical: &Path,
+    logical_dir: &str,
+    space_root: &Path,
+    kind: &SpaceKind,
+) -> Result<Vec<FileEntry>, CoreError> {
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(canonical)? {
+        let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.is_empty() || skip_entry_name(&name) {
+            continue;
+        }
+        let link_meta = match std::fs::symlink_metadata(item.path()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let is_symlink = link_meta.file_type().is_symlink();
+        let real = if is_symlink {
+            match std::fs::canonicalize(item.path()) {
+                Ok(p) => {
+                    if *kind != SpaceKind::LocalAbsolute && !p.starts_with(space_root) {
+                        continue;
+                    }
+                    p
+                }
+                Err(_) => continue,
+            }
+        } else {
+            item.path()
+        };
+        let meta = match std::fs::metadata(&real) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let is_dir = meta.is_dir();
+        if !is_dir && !meta.is_file() {
+            continue;
+        }
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let extension = if is_dir {
+            None
+        } else {
+            Path::new(&name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+        };
+        let kind = if is_dir {
+            "folder".to_string()
+        } else {
+            file_kind_from_name(&name)
+        };
+        let path = access::join_logical(logical_dir, &name);
+        entries.push(FileEntry {
+            name,
+            path,
+            is_dir,
+            size: if is_dir { 0 } else { meta.len() },
+            modified_at,
+            kind,
+            extension,
+            tags: Vec::new(),
+            video: None,
+        });
+    }
+    Ok(entries)
+}
+
+#[derive(Default)]
+pub struct Enrichment {
+    tags: HashMap<String, Vec<TagRef>>,
+    links: HashMap<String, VideoBrief>,
+    by_source: HashMap<String, VideoBrief>,
+}
+
+impl Enrichment {
+    /// Load tags, file links and `[source-id]` video briefs only for the given
+    /// entries. Queries are chunked to stay well below SQLite's bind limit.
+    pub async fn for_entries(pool: &SqlitePool, entries: &[FileEntry]) -> Result<Self, sqlx::Error> {
+        let mut keys: Vec<String> = Vec::new();
+        let mut key_seen: HashSet<String> = HashSet::new();
+        let mut tokens: Vec<String> = Vec::new();
+        let mut token_seen: HashSet<String> = HashSet::new();
+        for entry in entries.iter().filter(|entry| !entry.is_dir) {
+            let key = file_key(&entry.path);
+            if key_seen.insert(key.clone()) {
+                keys.push(key);
+            }
+            let stem = Path::new(&entry.name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&entry.name);
+            for token in bracket_tokens(stem) {
+                let lower = token.to_lowercase();
+                if !lower.is_empty() && token_seen.insert(lower.clone()) {
+                    tokens.push(lower);
+                }
+            }
+        }
+
+        let mut tags: HashMap<String, Vec<TagRef>> = HashMap::new();
+        for chunk in chunked(&keys, ENRICHMENT_CHUNK_SIZE) {
+            let mut qb = QueryBuilder::new(
+                "SELECT ft.file_key AS file_key, t.name AS name, t.color AS color \
+                 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE ft.file_key IN (",
+            );
+            push_in_clause(&mut qb, chunk.len());
+            qb.push(") ORDER BY ft.file_key ASC, t.key ASC");
+            let mut query = qb.build();
+            for key in chunk {
+                query = query.bind(key.as_str());
+            }
+            let rows = query.fetch_all(pool).await?;
+            for row in rows {
+                let key: String = row.try_get("file_key")?;
+                tags.entry(key).or_default().push(TagRef {
+                    name: row.try_get("name")?,
+                    color: row.try_get("color")?,
+                });
+            }
+        }
+
+        let mut links: HashMap<String, VideoBrief> = HashMap::new();
+        for chunk in chunked(&keys, ENRICHMENT_CHUNK_SIZE) {
+            let mut qb = QueryBuilder::new(
+                "SELECT fl.file_key AS file_key, v.id AS id, v.source_id AS source_id, \
+                        v.extractor AS extractor, v.title AS title, v.uploader AS uploader, \
+                        v.duration_secs AS duration_secs \
+                 FROM file_links fl JOIN videos v ON v.id = fl.video_id WHERE fl.file_key IN (",
+            );
+            push_in_clause(&mut qb, chunk.len());
+            qb.push(")");
+            let mut query = qb.build();
+            for key in chunk {
+                query = query.bind(key.as_str());
+            }
+            let rows = query.fetch_all(pool).await?;
+            for row in rows {
+                let key: String = row.try_get("file_key")?;
+                links.insert(
+                    key,
+                    VideoBrief {
+                        video_id: row.try_get("id")?,
+                        source_id: row.try_get("source_id")?,
+                        extractor: row.try_get("extractor")?,
+                        title: row.try_get("title")?,
+                        uploader: row.try_get("uploader")?,
+                        duration_secs: row.try_get("duration_secs")?,
+                    },
+                );
+            }
+        }
+
+        let mut by_source: HashMap<String, VideoBrief> = HashMap::new();
+        if !tokens.is_empty() {
+            let wanted: HashSet<&str> = tokens.iter().map(String::as_str).collect();
+            for chunk in chunked(&tokens, ENRICHMENT_CHUNK_SIZE) {
+                let mut qb = QueryBuilder::new(
+                    "SELECT id, source_id, extractor, title, uploader, duration_secs FROM videos \
+                     WHERE LOWER(source_id) IN (",
+                );
+                push_in_clause(&mut qb, chunk.len());
+                qb.push(") ORDER BY last_parsed_at ASC, id ASC");
+                let mut query = qb.build();
+                for token in chunk {
+                    query = query.bind(token.as_str());
+                }
+                let rows = query.fetch_all(pool).await?;
+                for row in rows {
+                    let source_id: String = row.try_get("source_id")?;
+                    let lower = source_id.to_lowercase();
+                    if !wanted.contains(lower.as_str()) {
+                        continue;
+                    }
+                    by_source.insert(
+                        lower,
+                        VideoBrief {
+                            video_id: row.try_get("id")?,
+                            source_id,
+                            extractor: row.try_get("extractor")?,
+                            title: row.try_get("title")?,
+                            uploader: row.try_get("uploader")?,
+                            duration_secs: row.try_get("duration_secs")?,
+                        },
+                    );
+                }
+            }
+        }
+
+        Ok(Enrichment {
+            tags,
+            links,
+            by_source,
+        })
+    }
+}
+
+pub async fn load_enrichment(
+    pool: &SqlitePool,
+    entries: &[FileEntry],
+) -> Result<Enrichment, sqlx::Error> {
+    Enrichment::for_entries(pool, entries).await
+}
+
+fn enrich_entry(entry: &mut FileEntry, enrichment: &Enrichment) {
+    if entry.is_dir {
+        return;
+    }
+    let key = file_key(&entry.path);
+    if let Some(tags) = enrichment.tags.get(&key) {
+        entry.tags = tags.clone();
+    }
+    if let Some(video) = enrichment.links.get(&key) {
+        entry.video = Some(video.clone());
+        return;
+    }
+    // Existing files that carry a `[source-id]` token are linked automatically.
+    let stem = Path::new(&entry.name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&entry.name);
+    for token in bracket_tokens(stem) {
+        if let Some(video) = enrichment.by_source.get(&token.to_lowercase()) {
+            entry.video = Some(video.clone());
+            break;
+        }
+    }
+}
+
+pub async fn list_files(
+    pool: &SqlitePool,
+    root: &Path,
+    rel: &str,
+    sort: Option<&str>,
+    tag_filter: Option<&str>,
+    author_filter: Option<&str>,
+) -> Result<FileListing, CoreError> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ctx = AccessContext::primary_only(AccessScope::Remote, &canonical_root);
+    list_files_scoped(pool, &ctx, rel, sort, tag_filter, author_filter).await
+}
+
+pub async fn list_files_scoped(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    path: &str,
+    sort: Option<&str>,
+    tag_filter: Option<&str>,
+    author_filter: Option<&str>,
+) -> Result<FileListing, CoreError> {
+    let resolved = access::resolve_dir_path(ctx, path)?;
+    let sort_mode = SortMode::parse(sort);
+    if resolved.kind == SpaceKind::Locations {
+        let mut entries: Vec<FileEntry> = access::location_entries(ctx)
+            .into_iter()
+            .map(|entry| FileEntry {
+                name: entry.name,
+                path: entry.path,
+                is_dir: true,
+                size: 0,
+                modified_at: entry.modified_at,
+                kind: "folder".to_string(),
+                extension: None,
+                tags: Vec::new(),
+                video: None,
+            })
+            .collect();
+        let total = entries.len();
+        entries.sort_by(|a, b| compare_entries(a, b, sort_mode));
+        return Ok(FileListing {
+            path: resolved.logical,
+            parent: resolved.parent,
+            breadcrumbs: resolved.breadcrumbs,
+            entries,
+            total,
+            filtered: false,
+            sort: sort_mode.as_str().to_string(),
+            root_name: resolved.root_name,
+        });
+    }
+    let canonical = resolved
+        .canonical
+        .clone()
+        .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
+    let logical_dir = resolved.logical.clone();
+    let space_root = resolved.space_root.clone();
+    let space_kind = resolved.kind.clone();
+    let mut entries = tokio::task::spawn_blocking(move || {
+        read_entries_at(&canonical, &logical_dir, &space_root, &space_kind)
+    })
+    .await
+    .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
+    let total = entries.len();
+    let enrichment = load_enrichment(pool, &entries).await?;
+    for entry in entries.iter_mut().filter(|entry| !entry.is_dir) {
+        enrich_entry(entry, &enrichment);
+    }
+
+    let tag_filter = tag_filter
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(crate::modules::files::tags::tag_key_from_input);
+    let tag_filter = match tag_filter {
+        Some(Ok(key)) => Some(key),
+        Some(Err(e)) => return Err(e),
+        None => None,
+    };
+    let author_filter = author_filter
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let filtered = tag_filter.is_some() || author_filter.is_some();
+
+    if filtered {
+        entries.retain(|entry| {
+            if entry.is_dir {
+                return false;
+            }
+            if let Some(tag) = &tag_filter {
+                if !entry
+                    .tags
+                    .iter()
+                    .any(|t| {
+                        crate::modules::files::tags::normalize_tag_input(&t.name).to_lowercase()
+                            == *tag
+                    })
+                {
+                    return false;
+                }
+            }
+            if let Some(author) = &author_filter {
+                let matches = entry
+                    .video
+                    .as_ref()
+                    .and_then(|v| v.uploader.as_deref())
+                    .map(|u| u == author)
+                    .unwrap_or(false);
+                if !matches {
+                    return false;
+                }
+            }
+            true
+        });
+    }
+    entries.sort_by(|a, b| compare_entries(a, b, sort_mode));
+    Ok(FileListing {
+        parent: resolved.parent,
+        path: resolved.logical,
+        breadcrumbs: resolved.breadcrumbs,
+        entries,
+        total,
+        filtered,
+        sort: sort_mode.as_str().to_string(),
+        root_name: resolved.root_name,
+    })
+}
+
+pub async fn search_files(
+    pool: &SqlitePool,
+    root: &Path,
+    rel: &str,
+    query: &str,
+    limit: usize,
+) -> Result<SearchResponse, CoreError> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ctx = AccessContext::primary_only(AccessScope::Remote, &canonical_root);
+    search_files_scoped(pool, &ctx, rel, query, limit).await
+}
+
+pub async fn search_files_scoped(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    path: &str,
+    query: &str,
+    limit: usize,
+) -> Result<SearchResponse, CoreError> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Err(CoreError::bad_request("请输入要搜索的文件名"));
+    }
+    let limit = limit.clamp(1, 300);
+    let resolved = access::resolve_dir_path(ctx, path)?;
+    if resolved.kind == SpaceKind::Locations {
+        return Err(CoreError::bad_request("请先进入具体位置后再搜索"));
+    }
+    let canonical = resolved
+        .canonical
+        .clone()
+        .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
+    let logical = resolved.logical.clone();
+    let space_root = resolved.space_root.clone();
+    let kind = resolved.kind.clone();
+    let q_owned = q.clone();
+    let (raw_hits, truncated) = tokio::task::spawn_blocking(move || {
+        search_files_at(&canonical, &logical, &space_root, &kind, &q_owned, limit)
+    })
+    .await
+    .map_err(|e| CoreError::bad_request(format!("搜索失败: {e}")))??;
+    let mut items: Vec<FileEntry> = raw_hits;
+    let enrichment = load_enrichment(pool, &items).await?;
+    for item in items.iter_mut().filter(|item| !item.is_dir) {
+        enrich_entry(item, &enrichment);
+    }
+    items.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+    Ok(SearchResponse {
+        query: query.trim().to_string(),
+        path: resolved.logical,
+        total: items.len(),
+        items,
+        truncated,
+    })
+}
+
+fn search_files_at(
+    base_canonical: &Path,
+    base_logical: &str,
+    space_root: &Path,
+    kind: &SpaceKind,
+    q: &str,
+    limit: usize,
+) -> Result<(Vec<FileEntry>, bool), CoreError> {
+    let allow_outside = *kind == SpaceKind::LocalAbsolute;
+    let mut hits = Vec::new();
+    let mut visited = 0usize;
+    let mut truncated = false;
+    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+    seen_dirs.insert(base_canonical.to_path_buf());
+    let mut queue: VecDeque<(PathBuf, String, usize)> = VecDeque::new();
+    queue.push_back((base_canonical.to_path_buf(), base_logical.to_string(), 0));
+
+    'outer: while let Some((dir, logical_dir, depth)) = queue.pop_front() {
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in read_dir {
+            let Ok(item) = item else { continue };
+            visited += 1;
+            if visited > MAX_SEARCH_VISITED {
+                truncated = true;
+                break 'outer;
+            }
+            let Ok(file_type) = item.file_type() else {
+                continue;
+            };
+            // Never follow directory symlinks; file symlinks must stay inside
+            // primary/remote roots. Local absolute browsing may read any target.
+            if file_type.is_symlink() && item.path().is_dir() {
+                continue;
+            }
+            let name = item.file_name().to_string_lossy().to_string();
+            if skip_entry_name(&name) {
+                continue;
+            }
+            let mut fs_path = item.path();
+            if file_type.is_symlink() {
+                match std::fs::canonicalize(&fs_path) {
+                    Ok(p) => {
+                        if !allow_outside && !p.starts_with(space_root) {
+                            continue;
+                        }
+                        fs_path = p;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            let Ok(meta) = std::fs::metadata(&fs_path) else {
+                continue;
+            };
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
+                continue;
+            }
+            let logical_path = access::join_logical(&logical_dir, &name);
+            if name.to_lowercase().contains(q) {
+                let modified_at = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let extension = if is_dir {
+                    None
+                } else {
+                    Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_lowercase())
+                };
+                let kind = if is_dir {
+                    "folder".to_string()
+                } else {
+                    file_kind_from_name(&name)
+                };
+                hits.push(FileEntry {
+                    name,
+                    path: logical_path.clone(),
+                    is_dir,
+                    size: if is_dir { 0 } else { meta.len() },
+                    modified_at,
+                    kind,
+                    extension,
+                    tags: Vec::new(),
+                    video: None,
+                });
+                if hits.len() >= limit {
+                    truncated = true;
+                    break 'outer;
+                }
+            }
+            if is_dir && depth < MAX_SEARCH_DEPTH {
+                if let Ok(canonical_child) = std::fs::canonicalize(&fs_path) {
+                    if (allow_outside || canonical_child.starts_with(space_root))
+                        && seen_dirs.insert(canonical_child.clone())
+                    {
+                        queue.push_back((canonical_child, logical_path, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    Ok((hits, truncated))
+}
+
+fn read_dirs_at(
+    canonical: &Path,
+    logical_dir: &str,
+    space_root: &Path,
+    kind: &SpaceKind,
+) -> Result<Vec<DirEntry>, CoreError> {
+    let mut dirs = Vec::new();
+    for item in std::fs::read_dir(canonical)? {
+        let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.is_empty() || skip_entry_name(&name) {
+            continue;
+        }
+        let link_meta = match std::fs::symlink_metadata(item.path()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        let real = if link_meta.file_type().is_symlink() {
+            match std::fs::canonicalize(item.path()) {
+                Ok(p) => {
+                    if *kind != SpaceKind::LocalAbsolute && !p.starts_with(space_root) {
+                        continue;
+                    }
+                    p
+                }
+                Err(_) => continue,
+            }
+        } else {
+            item.path()
+        };
+        let meta = match std::fs::metadata(&real) {
+            Ok(m) if m.is_dir() => m,
+            _ => continue,
+        };
+        let modified_at = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        dirs.push(DirEntry {
+            name: name.clone(),
+            path: access::join_logical(logical_dir, &name),
+            modified_at,
+        });
+    }
+    dirs.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path)));
+    Ok(dirs)
+}
+
+/// List only subdirectories of `rel` inside `root` (primary relative legacy).
+/// Intended for the directory picker and existing callers.
+pub async fn list_directories(root: &Path, rel: &str) -> Result<DirListing, CoreError> {
+    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ctx = AccessContext::primary_only(AccessScope::Remote, &canonical_root);
+    list_directories_scoped(&ctx, rel).await
+}
+
+pub async fn list_directories_scoped(
+    ctx: &AccessContext,
+    path: &str,
+) -> Result<DirListing, CoreError> {
+    let resolved = access::resolve_dir_path(ctx, path)?;
+    if resolved.kind == SpaceKind::Locations {
+        let mut entries: Vec<DirEntry> = access::location_entries(ctx)
+            .into_iter()
+            .map(|entry| DirEntry {
+                name: entry.name,
+                path: entry.path,
+                modified_at: entry.modified_at,
+            })
+            .collect();
+        entries.sort_by(|a, b| natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path)));
+        return Ok(DirListing {
+            path: resolved.logical,
+            parent: None,
+            breadcrumbs: Vec::new(),
+            total: entries.len(),
+            entries,
+            root_name: resolved.root_name,
+        });
+    }
+    let canonical = resolved
+        .canonical
+        .clone()
+        .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
+    let logical_dir = resolved.logical.clone();
+    let space_root = resolved.space_root.clone();
+    let kind = resolved.kind.clone();
+    let entries = tokio::task::spawn_blocking(move || {
+        read_dirs_at(&canonical, &logical_dir, &space_root, &kind)
+    })
+    .await
+    .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
+    Ok(DirListing {
+        path: resolved.logical,
+        parent: resolved.parent,
+        breadcrumbs: resolved.breadcrumbs,
+        total: entries.len(),
+        entries,
+        root_name: resolved.root_name,
+    })
+}
+pub async fn get_facets(pool: &SqlitePool) -> Result<FileFacets, CoreError> {
+    let tag_rows = sqlx::query(
+        "SELECT t.name AS name, t.color AS color, COUNT(ft.file_key) AS count \
+         FROM tags t JOIN file_tags ft ON ft.tag_id = t.id \
+         GROUP BY t.id HAVING COUNT(ft.file_key) > 0 \
+         ORDER BY count DESC, t.name COLLATE NOCASE ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut tags = Vec::new();
+    for row in tag_rows {
+        tags.push(TagFacet {
+            name: row.try_get("name")?,
+            color: row.try_get("color")?,
+            count: row.try_get::<i64, _>("count")?.max(0) as u32,
+        });
+    }
+    let author_rows = sqlx::query(
+        "SELECT uploader AS name, COUNT(*) AS count FROM videos \
+         WHERE uploader IS NOT NULL AND TRIM(uploader) <> '' \
+         GROUP BY uploader ORDER BY count DESC, uploader COLLATE NOCASE ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut authors = Vec::new();
+    for row in author_rows {
+        authors.push(AuthorFacet {
+            name: row.try_get("name")?,
+            count: row.try_get::<i64, _>("count")?.max(0) as u32,
+        });
+    }
+    Ok(FileFacets { tags, authors })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_sort_handles_numbers_and_case() {
+        let mut v = ["a10", "A2", "a1", "b1", "a02", "a"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v[0], "a");
+        assert_eq!(v[1], "a1");
+        assert!(natural_cmp("a2", "a10") == Ordering::Less);
+        assert!(natural_cmp("混合2", "混合10") == Ordering::Less);
+        assert!(natural_cmp("alpha", "Beta") == Ordering::Less);
+    }
+
+    #[test]
+    fn bracket_tokens_extract_source_ids() {
+        assert_eq!(bracket_tokens("Title [abc123]"), vec!["abc123"]);
+        assert_eq!(
+            bracket_tokens("A [b] title [id-2]"),
+            vec!["b".to_string(), "id-2".to_string()]
+        );
+        assert!(bracket_tokens("no id").is_empty());
+    }
+
+    #[test]
+    fn dirs_always_sort_first_and_size_sort_falls_back_to_name() {
+        let entry = |name: &str, is_dir: bool, size: u64, modified: i64| FileEntry {
+            name: name.to_string(),
+            path: name.to_string(),
+            is_dir,
+            size,
+            modified_at: modified,
+            kind: if is_dir { "folder".into() } else { "text".into() },
+            extension: None,
+            tags: vec![],
+            video: None,
+        };
+        let mut v = [
+            entry("b.txt", false, 10, 5),
+            entry("folder-z", true, 0, 1),
+            entry("a.txt", false, 10, 2),
+            entry("folder-a", true, 0, 3),
+        ];
+        v.sort_by(|a, b| compare_entries(a, b, SortMode::SizeDesc));
+        assert_eq!(v[0].name, "folder-a");
+        assert_eq!(v[1].name, "folder-z");
+        assert_eq!(v[2].name, "a.txt"); // equal size -> natural name ascending
+        assert_eq!(v[3].name, "b.txt");
+    }
+
+    #[tokio::test]
+    async fn enrichment_queries_chunks_and_matches_tags_links_and_source_tokens() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = crate::config::CoreConfig::new(
+            temp.path().join("share"),
+            temp.path().join("data"),
+        );
+        let pool = crate::platform::db::connect(&config).await.unwrap();
+        let now = 1_700_000_000_000i64;
+        let alpha_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tags(name, key, color, created_at) VALUES('Alpha', 'alpha', '#111111', ?) RETURNING id",
+        )
+        .bind(now)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let zeta_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tags(name, key, color, created_at) VALUES('Zeta', 'zeta', '#222222', ?) RETURNING id",
+        )
+        .bind(now)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        for tag_id in [zeta_id, alpha_id] {
+            sqlx::query(
+                "INSERT INTO file_tags(file_key, tag_id, file_rel, created_at) VALUES('dir/file-0.txt', ?, 'dir/file-0.txt', ?)",
+            )
+            .bind(tag_id)
+            .bind(now)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let video_id: i64 = sqlx::query_scalar(
+            "INSERT INTO videos(extractor, source_id, title, uploader, duration_secs, webpage_url, \
+             metadata_json, first_seen_at, last_parsed_at, parsed_count) \
+             VALUES('youtube', 'VIDA', 'Clip A', 'Author A', 12.0, 'https://example.com/v/vida', '{}', ?, ?, 1) \
+             RETURNING id",
+        )
+        .bind(now)
+        .bind(now)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO file_links(file_key, video_id, file_rel, created_at) VALUES('dir/file-1.txt', ?, 'dir/file-1.txt', ?)",
+        )
+        .bind(video_id)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let make_entry = |name: String, path: String| FileEntry {
+            name,
+            path,
+            is_dir: false,
+            size: 1,
+            modified_at: now,
+            kind: "text".to_string(),
+            extension: None,
+            tags: Vec::new(),
+            video: None,
+        };
+        // More entries than ENRICHMENT_CHUNK_SIZE to exercise chunked IN queries.
+        let mut entries: Vec<FileEntry> = (0..ENRICHMENT_CHUNK_SIZE + 25)
+            .map(|i| make_entry(format!("file-{i}.txt"), format!("dir/file-{i}.txt")))
+            .collect();
+        entries[2] = make_entry("Clip [vida].mp4".to_string(), "Clip [vida].mp4".to_string());
+
+        let enrichment = load_enrichment(&pool, &entries).await.unwrap();
+        for entry in entries.iter_mut() {
+            if !entry.is_dir {
+                enrich_entry(entry, &enrichment);
+            }
+        }
+        let names: Vec<&str> = entries[0].tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Zeta"]);
+        assert_eq!(
+            entries[1].video.as_ref().map(|v| v.title.as_str()),
+            Some("Clip A")
+        );
+        assert_eq!(
+            entries[2].video.as_ref().map(|v| v.uploader.as_deref()),
+            Some(Some("Author A")),
+            "uppercase stored source_id should match a lowercase [token]"
+        );
+        assert!(entries[3].tags.is_empty());
+        assert!(entries[3].video.is_none());
+        assert!(entries.last().unwrap().video.is_none());
+    }
+}
