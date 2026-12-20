@@ -1,0 +1,93 @@
+{
+  "alpha": {
+    "id": 9,
+    "extractor": "demo",
+    "sourceId": "alpha1",
+    "title": "Demo clip alpha1",
+    "uploader": "Meridian Demo",
+    "durationSecs": 95,
+    "uploadDate": null,
+    "viewCount": 128,
+    "description": "A deterministic sample video generated for Meridian tests.",
+    "webpageUrl": "http://fake.qa/video/alpha1",
+    "thumbnailUrl": null,
+    "isLive": false,
+    "formatsCount": 3,
+    "parsedCount": 2,
+    "firstSeenAt": 1797602093161,
+    "lastParsedAt": 1797602111300
+  },
+  "firstPage": {
+    "items": [
+      {
+        "id": 24,
+        "extractor": "demo",
+        "sourceId": "fail-download-1",
+        "title": "Demo clip fail-download-1",
+        "uploader": "Meridian Demo",
+        "durationSecs": 95,
+        "uploadDate": null,
+        "viewCount": 128,
+        "description": "A deterministic sample video generated for Meridian tests.",
+        "webpageUrl": "http://fake.qa/video/fail-download-1",
+        "thumbnailUrl": null,
+        "isLive": false,
+        "formatsCount": 3,
+        "parsedCount": 1,
+        "firstSeenAt": 1797602106534,
+        "lastParsedAt": 1797602106534
+      },
+      {
+        "id": 16,
+        "extractor": "demo",
+        "sourceId": "sigma",
+        "title": "Demo clip sigma",
+        "uploader": "Meridian Demo",
+        "durationSecs": 95,
+        "uploadDate": null,
+        "viewCount": 128,
+        "description": "A deterministic sample video generated for Meridian tests.",
+        "webpageUrl": "http://fake.qa/video/sigma",
+        "thumbnailUrl": null,
+        "isLive": false,
+        "formatsCount": 3,
+        "parsedCount": 2,
+        "firstSeenAt": 1797602095331,
+        "lastParsedAt": 1797602099832
+      },
+      {
+        "id": 22,
+        "extractor": "demo",
+        "sourceId": "cancelrun3",
+        "title": "Demo clip cancelrun3",
+        "uploader": "Meridian Demo",
+        "durationSecs": 95,
+        "uploadDate": null,
+        "viewCount": 128,
+        "description": "A deterministic sample video generated for Meridian tests.",
+        "webpageUrl": "http://fake.qa/video/cancelrun3",
+        "thumbnailUrl": null,
+        "isLive": false,
+        "formatsCount": 3,
+        "parsedCount": 1,
+        "firstSeenAt": 1797602097192,
+        "lastParsedAt": 1797602097192
+      }
+    ],
+    "total": 23,
+    "limit": 3,
+    "offset": 0,
+    "uploaders": [
+      {
+        "name": "Meridian Demo",
+        "count": 23
+      }
+    ],
+    "extractors": [
+      {
+        "name": "demo",
+        "count": 23
+      }
+    ]
+  }
+}

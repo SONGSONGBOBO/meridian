@@ -1,0 +1,246 @@
+# Meridian 架构设计
+
+## 1. 范围与原则
+
+Meridian 把「文件 / 媒体的本地工作台」做成一个可持续接入新工具的平台。第一个工具是历史会话 `session-75ca9c17-d1db-442b-bcf6-c2ea4951fd26` 中的 **lan-files**：原本是一个零依赖 Node 单文件服务，逐步长出 yt-dlp 下载、查重、队列、SQLite、标签、排序与历史。本次不是把 `server.js` 包一层，而是按领域重写为 Rust 核心与统一平台能力，同时保持原有行为语义。
+
+四条设计原则：
+
+1. **一个核心，两端复用**：业务规则、持久化、进程调度全部在 `meridian-core`。Axum 与 Tauri 只是两个运行表面（surface）。
+2. **不信任路径与状态**：所有磁盘访问都先规范化、落在 canonical root 之内；所有会改变任务状态的操作都在数据库事务中检查前置条件；确认令牌绑定当时状态。
+3. **慢操作全部排队**：解析与下载都不在请求线程里做；进程内只保留可丢弃的运行时状态，重启后能恢复或明确标记中断。
+4. **优雅但克制**：前端首先保证任务状态、失败原因、文件位置清楚可见；视觉为信息层次服务，不做无意义的装饰。
+
+## 2. Workspace 结构
+
+```text
+crates/
+  meridian-core/    领域层（无 HTTP 依赖）
+    config.rs       运行配置
+    error.rs / models.rs
+    platform/       共享平台能力
+      db.rs         SQLite 连接与增量迁移
+      legacy.rs     旧版 lan-files SQLite 一次性只读导入与旧共享根探测
+      settings.rs   服务默认设置与系统信息
+      share.rs      授权设备存储（一设备一令牌、迁移旧共享令牌）
+      tools.rs      工具探测、版本、yt-dlp 子进程、ffprobe、ffmpeg 时长扫描
+      events.rs     ServerEvent 与 SSE 发布
+      runtime.rs    AppInner（pool/root/config/tools/events/probe_cache/取消令牌/序号）
+    modules/
+      files/
+        access.rs   访问作用域（本机全路径 / 远程多共享路径）、逻辑路径解析与 @locations/@root
+        paths.rs    路径边界、安全解析、目录创建与写入目录校验
+        listing.rs  目录/搜索/排序/按需富化、目录专用列表
+        tags.rs     标签规范化与关联
+        service.rs  文件模块 AppService 方法
+      media/
+        parse.rs    yt-dlp 原始元数据 → ParsedInfo / 格式选项 / 文件名
+        downloads.rs 解析/下载入队、查重、开始/重试/取消、历史分页
+        duplicates.rs 查重规则、确认令牌、文件扫描、有界 LRU probe 缓存
+        workers.rs  解析/下载 worker、调度器、取消、归档、重启恢复
+        library.rs  媒体档案查询与关联本地文件检查
+        service.rs  概览与近 7 天活动
+    service.rs      AppService 薄门面（保留现有公开方法签名）
+    lib.rs          对外导出 + 兼容旧模块路径（files/tags/duplicates/media/tools/db）
+  meridian-server/  HTTP 适配层
+    routes/         system/files/parse/downloads/history/library 分领域 handler
+    middleware.rs   鉴权、连接作用域判定中间件与 CORS
+    error.rs        CoreError → JSON 错误信封、查询/JSON 提取器
+    assets.rs       内嵌 SPA 资源与回退
+    http.rs         路由装配、压缩谓词与 HTTP 单元测试
+    lib.rs          spawn_server / ServerHandle
+    main.rs         命令行入口
+apps/
+  web/              React SPA
+  desktop/src-tauri Tauri 2 壳，内嵌 meridian-server
+scripts/            seed-demo / demo / setup-tools
+```
+
+`meridian-core` 不依赖 Axum。HTTP 层只做参数提取与错误映射；`AppService` 保持原有公开方法并汇合各模块的 `impl AppService`；Tauri 壳只暴露平台命令 `get_runtime`（返回内嵌回环 API 地址与令牌）与 `choose_shared_root`（原生目录选择 + 运行时切换共享目录），业务读写仍全部走内嵌 HTTP API。
+
+## 3. 数据模型（SQLite）
+
+SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs` 中幂等 DDL 初始化，`settings` 采用 upsert，不会在升级时重置用户偏好。
+
+| 表 | 用途 | 关键字段 / 约束 |
+| --- | --- | --- |
+| `videos` | 长期媒体档案 | `UNIQUE(extractor, source_id)`；标题、作者、时长、上传日期、观看数、完整简介、页面地址、封面、`metadata_json`、`formats_count`、`parsed_count`、`first_seen_at`、`last_parsed_at`；作者 / 来源 / 日期 / 最近解析均建索引 |
+| `parse_items` | 当前解析队列 + 历史解析 | `id`、`url`、`status`、`error`、`video_id`、`info_json`（紧凑 `ParsedInfo`）、`queue_seq`、时间戳、`archived_at`、`download_job_id`；`archived_at IS NULL` 表示当前列表 |
+| `download_jobs` | 未结束的下载任务 | 与历史同构的 32 列 + `queue_seq`（单调队列序号）；状态 `queued / downloading / processing / verifying`；包含进度字段、格式、目录、分片线程、输出 stem、`file_*`；索引 `(status, queue_seq)` |
+| `download_history` | 终态下载归档 | 状态 `done / error / canceled`；`file_name / file_rel / file_size`、`error`、`finished_at`、`archived_at`；历史解析通过 `download_job_id` 左连接读取关联状态 |
+| `tags` / `file_tags` | 标签字典与文件标签 | `tags.key UNIQUE`（规范化小写）；`file_tags PK(file_key, tag_id)`；`file_rel` 保存展示路径；移除最后一个引用后删除字典项 |
+| `video_tags` | 预留的视频档案标签 | 与原会话设计一致，本期没有管理界面 |
+| `file_links` | 已完成文件 → 视频档案 | `file_key PK`、`video_id`、`file_rel`；供作者筛选、改名后找回元数据（实际用 `[ID]` 或链接）与 `/api/library` 的 `localFiles`（查询时结合磁盘存在性与大小，越界/缺失忽略） |
+| `settings` | 服务默认设置 | `max_concurrent_downloads`（1–8，默认 3）、`default_download_dir`（默认 `Downloads`） |
+
+时间统一存 UTC 毫秒；API 使用 camelCase；`videos.metadata_json` 保留 yt-dlp 的完整原始信息；`parse_items.info_json` 只保留列表展示需要的紧凑结构。
+
+增量迁移：`db.rs` 的 DDL 幂等；`download_jobs.queue_seq` 在旧库上通过 `PRAGMA table_info` 检测缺失后 `ALTER TABLE ADD COLUMN`，并按 `created_at ASC, id ASC` 回填为正递增序号（已有正序号不重写），随后创建 `(status, queue_seq)` 索引；重复迁移不改变已有数据。
+
+`GET /api/library` 的每个 `LibraryItem` 附带 `localFiles`：按 `file_links.video_id` 批量关联本地文件，并在查询时检查磁盘（`exists` / `size`）；`file_rel` 经统一相对路径规范化与 canonical 边界检查，缺失、越界或读取错误一律按不存在处理（`size = null`），不暴露共享根之外的信息。
+
+### 当前队列的状态机
+
+```text
+parse_items(archived_at IS NULL):
+  queued ──claim──▶ parsing ──ok──▶ ready
+    │                 ├─err/timeout─▶ error
+    │                 └─cancel─────▶ canceled
+    ├─cancel/remove──▶ canceled / 删除
+    └─error/canceled ──retry──────▶ queued（排到队尾）
+  ready/error/canceled ──remove / clear-finished──▶ 删除
+  ready ──start_download(成功)──▶ archived_at 非空，进入历史解析
+
+download_jobs:
+  queued ──claim──▶ downloading ──yt-dlp finished──▶ processing ──进程退出 0──▶ verifying ──▶ 归档 done / error
+    │                    │                               │
+    └─cancel─────────────┴───────────────────────────────┴──▶ 归档 canceled
+  任一阶段失败（退出码非 0、超时、找不到产物、不完整）──▶ 归档 error
+```
+
+`download_history` 中的 `id` 与原 job id 相同，所以历史解析的 `download_job_id` 不需要改写。
+
+## 4. 队列与并发
+
+### 解析队列
+
+- 启动 `parse_concurrency`（1–3，默认 1）个 worker；`queue_seq` 由进程内原子计数器分配（启动时从 `MAX(queue_seq)` 恢复），确保 FIFO 与唯一。
+- 启动关键路径只做路径解析与快速工具可用性判断；`yt-dlp/ffmpeg/ffprobe --version` 在后台探测，完成后更新 `tool_info` 并发布 `settings` 事件，不阻塞窗口/HTTP 服务就绪；Windows 上媒体工具与探测子进程统一 `CREATE_NO_WINDOW`，桌面 GUI 不会弹出 cmd 窗口。
+- worker 通过单条 `UPDATE … WHERE id = (SELECT … LIMIT 1) AND status='queued' RETURNING id` 原子领取任务，多个 worker 不会重复领取。
+- `yt-dlp --dump-single-json --no-playlist --no-warnings --skip-download --socket-timeout 15 --extractor-retries 1`；每条默认 60 秒超时；stdout/stderr 并行读取避免管道阻塞；超时或取消调用 `tools::kill_process_tree` 终止整个子进程树并回收（Windows `taskkill /PID … /T /F`；Unix 为 yt-dlp 建独立进程组后 `kill -KILL -<pgid>`）。
+- 取消解析时先把行标为 `canceled` 并触发 `CancellationToken`；worker 的最终写入带 `WHERE status='parsing'` 守卫，不会覆盖取消。
+- 启动恢复：上次遗留的 `parsing` 行标为 `error`，提示「服务重启，解析被中断，请点击重试」；`queued` 行自动被新 worker 领取。
+
+### 下载队列
+
+- 单调度循环维护 `JoinSet`；每次填充空槽前读取最新 `max_concurrent_downloads`，所以设置修改立即生效。
+- 入队（开始 / 重试）在创建任务事务前分配进程内单调 `queue_seq`（启动时从 `MAX(download_jobs.queue_seq)` 恢复），随 job 一起写入；同毫秒提交也按提交顺序稳定。
+- 领取是单条原子 `UPDATE … WHERE id = (SELECT id FROM download_jobs WHERE status='queued' ORDER BY queue_seq ASC, created_at ASC, id ASC LIMIT 1) AND status='queued' RETURNING id`；列表展示同样先活跃后按 `queue_seq`；worker 注册取消令牌后再次确认任务存在，关闭「刚领取即取消」竞态。
+- 保存目录允许 `""`（共享根目录本身）和任意深度相对路径：不再有 8 层限制；仍校验总长度 ≤4096、单段 ≤255、`..`、绝对路径、盘符/冒号、控制字符与 Windows 保留名/结尾点空格。下载 worker 在空目录时直接以共享根为 `dir_abs`，非空时按组件创建目录并复查 canonical 边界。
+- 取消协议：
+  1. 先把行状态更新为 `canceled`；
+  2. **更新后**再读取消令牌表——存在则 `cancel()`，由 worker 杀进程并归档；不存在则说明 worker 尚未接管，由取消接口直接归档（稍后启动的 worker 因行已消失而退出）。
+  3. 这套「先更新 DB，再读令牌；worker 先注册令牌，再检查 DB」的对称顺序保证取消不会出现无人归档或后台继续下载的漏网情况；worker 收到信号后用 `kill_process_tree` 结束 yt-dlp 与 ffmpeg 后代、等待读取任务结束，再归档。
+- 任务进度由 `--progress-template` 输出 `__MERIDIAN_P__|status|downloaded|total|total_estimate|speed|eta`，约每 450ms 批量落库并发布 SSE；yt-dlp `finished`（downloading 阶段结束，可能进入合并）→ 阶段切 `processing`；进程退出 0 → `verifying`。最终文件由 `--print after_move:filepath` 提供，丢失时按输出 stem 扫描最新非临时产物兜底。
+- 输出隔离与文件名：目标 stem 由 `build_output_stem` 生成（清洗非法字符并做 UTF-8 字节截断：作者 48、标题 120、来源 ID 64，末尾 `…`）；传给 yt-dlp 的模板始终是任务私有暂存 `.meridian-tmp-{job.id}.%(ext)s`（`%` 转义为 `%%`），因此 yt-dlp 不会跳过/复用已有成品。进程正常结束并完成校验判定后，把暂存文件以 `hard_link`（不覆盖；文件系统不支持则 `rename`）移到目标名；目标已存在时依次尝试 ` (2)`、` (3)`…，保留旧文件。取消或进程失败由外层清理本任务暂存文件。
+- 分片 MP4 规范化：HLS/DASH 片段经 `-c copy` 合并后可能保留 `moof` 分片结构，部分播放器会显示错误时长或拖动到后半段卡死。worker 在定位暂存成品后、完整性扫描前检测顶层 `moof` box（`is_fragmented_mp4`）；若为 `.mp4/.m4v/.mov` 则用 ffmpeg `-c copy -movflags +faststart -f mp4` 无转码重封装（隐藏控制台、支持取消/超时、先写 `.remux.mp4` 校验非分片且非空后再安全替换，失败则保留原文件并记录 warning）。普通标准 MP4 不触发生成额外开销。
+- 归档：`archive_job` 在 `BEGIN IMMEDIATE` 事务中复制到历史、删除活动行、写 `file_links`（仅 done）。若活动行已被取消请求置为 `canceled`，迟到的 done/error 归档返回 `false`，由取消路径归档为 canceled。归档失败最多 5 次指数退避并记录 error 日志；持续数据库不可用仍依赖重启恢复回收活动行。
+- 启动恢复：所有 leftover `download_jobs` 行被归档为 `error`（「服务重启，下载被中断，请重试」）；未完成任务不自动续传。
+
+## 5. 重复下载检测
+
+检测在保存目录顶层与当前下载队列中进行；临时文件（`.part` `.ytdl` `.tmp` `.temp`）与非媒体文件被忽略。
+
+### 分层
+
+| 级别 | 条件 | 说明 |
+| --- | --- | --- |
+| 高 | 文件名任意 `[token]` 忽略大小写等于解析的 `source_id` | 同一来源最可靠；换清晰度 / 封装 / 改名（保留 `[ID]`）仍识别 |
+| 高 | `download_jobs` 中同 `download_dir` 且 `extractor + source_id` 相同 | 文件尚未落盘也能发现重复提交 |
+| 中 | 规范化后的文件名主体（去掉末尾 `[ID]`）等于规范化标题，或 `作者 - 标题`；且 ffprobe 时长与解析时长差 ≤ 容差 | 标题规范化做 NFKC、转小写、只保留 Unicode 字母数字，忽略空白和标点；覆盖去掉 `[ID]` 但保留标题 / 作者前缀的文件 |
+| 低 | 标题匹配，但解析时长未知 / ffprobe 不可用 / 文件读不出时长 | 保守提示，需人工核对 |
+| 排除 | 标题匹配但 ffprobe 时长明显不同 | 例如同名剪辑片段；不列重复 |
+
+时长容差：`expected < 900s → 1.0s`，`>= 900s → 3.0s`。不把文件大小作为依据（`filesize_approx` 估计、合并 / 转封装 / 清晰度都会改变大小）。不会在下载前假装算内容哈希。
+
+### 确认令牌
+
+`SHA-256("meridian-duplicate-v1\n" + identity(source_id, extractor, title, uploader, url, duration) + dir + format.key + 排序后的重复项签名)`。重复项签名包含类型、级别、原因码、文件名 / job id、大小、路径、实际时长。任何变化（新重复文件、队列任务状态变化导致签名变化、目录 / 格式变化）都会得到不同令牌，旧确认被服务端拒绝并返回最新报告（409）。
+
+`/api/downloads/start` 在 `start_lock` 互斥下重新取解析行、创建目录、查重、校验令牌、创建 job、归档解析，全部在一个数据库事务中提交。`/api/downloads/check` 也允许对已归档但仍有 `info_json` 的解析行做只读检查，避免界面刚提交下载、列表尚未刷新时产生无意义的 404。
+
+## 6. 完整性校验
+
+- 仅当任务有已知 `duration_secs > 0` 且 ffmpeg 可用时执行；直播 / 时长未知 / 工具缺失时跳过（不阻塞正常下载）。
+- 方式：`ffmpeg -hide_banner -loglevel error -nostdin -progress pipe:1 -i <file> -map 0 -c copy -f null -`，无转码、不解码帧，读取 demux 到的最大 `out_time_us`。这能发现「容器头声称 30:52、实际可读数据只有 24:06」的截断文件，而不是只信 `format.duration`。
+- 失败策略：`actual + max(3s, expected × 2%) < expected` 判为不完整，将本次产物移到最终文件名（同名取 ` (2)` 等后缀），写入历史 `error`，保留 `file_rel/file_size` 与原文件，不建立 `file_links`，不删除、不自动重试。用户点击重试会重新下载到新的任务私有暂存文件，不复用损坏成品；校验通过的新文件与旧坏文件并存。
+- 扫描进程失败 / 异常 / 超过 300 秒超时：记录 warning 并跳过，**不会**把可能的好文件误判为坏文件。取消令牌可以中断扫描。
+- 下载参数同时带 `--fragment-retries 10 --abort-on-unavailable-fragments`。
+- 旧的已下载文件不会自动重验。此项检查只验证容器里可读媒体时间范围，不逐帧解码检错。
+- 已用真实 ffmpeg 9.1 完成端到端验证：截断到约 2.5 秒的媒体（解析期望 6.5 秒）被判失败并保留；换回完整 4.0 秒素材重试并确认重复后生成 ` (2).mp4` 且 done，详见 `docs/evidence/e2e/LEAD-E2E.md`。
+
+## 7. 文件浏览与边界
+
+`normalize_rel`：
+
+- 把 `\` 归一为 `/`，**不 trim**（首尾空白可能是真实文件名的一部分），丢弃空段和 `.`；空结果表示共享根目录本身（保存目录允许 `""`，下载时创建/落盘都按根处理）；
+- 拒绝绝对路径（以 `/` 开头）、任何 `..` 段、包含 `:` 的段、NUL、长度 >4096、单段 >255；
+- 下载目录不限制层级（不再有 8 层上限）；组件仍拒绝 Windows 保留名、结尾点/空格与 `<>:"|?*` 控制字符。
+
+磁盘访问：
+
+- `AppService::new` 对 root 与 data_dir 都 `canonicalize`；若 data_dir 位于共享 root 内（含相等）直接拒绝启动，避免 SQLite/WAL 被文件浏览器暴露。展示时去掉 Windows `\\?\` 前缀。CLI 未指定 `--data-dir` 时默认用户应用数据目录。
+- 读取时 `canonicalize(root.join(rel))` 后检查 `starts_with(root)`，容器（目录 / 普通文件）不满足即拒绝；符号链接解析到根外时拒绝；列表与搜索跳过越界条目与目录符号链接，搜索用 canonical `HashSet` 防止环路。
+- 新建下载目录按组件逐级检查：已存在段 canonicalize 并在 root 内，符号链接不得逃逸；新建段逐个创建并复查；不会在 `..` 输入上创建任何东西。`validate_directory_component` 跨平台拒绝 Windows 保留设备名（CON/PRN/AUX/NUL/COM1–9/LPT1–9）、结尾点/空格、`< > : " | ? *` 与控制字符，确保共享目录可跨平台移动。
+- 列表/搜索富化不再全表加载：先收集当前条目（非目录）的 `file_key` 与小括号 `[token]`，按 400 个一组分批 `IN` 查询 `file_tags`、`file_links` 与 `videos`（按 `file_key`/小写 `source_id` 匹配），行为与逐文件标签/作者/视频简报结果一致；`file_key` 为相对路径小写化。`probe_cache` 为容量 512 的有界 LRU（含负缓存项，键含路径/mtime/size）。
+- `GET /api/system/dirs?path=` 只列子目录，复用同一 root 边界与符号链接规则，供目录选择器使用。
+- 搜索为 BFS，深度 8，命中上限 300（UI 用 200），访问条目上限 50,000；不可读目录跳过。
+
+## 8. HTTP 安全与流媒体
+
+- 访问令牌：`AuthState` 支持固定令牌（启动参数 `--token`、回环 WebView 随机令牌、独立 Web 服务）与可选的 `Arc<ShareDeviceStore>`（桌面端 LAN 共享服务，一设备一令牌动态校验）。中间件对除 `/api/health` 外的全部 API 校验 `Authorization: Bearer` 或 `X-Meridian-Token`（固定令牌常量时间比较；设备令牌逐条常量时间比较并节流持久化 `lastUsedAt`）；`?token=` **仅**允许只读媒体/事件 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb`、`GET /api/events`（供不能设置请求头的元素/EventSource），其余 API 与所有写请求不接受查询令牌。静态资源不需要令牌（不含私有数据）。若绑定非回环地址（`0.0.0.0`、`::`、LAN IP 等）却没有令牌/设备存储，`spawn_server` 在 bind 前拒绝启动；回环地址允许无令牌便于本机开发。
+- **文件系统作用域与逻辑路径**：`platform` 中间件在鉴权外层根据 axum `ConnectInfo<SocketAddr>` 注入 `AccessScope`（`is_loopback()` → `Local`，其余 → `Remote`；缺省为 `Remote`；`ServerOptions.access_mode` 可强制覆盖供测试/嵌入使用）。`modules/files/access.rs` 统一解析逻辑路径：
+  - `""` 或普通相对路径：主共享根（`CoreConfig.root_dir`）内，继续严格拒绝 `..` / 绝对路径 / 符号链接逃逸；旧标签与 `file_links` 的 key 完全兼容。
+  - `Local` 作用域：允许本机绝对路径（Windows 盘符 / UNC、Unix `/...`），可访问整台机器任意路径，不受主共享根限制；`@locations` 列出主共享目录、额外共享路径、本机磁盘/根目录与个人目录。
+  - `Remote` 作用域：拒绝本机绝对路径（403）；除主共享根相对路径外，只允许 `@root/<id>/<相对路径>` 访问配置的额外共享根；每个目标都必须 canonicalize 并位于对应根内；`@locations` 仅列出已配置路径。
+  - 额外共享路径存储在 SQLite `settings.remote_roots`（`{id,name,path}` JSON）；`AppService::new` 读取并合并 `MERIDIAN_SHARED_PATHS`（`split_paths`）；`update_settings_scoped` 仅允许 `Local` 请求修改（`Remote` 403），验证路径存在、绝对、为目录、不等于主共享根、不重复、不包含也不位于数据目录内；修改后立即更新 `AppInner.remote_roots`（LAN 共享服务共用同一 `AppService`，无需重启）。`/api/system` 返回 `remoteRoots` 与当前请求的 `localAccess` 供前端区分可编辑/只读。
+  - `listing.rs`、`tags.rs`、`thumbs.rs` 与服务层改为支持 `scope` 的 `*_scoped` 变体；旧方法保留为 `Remote` 主共享根兼容包装（保持既有安全测试）。文件标签与缩略图缓存使用逻辑路径 / canonical 绝对路径作为 key，本机绝对路径使用 `abs:` 前缀避免与旧相对 key 冲突。
+- CORS：仅精确放行 `http://localhost:1420`、`http://127.0.0.1:1420`、`tauri://localhost`、`http(s)://tauri.localhost` 与显式 `--cors-origin`；不使用通配符；`allow_headers / methods` 为 Any，但没有 `allow_credentials`。
+- Range：解析单区间 `bytes=a-b`、`a-`、`-suffix`；多区间 / 语法错误 / 超出范围返回 `416` + `Content-Range: bytes */len`；支持 206、空文件处理；流式读取 64KiB 缓冲，不整文件读入内存。
+- 响应头：`Accept-Ranges: bytes`、`X-Content-Type-Options: nosniff`、`Content-Disposition`（ASCII 回退 + RFC 5987 `filename*=UTF-8''…`）、`Cache-Control: private, no-cache`。
+- 危险内容防护：HTML / JS / SVG / 可执行文件永远不会被 inline 为可执行类型——HTML/JS 等文本类一律 `text/plain; charset=utf-8` 并放在 `<pre>` 中（前端通过 fetch 后以文本渲染）；SVG / 可执行等归类 `other` 走附件下载；PDF / 视频 / 图片仅用对应的专用元素 / 内嵌查看器展示。
+- 嵌入 SPA 的 CSP：`default-src 'self'`、`script-src 'self'`、`style-src 'self' 'unsafe-inline'`（Motion / 内联样式需要）、`img-src` 允许 `https:` 与 `http:`（局域网远程缩略图兼容）、`connect-src 'self'`、`frame-ancestors 'none'`、`object-src 'none'`、`base-uri 'self'`、`form-action 'self'`；没有 `unsafe-eval`。Tauri 窗口另有独立 CSP，`connect-src` 仅允许自身 + `http://127.0.0.1:*` + IPC，同样启用 `frame-ancestors 'none'` 等限制。
+- SQL 全部参数绑定；LIKE 搜索转义 `% _ \`；严格校验查询/JSON 提取失败并映射统一 JSON 错误信封；Io/Database/Json 等内部错误只向客户端返回 `500 {"code":"internal_error","message":"服务器内部错误，请稍后重试","details":null}`，详细错误仅写服务端日志。
+- 资源上限：一次最多 30 条链接、单条 URL ≤4096、标签 ≤24 字符、每文件 ≤20 标签、解析队列 UI 仅保留当前记录（数据库归档历史可清理）、历史接口 limit 1–500（默认 200）、同时下载 1–8、分片线程 1–16、解析 60 秒超时、完整性扫描 300 秒超时。
+- 历史分页：`/api/history/parse` 与 `/api/history/downloads` 支持 `offset`（默认 0），响应仍含 `total`；排序保持 archivedAt/finishedAt 倒序。
+- 压缩：`tower-http` `CompressionLayer` 按 `Accept-Encoding` 对静态资源（HTML/CSS/JS/SVG 等）和 JSON 响应启用 gzip / brotli；SSE（`text/event-stream`）、206 部分响应、原始媒体流、已编码与错误响应被谓词排除，不影响流式/范围响应。
+
+### 仍存在的边界（诚实披露）
+
+1. **canonicalize 与后续打开之间的 TOCTOU**：本机拥有共享目录写权限的恶意进程理论上可在两步之间替换符号链接。远程共享边界主要防远程 / 路径穿越攻击；本机 loopback 访问按设计可读取整台机器任意路径，若本机不可信用户共用同一 OS 账号应配合系统权限隔离；远程共享路径仍需可信目录与 OS 权限。
+2. **访问令牌没有限速 / 锁定**：请使用足够长的随机令牌并仅在可信网络监听；公网暴露应通过 VPN / 反向代理加 TLS。
+3. **远程缩略图**由前端直接从源站加载，会向源站暴露用户 IP；图片加载失败自动降级到品牌占位图。`/api/files/raw` 不代理远程 URL；但 yt-dlp 解析入口会让服务端按持令牌者提交的任意 http(s) URL 发起访问（含回环/内网的可能），只在受信本机或局域网并妥善保护令牌时使用，公网部署应加网络出口限制/反向代理。
+4. **桌面端的文件下载**依赖系统 WebView 对附件链接的下载处理；预览、Range 播放与 API 均通过回环 HTTP 正常工作。
+5. **单用户本地工作台 + 设备级授权**：本机为单用户工作台，无账号体系；桌面端局域网共享采用「一设备一令牌」的设备级授权（独立令牌、可刷新与吊销、可迁移旧统一令牌），但所有授权设备仍共享同一份只读共享空间与下载能力。
+6. **macOS 包**在当前 Windows 主机上无法实机编译验证；已补充 macOS 工具探测路径（Homebrew/MacPorts）、平台资源清单与 `scripts/package-release-macos.sh`，需在 macOS 上执行 `pnpm setup:tools && pnpm package:release:mac` 验证 `.app` / `.dmg` 与 zip。
+
+## 9. 前端架构与设计系统
+
+- **入口**：`main.tsx` 先调用 `initRuntime()`；浏览器使用同源 API（可 `VITE_API_BASE` 覆盖），Tauri 下调用 `get_runtime` 获取内嵌 API 地址与随机令牌。之后挂载 React 19 严格模式与 QueryClient。
+- **数据层**：React Query 管理服务端状态；轮询间隔：下载 1s、解析 2.5s、概览 8s、历史 10s；SSE `change` 事件按 kind 精准失效对应 query key；EventSource 断开 4s 重连，轮询是代理缓冲 SSE 时的兜底。文件 / 标签 / 资料库 / 设置也有各自的轮询或失效。
+- **本地状态**：Zustand `persist` 存主题、目录、排序、视图、下载设置；`Files.tsx` 以 URL 查询参数为唯一路径 / 排序 / 筛选 / 预览真相源，切换页面后回落到 `lanf.browser.path` 记忆的目录（不记忆筛选与搜索词）。`useDebouncedValue` 防抖查重与自动保存。
+- **令牌与 401**：`apiFetch` 遇 401 派发 `meridian:unauthorized`；`App` 切到全屏解锁页，提交令牌后重新拉取 `/api/system`；错误令牌有明确提示。
+- **主题**：`theme: system | light | dark` 写入 `html[data-theme]` 与 `color-scheme`、`theme-color`；监听系统切换；全部组件使用语义 CSS 变量，无硬编码双份主题样式。
+- **视觉令牌**（`index.css`）：玻璃层 `rgba + backdrop-filter`、卡片圆角 26–32px、控件 12–19px、胶囊按钮与标签、iOS 蓝 `#0a84ff` / 紫 `#5e5ce6`、动态渐变 Hero、彩色 Squircle 文件图标、8 套柔和语义色、悬浮与进入动效均使用 `cubic-bezier(.22,1,.36,1)`；全站尊重 `prefers-reduced-motion`。
+- **响应式**：>1120px 全宽侧边栏；≤1120px 自动折叠为 82px 图标轨；≤760px 隐藏侧栏，启用顶部玻璃条与底部 5 项移动 Tab Bar（总览 / 文件 / 下载 / 资料库 / 设置）；弹窗在手机端变为底部 Sheet（命令面板与预览除外：预览全屏化、命令浮层居中）。
+- **可访问性**：语义化 `header/main/nav/aside`；弹窗 / 下拉使用 Radix 的焦点管理、Escape、ARIA；Tabs 带 `role=tablist` 与左右键 / Home / End；按钮均有可读标签与 `title`；开关状态用 `aria-pressed/selected/checked`；图标按钮有 `aria-label`；表单出错使用 `role=alert` 与 `aria-invalid`；输入均有关联 `label` 或 `aria-label`（Radix Select 触发器用 `ariaLabel`）。
+- **代码组织**：`lib/api.ts` 为唯一 HTTP 入口；`lib/types.ts` 与后端 camelCase 响应一一对应；组件拆分：`AppShell`、`CommandPalette`、`ParseItemCard`、`DownloadJobCard`、`DuplicateDialog`、`DirectoryPicker`、`TagEditor`、`PreviewModal`、`MediaThumb`、`StatusPill`、`Select`、`Modal`、`States`、`SegmentedTabs`。页面按路由静态导入；Vite 目前输出单一 720KB（gzip 229KB）JS chunk，属于可接受范围，后续可按路由懒加载进一步缩短首屏。
+
+## 10. 桌面端集成
+
+- `apps/desktop/src-tauri/src/main.rs` 在 `setup` 中解析数据目录（`MERIDIAN_DATA_DIR` → 否则应用数据目录）与共享根目录，启动同一 `AppService` 与 `spawn_server(ServerOptions::embedded(random_token))`，然后 `app.manage(DesktopState)` 保存可替换的服务、句柄、当前根目录与 `RuntimeInfo`；同样受数据目录不得位于共享根内、非回环无令牌拒绝等启动校验约束。
+- **共享目录启动优先级**：`MERIDIAN_ROOT` 环境变量（显式无效时启动失败，保持既有行为）> `<data_dir>/desktop-config.json` 的 `rootDir` > 旧版数据关联文件所在的磁盘根（无环境变量与保存配置时，打开旧 `lan-files.sqlite` 检查 `file_links` / 下载记录指向的文件存在于哪个磁盘根，如 `E:\`，命中后写回 `desktop-config.json`）> 默认 `文档/Meridian Space`。已保存目录不存在、不是目录、不可读或包含数据目录时回退默认目录并向 stderr 记录 warning，不删除配置文件；只有使用默认根目录且目录为空时才写入欢迎说明并创建 `Downloads/`。
+- **旧版数据自动迁移**：`platform/legacy.rs` 在 `AppService::new` 中按 `schema_meta.legacy_lanf_import_v1` 标记只读导入一次旧 `lan-files.sqlite`（`videos` / `parse_items` / `download_history` / `file_links` / `tags` / `file_tags` / `video_tags`）：`done`→`ready`、旧 `info_json` 转换为 `ParsedInfo`、按 `(extractor, source_id)` 查找或插入视频并重映射 ID、保留旧历史字段与文件路径。候选顺序：`MERIDIAN_LEGACY_DB`/`LANF_DB`/`--legacy-db` 显式路径，其次用户 `文档/deepseek-harness/default-workspace/lan-files/data/lan-files.sqlite`、`文档/lan-files/data/lan-files.sqlite`、`桌面/lan-files/data/lan-files.sqlite`、`~/lan-files/data/lan-files.sqlite`。旧库只读、不删除；数据库测试默认关闭自动探测（`CoreConfig.auto_import_legacy = false`），桌面与独立服务端启用，`pnpm demo` 通过 `MERIDIAN_DISABLE_LEGACY_IMPORT=1` 关闭。
+- **配置持久化**：`<data_dir>/desktop-config.json`，格式 `{ "rootDir": "..." }`（Windows canonical 路径写出时去掉 `\\?\` 前缀）。切换目录时先写入同目录唯一临时文件并 `sync_all`，再 `fs::rename` 覆盖，保证不会留下半写入配置；写入失败则中止切换并保留旧运行时。
+- **`get_runtime`** 返回当前 `RuntimeInfo`（`RwLock` 读取）：`{apiBase, token, desktop, version, platform}`；前端据此初始化 `runtime`。桌面端不复用浏览器 localStorage 里的 Web 令牌。内嵌服务端口为 0（系统分配）、绑定 127.0.0.1；随机令牌 = 两个 UUIDv4 simple 拼接（256 bit），每次启动重新生成，仅在显式设置 `MERIDIAN_TOKEN` 时改用指定值；切换根目录时复用同一 data_dir、工具配置与 token。
+- **原生目录选择**：`choose_shared_root` 使用 `rfd = "0.15"` 的 `FileDialog::pick_folder()`，不经 Tauri dialog 插件、因此无需新增 capability；Windows/Linux 通过 `tauri::async_runtime::spawn_blocking` 在工作线程打开（rfd 自行初始化 COM），macOS 通过 `AppHandle::run_on_main_thread` 把弹窗调度到主线程并用 oneshot 取回结果。命令用 `tokio::sync::Mutex` 串行化，避免并发弹窗/并发切换；用户取消返回错误码 `cancelled`，前端不提示错误。
+- **远程可访问路径选择**：`pick_remote_root_folder` 复用同一 `rfd` 选择器与切换锁（Windows/Linux 工作线程、macOS 主线程调度），只返回 canonical 目录普通路径、不切换主共享目录；前端「共享空间 → 远程可访问路径」通过 `PATCH /api/settings` 保存列表，远程客户端只读展示。
+- **macOS 适配与打包**：`tools.rs` 的工具探测在 macOS 额外包含 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`（Finder 启动不继承登录 shell PATH）；`tauri.macos.conf.json` 打包 `resources/bin/yt-dlp` 到 `Contents/Resources/bin/yt-dlp` 并生成 `.app` + `.dmg`。`scripts/package-release-macos.sh` 在 macOS 上构建前端、`meridian-server`、Tauri `.app`/`.dmg`，自动执行 `pnpm setup:tools` 获取 `yt-dlp_macos`，汇集到 `dist/Meridian-<version>-macos-<arch>/`、生成 `SHA256SUMS.txt` 与 zip；未签名包首次启动需右键打开或移除 quarantine 属性。
+- **校验与运行时切换**：所选目录必须存在、为可读目录，经 `canonicalize` 后不得与当前根相同（相同则直接返回当前 runtime），且数据目录 canonical 路径不得位于新根内（与 `AppService::new` 规则一致）。通过后用同一 `data_dir`、`parse_concurrency = 1` 构建新 `AppService` 并 `start_background()`，以同一 token 在 `127.0.0.1:0` 启动新 server，再原子持久化配置；随后在同一把切换锁内替换 `server` / `service` / `current_root` 与 `runtime`（先是新 server 已可用，旧服务在新 server 成功前一直保持服务）。成功后取消旧 service 的后台 worker，并在后台任务里等待旧 `ServerHandle::shutdown()`（其优雅关闭会等待长连接 SSE 在页面刷新时断开，因此不阻塞命令返回）；前端收到新 runtime 后调用 `window.location.reload()` 重新 `initRuntime()` 读取新端口与令牌。任一步失败都会关闭已创建的新 server / 新 service 并返回错误，旧运行时保留（配置写入在替换前失败时同样回滚）；切换期间旧服务上运行中的解析/下载会被新服务的启动恢复标记中断，可在历史中重试。
+- **下载目录原生选择**：`pick_download_directory` 供下载默认值表单的「选择…」调用，允许选择本机任意文件夹：位于当前共享根内返回相对保存路径；位于共享根外时通过同一运行时切换流程把所选目录设为新共享根（数据保留、持久化配置）并把保存目录设为根（前端持久化空保存目录并刷新）。Web 模式继续使用共享根内的自定义 `DirectoryPicker`。
+- **视频封面**：`modules/media/thumbs.rs` 提供 `/api/files/thumb`（本地视频 `ffmpeg` 抽帧，按路径+大小+mtime 缓存）与 `/api/videos/{id}/thumb`（按 `webpage_url` 站点 Referer 代理抓取来源封面并缓存）；列表/网格/预览 `poster`、解析/下载/历史卡片与资料库卡片统一使用（资料库优先本地文件抽帧，代理封面回退）；两个端点接受查询令牌以支持 `<img>`。`routes/files.rs`、`routes/library.rs`、`http.rs` 与 `middleware.rs` 已同步注册，数据目录 `thumb-cache/` 为纯缓存可删除。
+- **粘贴并解析**：下载页 `Composer.tsx` 新增按钮，调用 `readClipboardText`（Web 用 `navigator.clipboard.readText()`，桌面端失败/为空时回退 Tauri 命令 `read_clipboard_text`，由 `arboard` 读取系统剪贴板），再用 `extractShareUrls` 从整段分享文案提取并去重 `http(s)` 链接，写回输入框并立即调用 `submitComposer(urlsText)`；手动提交也统一通过 `extractShareUrls` 提取链接，避免标题/口令文本被当作链接提交。
+- **局域网共享开关**：`DesktopState` 持有可选的 `lan_server: Mutex<Option<ServerHandle>>`；`get_network_share_state` / `enable_network_share` / `disable_network_share` 三个 Tauri 命令由设置页调用。开启时用同一 `AppService` 与共享设备存储 `ShareDeviceStore` 在 `0.0.0.0:9001` 启动第二套内嵌 Axum 服务（与回环 WebView 服务分离），返回 `{enabled, port, urls, localUrl}`；关闭调用 `ServerHandle::abort()` 立即中止任务并释放端口（不等待 SSE 长连接），不能用优雅 shutdown 否则端口会被挂起。切换共享目录时若共享开启，会先 abort 旧 LAN server，再用新 `AppService` 在同一端口重绑；重绑失败记录 warning 并保持关闭。首次开启可能触发 Windows 防火墙授权。独立 Web 服务端 `--port` 默认值也改为 **9001**（`MERIDIAN_PORT` 默认 9001，`scripts/demo.mjs` 与 Vite 开发代理同步）。
+- **设备令牌 / 二维码 / 记住设备**：`platform/share.rs` 的 `ShareDeviceStore` 在 `<data-dir>/share-devices.json` 持久化每台授权设备（独立 64 位令牌、名称、创建/最近使用时间）；首次打开若存在旧 `<data-dir>/desktop-share-token`，会迁移为「旧版共享设备（已迁移）」并移除旧文件。桌面端 Tauri 命令 `list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device` 供设置页「授权设备」管理；LAN 服务的 `AuthState.share_devices` 动态校验设备令牌，刷新/吊销立即生效且无需重启共享服务。`DevicesSection.tsx` 用 `qrcode.react` 渲染当前设备的 `http://<局域网 IP>:9001/?token=<device-token>&remember=1`（可切换多个地址）并提供复制配对链接/设备令牌、内联重命名、确认吊销与刷新令牌。前端 `runtime.ts` 的 `initRuntime` 在非桌面模式读取 `?token=&remember=`，按 `remember` 写入 localStorage 或 sessionStorage 后从地址栏移除；解锁页提供「记住此设备」勾选（默认勾选）。本机 WebView 回环 runtime 仍使用每次启动随机令牌。
+- **前端入口与设置分区**：桌面侧栏 `Sidebar.tsx` 把设置与系统入口放在独立底部区域（滚动导航区之外），不随主导航滚动；`SettingsPage.tsx` 按 hash 渲染分组子菜单（通用：外观 / 下载默认值；共享与访问：共享空间 / 授权设备；媒体与工具：媒体工具），每次只显示一个分区。`WorkspaceSection.tsx` 保留「更改共享目录…」（仅在 `isDesktop()` 启用，`@tauri-apps/api/core` 动态 `import`；成功后比对新旧 `apiBase` 判断是否刷新）、服务地址、数据目录、网络共享开关与地址；令牌/二维码迁至 `DevicesSection.tsx`。下载默认值表单在桌面端直接调用 `pick_download_directory`。
+- **资料库分类**：`videos.media_kind`（`video | image | audio | other`）由 `modules/media/parse.rs::classify_media_kind` 根据 yt-dlp 元数据（视频/音频编码器、扩展名、`_type`）决定；`db.rs` 启动迁移新增列与索引并一次性回填旧行（`schema_meta.videos_media_kind_v1`），解析成功时同步写入 `upsert_video`。`/api/library` 支持 `category` 过滤并返回 `categories` 计数；`LibraryPage.tsx` 默认先展示分类卡片（全部/视频/图片/音频/其他），以 `?category=` 进入列表、可返回或切换分类。
+- **媒体工具检测与下载**：`AppInner.tools` 改为 `RwLock<ResolvedTools>`，`AppService::detect_tools` 重新解析并探测版本、更新 `tool_info` 后发布 `settings` 事件；`AppService::install_tool` 串行下载到 `<data-dir>/tools/bin`（`tools::install_managed_tool`：yt-dlp 直下；Windows ffmpeg/ffprobe 解压 BtbN zip；支持 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖），成功后立即刷新运行时工具，解析/下载 worker 无需重启即可使用；`resolve_tools` 探测顺序加入 `<data-dir>/tools/bin` 与 `<data-dir>/tools`。HTTP 路由 `POST /api/tools/detect`、`POST /api/tools/install` 由 `ToolsSection.tsx` 调用，展示手动检测、逐项/批量下载与更新后的路径/版本。
+- CSP 在 `tauri.conf.json` 中配置；`img-src` / `media-src` 允许回环 API 与远程 `https` 封面；`connect-src` 允许 IPC 与回环端口；额外限制 `object-src 'none'`、`base-uri 'self'`、`form-action 'self'`、`frame-ancestors 'none'`。前端初始化 Tauri runtime 失败时显示启动错误，不会静默改用浏览器同源 API。
+- 资源清单：`tauri.windows.conf.json` 把 `resources/bin/yt-dlp.exe` 映射到 `bin/yt-dlp.exe`（NSIS 安装包）；`tauri.macos.conf.json` 映射 `resources/bin/yt-dlp` 到 `bin/yt-dlp` 并输出 `.app` + `.dmg`。`tools.rs` 的探测顺序覆盖显式配置/环境变量、`<data-dir>/tools/bin`、`<data-dir>/tools`、内置资源目录（cwd/resources/bin、exe 各级祖先 / bin、Resources/bin、PATH、WinGet）；缺失工具可从设置页下载到 `<data-dir>/tools/bin`。
+
+## 11. 如何接入下一个工具
+
+1. 在 `meridian-core/modules/<领域>/` 新增子模块与 `impl AppService` 方法、新增数据库表与 `platform/db.rs` 增量迁移（保持现有表只增不破坏）；复杂后台任务照搬解析 / 下载队列的 `Notify + 原子领取 + 取消令牌 + 启动恢复` 模式；共享状态放 `platform/runtime.rs`。
+2. 在 `meridian-server/routes/` 新增领域 handler 并在 `http.rs` 注册路由与 DTO（错误走 `CoreError → ApiError`），必要时发 `ServerEvent`；前端 SSE 失效映射里加上新 kind。若工具需要外部程序，在 `platform/tools.rs` 扩展探测与版本。
+3. 前端在 `lib/nav.ts` 注册导航与图标，新增页面与 API 客户端方法；复用 `PageHeader/Card/Select/Modal/EmptyState/StatusPill` 与 CSS 变量，自然获得桌面侧栏、移动底栏、深浅主题与 401 解锁体验。
+4. 为领域规则写单元测试，为完整流程写 `service_flow.rs` 式集成测试；HTTP 端点补 `http_api.rs` 测试或 curl。桌面端只在需要调用平台原生能力时新增命令：纯 Rust 原生弹窗（如 `rfd` 的 `choose_shared_root`）无需额外 capability，若要使用 Tauri 插件（如 `tauri-plugin-dialog`）则需同步配置 capability。

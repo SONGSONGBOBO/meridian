@@ -1,0 +1,112 @@
+{
+  "rows": [
+    {
+      "name": "empty dir",
+      "status": 400,
+      "code": "bad_request",
+      "want": 400
+    },
+    {
+      "name": "dotdot",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "dotdot backslash",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "nested dotdot",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "absolute",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "drive",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "drive backslash",
+      "status": 403,
+      "code": "forbidden",
+      "want": 403
+    },
+    {
+      "name": "NUL",
+      "status": 400,
+      "code": "bad_request",
+      "want": 400
+    },
+    {
+      "name": "9 levels",
+      "status": 400,
+      "code": "bad_request",
+      "want": 400
+    }
+  ],
+  "threads": [
+    [
+      0,
+      400,
+      "bad_request"
+    ],
+    [
+      17,
+      400,
+      "bad_request"
+    ]
+  ],
+  "format": [
+    400,
+    {
+      "code": "bad_request",
+      "details": null,
+      "message": "所选下载格式不存在或已失效，请刷新后重试"
+    }
+  ],
+  "done": {
+    "id": "dl_690e0b7a32324280b0e8969e1bcbaa5a",
+    "parseId": "par_d806feacae89422cab819ef03f2f9b40",
+    "videoId": 19,
+    "url": "http://fake.qa/video/dirsafety",
+    "title": "Demo clip dirsafety",
+    "uploader": "Meridian Demo",
+    "extractor": "demo",
+    "sourceId": "dirsafety",
+    "thumbnailUrl": null,
+    "durationSecs": 95,
+    "formatKey": "best-mp4",
+    "formatLabel": "最佳画质 · 优先 MP4",
+    "formatSelector": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+    "mergeExt": "mp4",
+    "downloadDir": "QA Uploads/批次 1/子目录",
+    "status": "done",
+    "error": null,
+    "downloadedBytes": 1000000,
+    "totalBytes": 71,
+    "speedBps": null,
+    "etaSecs": null,
+    "fragmentThreads": 2,
+    "outputStem": "Meridian Demo - Demo clip dirsafety [dirsafety]",
+    "pageUrl": "http://fake.qa/video/dirsafety",
+    "fileName": "Meridian Demo - Demo clip dirsafety [dirsafety].mp4",
+    "fileRel": "QA Uploads/批次 1/子目录/Meridian Demo - Demo clip dirsafety [dirsafety].mp4",
+    "fileSize": 71,
+    "createdAt": 1797602109500,
+    "startedAt": 1797602109501,
+    "updatedAt": 1797602110750,
+    "finishedAt": 1797602110750,
+    "archivedAt": 1797602110750
+  }
+}

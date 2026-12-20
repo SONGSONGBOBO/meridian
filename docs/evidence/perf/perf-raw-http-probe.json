@@ -1,0 +1,161 @@
+{
+  "meta": {
+    "phase": "http-probe",
+    "rawFile": ".scratch/perf-raw-http-probe.json",
+    "startedAt": "2026-12-18T14:07:18.123Z",
+    "node": "v24.20.0",
+    "platform": "win32",
+    "root": ".scratch/perf-share-500",
+    "dataDir": ".scratch/perf-data-500",
+    "purpose": "Check static assets served uncompressed, initial payload math, and Bearer enforcement on /api.",
+    "tokenPolicy": "random per server, not recorded",
+    "server": {
+      "port": 8807,
+      "verifiedOwner": true,
+      "readyMs": 149.01
+    },
+    "updatedAt": "2026-12-18T14:07:21.746Z",
+    "finishedAt": "2026-12-18T14:07:21.467Z"
+  },
+  "tests": [],
+  "failures": [],
+  "staticAssets": [
+    {
+      "path": "/",
+      "status": 200,
+      "receivedBytes": 1807,
+      "headers": {
+        "content-type": "text/html",
+        "content-length": "1807",
+        "content-encoding": null,
+        "cache-control": "no-cache",
+        "content-security-policy": "default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'",
+        "x-content-type-options": "nosniff",
+        "vary": "origin, access-control-request-method, access-control-request-headers",
+        "etag": null
+      }
+    },
+    {
+      "path": "/assets/index-BDtIqMvh.js",
+      "status": 200,
+      "receivedBytes": 720095,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "720095",
+        "content-encoding": null,
+        "cache-control": "public, max-age=31536000, immutable",
+        "content-security-policy": null,
+        "x-content-type-options": "nosniff",
+        "vary": "origin, access-control-request-method, access-control-request-headers",
+        "etag": null
+      }
+    },
+    {
+      "path": "/assets/index-DqyuZ5Br.css",
+      "status": 200,
+      "receivedBytes": 115146,
+      "headers": {
+        "content-type": "text/css",
+        "content-length": "115146",
+        "content-encoding": null,
+        "cache-control": "public, max-age=31536000, immutable",
+        "content-security-policy": null,
+        "x-content-type-options": "nosniff",
+        "vary": "origin, access-control-request-method, access-control-request-headers",
+        "etag": null
+      }
+    },
+    {
+      "path": "/assets/rolldown-runtime-Dl_DZoUm.js",
+      "status": 200,
+      "receivedBytes": 590,
+      "headers": {
+        "content-type": "text/javascript",
+        "content-length": "590",
+        "content-encoding": null,
+        "cache-control": "public, max-age=31536000, immutable",
+        "content-security-policy": null,
+        "x-content-type-options": "nosniff",
+        "vary": "origin, access-control-request-method, access-control-request-headers",
+        "etag": null
+      }
+    }
+  ],
+  "auth": {
+    "apiFilesNoAuth": {
+      "status": 401,
+      "body": "{\"code\":\"unauthorized\",\"message\":\"需要有效的访问令牌\"}"
+    },
+    "apiFilesWrongToken": {
+      "status": 401
+    },
+    "apiSystemWithBearer": {
+      "status": 200,
+      "version": "0.1.0",
+      "shareRootName": "perf-share-500",
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "parseConcurrency": 1,
+      "maxConcurrentDownloads": 3,
+      "server": {
+        "host": "127.0.0.1",
+        "port": 8807,
+        "tokenRequired": true
+      }
+    },
+    "healthNoAuth": {
+      "status": 200,
+      "body": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      }
+    }
+  },
+  "initialPayload": {
+    "refs": [
+      {
+        "ref": "/index.html",
+        "rawBytes": 1807,
+        "gzip6Bytes": 981,
+        "brotli5Bytes": 789,
+        "brotli11Bytes": 701
+      },
+      {
+        "ref": "/assets/index-BDtIqMvh.js",
+        "rawBytes": 720095,
+        "gzip6Bytes": 226645,
+        "brotli5Bytes": 211401,
+        "brotli11Bytes": 190828
+      },
+      {
+        "ref": "/assets/rolldown-runtime-Dl_DZoUm.js",
+        "rawBytes": 590,
+        "gzip6Bytes": 356,
+        "brotli5Bytes": 331,
+        "brotli11Bytes": 318
+      },
+      {
+        "ref": "/assets/index-DqyuZ5Br.css",
+        "rawBytes": 115146,
+        "gzip6Bytes": 25099,
+        "brotli5Bytes": 23670,
+        "brotli11Bytes": 21064
+      }
+    ],
+    "rawBytes": 837638,
+    "gzip6Bytes": 253081,
+    "brotli5Bytes": 236191,
+    "brotli11Bytes": 212911
+  },
+  "stop": {
+    "stopped": true,
+    "wasRunning": true,
+    "exitCode": 1,
+    "portReleased": true,
+    "pid": 37164
+  }
+}

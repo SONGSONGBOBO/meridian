@@ -1,0 +1,1347 @@
+{
+  "meta": {
+    "phase": "writes-queue-sse",
+    "rawFile": ".scratch/perf-raw-writes.json",
+    "startedAt": "2026-12-18T13:57:29.835Z",
+    "node": "v24.20.0",
+    "platform": "win32",
+    "portsAllowed": [
+      8803,
+      8807,
+      8808,
+      8809,
+      8802,
+      8804,
+      8805,
+      8806
+    ],
+    "root": ".scratch/perf-share",
+    "dataDir": ".scratch/perf-data",
+    "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+    "writeClient": "Node 24 node:http keepAlive Agent per test, dynamic unique request bodies",
+    "tokenPolicy": "random per server start, Authorization Bearer; never recorded",
+    "fakeYtdlp": "FAKE_YTDLP_PARSE_DELAY_MS=0, FAKE_YTDLP_DOWNLOAD_DELAY_MS=700; server --yt-dlp target/debug/meridian-fake-ytdlp.exe",
+    "tagConcurrencyNotes": "Each add request carries a distinct new tag name; each remove request removes a pre-created distinct tag. Files/indices are rotated to spread writes.",
+    "server": {
+      "pid": 36384,
+      "port": 8803,
+      "verifiedOwner": true,
+      "log": ".scratch/perf-server-writes-p8803.log",
+      "readyMs": 758.51,
+      "wallReadyMs": 765.01,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      }
+    },
+    "updatedAt": "2026-12-18T13:58:08.885Z",
+    "finishedAt": "2026-12-18T13:58:08.653Z"
+  },
+  "tests": [
+    {
+      "id": "settings-get",
+      "group": "settings",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/settings",
+      "requestMethod": "GET",
+      "notes": null,
+      "name": "settings-get",
+      "method": "GET",
+      "path": "/api/settings",
+      "concurrency": 1,
+      "samples": 150,
+      "warmup": 10,
+      "wallMs": 59.878,
+      "rps": 2505.1,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 150,
+      "statusCounts": {
+        "200": 150
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 150,
+        "min": 0.281,
+        "avg": 0.354,
+        "p50": 0.331,
+        "p95": 0.463,
+        "p99": 0.802,
+        "max": 1.22
+      },
+      "bytesTotal": 9150,
+      "avgBodyBytes": 61,
+      "reusedSocketCount": 150,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:35.101Z",
+      "measuredAt": "2026-12-18T13:57:35.174Z",
+      "status": "OK"
+    },
+    {
+      "id": "settings-get",
+      "group": "settings",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/settings",
+      "requestMethod": "GET",
+      "notes": null,
+      "name": "settings-get",
+      "method": "GET",
+      "path": "/api/settings",
+      "concurrency": 8,
+      "samples": 150,
+      "warmup": 16,
+      "wallMs": 35.772,
+      "rps": 4193.24,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 150,
+      "statusCounts": {
+        "200": 150
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 150,
+        "min": 0.386,
+        "avg": 1.847,
+        "p50": 1.76,
+        "p95": 2.581,
+        "p99": 5.555,
+        "max": 8.631
+      },
+      "bytesTotal": 9150,
+      "avgBodyBytes": 61,
+      "reusedSocketCount": 150,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:35.175Z",
+      "measuredAt": "2026-12-18T13:57:35.221Z",
+      "status": "OK"
+    },
+    {
+      "id": "settings-get",
+      "group": "settings",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/settings",
+      "requestMethod": "GET",
+      "notes": null,
+      "name": "settings-get",
+      "method": "GET",
+      "path": "/api/settings",
+      "concurrency": 10,
+      "samples": 150,
+      "warmup": 16,
+      "wallMs": 40.71,
+      "rps": 3684.59,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 150,
+      "statusCounts": {
+        "200": 150
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 150,
+        "min": 1.132,
+        "avg": 2.612,
+        "p50": 2.514,
+        "p95": 3.944,
+        "p99": 4.036,
+        "max": 4.156
+      },
+      "bytesTotal": 9150,
+      "avgBodyBytes": 61,
+      "reusedSocketCount": 150,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:35.222Z",
+      "measuredAt": "2026-12-18T13:57:35.274Z",
+      "status": "OK"
+    },
+    {
+      "id": "tags-add",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/add (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 1,
+      "samples": 120,
+      "warmup": 8,
+      "wallMs": 123.559,
+      "rps": 971.2,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 120,
+      "statusCounts": {
+        "200": 120
+      },
+      "errorKinds": null,
+      "errorSamples": null,
+      "latencyMs": {
+        "count": 120,
+        "min": 0.694,
+        "avg": 0.962,
+        "p50": 0.881,
+        "p95": 1.401,
+        "p99": 1.824,
+        "max": 3.337
+      },
+      "errorLatencyMs": null,
+      "bytesTotal": 8720,
+      "avgBodyBytes": 72.7,
+      "reusedSocketCount": 120,
+      "reusedSocketRate": 1,
+      "warmupErrors": 0,
+      "warmupErrorSamples": [],
+      "notes": "POST /api/files/tags/add; each request adds a distinct new tag to a rotated file; warmup uses distinct tags too",
+      "name": "tags-add",
+      "measuredAt": "2026-12-18T13:57:35.416Z",
+      "status": "OK"
+    },
+    {
+      "id": "tags-add",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/add (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 8,
+      "samples": 120,
+      "warmup": 16,
+      "wallMs": 34.49,
+      "rps": 3479.27,
+      "errorRate": 0.45833,
+      "errorCount": 55,
+      "okCount": 65,
+      "statusCounts": {
+        "200": 65,
+        "500": 55
+      },
+      "errorKinds": {
+        "HTTP 500": 55
+      },
+      "errorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 517) database is locked\"}"
+        }
+      ],
+      "latencyMs": {
+        "count": 65,
+        "min": 1.614,
+        "avg": 2.498,
+        "p50": 2.415,
+        "p95": 3.407,
+        "p99": 4.45,
+        "max": 5.652
+      },
+      "errorLatencyMs": {
+        "count": 55,
+        "min": 1.117,
+        "avg": 1.677,
+        "p50": 1.565,
+        "p95": 2.613,
+        "p99": 2.872,
+        "max": 2.957
+      },
+      "bytesTotal": 11755,
+      "avgBodyBytes": 180.8,
+      "reusedSocketCount": 65,
+      "reusedSocketRate": 1,
+      "warmupErrors": 8,
+      "warmupErrorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        }
+      ],
+      "notes": "POST /api/files/tags/add; each request adds a distinct new tag to a rotated file; warmup uses distinct tags too",
+      "name": "tags-add",
+      "measuredAt": "2026-12-18T13:57:35.460Z",
+      "status": "ERRORS"
+    },
+    {
+      "id": "tags-add",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/add (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 10,
+      "samples": 120,
+      "warmup": 16,
+      "wallMs": 28.46,
+      "rps": 4216.44,
+      "errorRate": 0.45,
+      "errorCount": 54,
+      "okCount": 66,
+      "statusCounts": {
+        "200": 66,
+        "500": 54
+      },
+      "errorKinds": {
+        "HTTP 500": 54
+      },
+      "errorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 517) database is locked\"}"
+        }
+      ],
+      "latencyMs": {
+        "count": 66,
+        "min": 1.08,
+        "avg": 2.433,
+        "p50": 2.439,
+        "p95": 2.958,
+        "p99": 3.362,
+        "max": 3.388
+      },
+      "errorLatencyMs": {
+        "count": 54,
+        "min": 1.208,
+        "avg": 2.076,
+        "p50": 2.051,
+        "p95": 2.567,
+        "p99": 2.937,
+        "max": 2.964
+      },
+      "bytesTotal": 11783,
+      "avgBodyBytes": 178.5,
+      "reusedSocketCount": 66,
+      "reusedSocketRate": 1,
+      "warmupErrors": 12,
+      "warmupErrorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        }
+      ],
+      "notes": "POST /api/files/tags/add; each request adds a distinct new tag to a rotated file; warmup uses distinct tags too",
+      "name": "tags-add",
+      "measuredAt": "2026-12-18T13:57:35.498Z",
+      "status": "ERRORS"
+    },
+    {
+      "id": "tags-remove",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/remove (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 1,
+      "samples": 120,
+      "warmup": 8,
+      "wallMs": 102.535,
+      "rps": 1170.33,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 120,
+      "statusCounts": {
+        "200": 120
+      },
+      "errorKinds": null,
+      "errorSamples": null,
+      "latencyMs": {
+        "count": 120,
+        "min": 0.604,
+        "avg": 0.806,
+        "p50": 0.776,
+        "p95": 1.149,
+        "p99": 1.456,
+        "max": 1.662
+      },
+      "errorLatencyMs": null,
+      "bytesTotal": 4516,
+      "avgBodyBytes": 37.6,
+      "reusedSocketCount": 120,
+      "reusedSocketRate": 1,
+      "warmupErrors": 0,
+      "warmupErrorSamples": [],
+      "notes": "POST /api/files/tags/remove; distinct pre-created tag per request; pre-creation excluded from timing",
+      "name": "tags-remove",
+      "measuredAt": "2026-12-18T13:57:37.343Z",
+      "status": "OK",
+      "precreate": {
+        "requested": 128,
+        "ok": 128,
+        "failures": []
+      }
+    },
+    {
+      "id": "tags-remove",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/remove (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 8,
+      "samples": 120,
+      "warmup": 16,
+      "wallMs": 29.568,
+      "rps": 4058.44,
+      "errorRate": 0.4,
+      "errorCount": 48,
+      "okCount": 72,
+      "statusCounts": {
+        "200": 72,
+        "500": 48
+      },
+      "errorKinds": {
+        "HTTP 500": 48
+      },
+      "errorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 517) database is locked\"}"
+        }
+      ],
+      "latencyMs": {
+        "count": 72,
+        "min": 0.649,
+        "avg": 2.092,
+        "p50": 1.663,
+        "p95": 4.731,
+        "p99": 7.163,
+        "max": 12.278
+      },
+      "errorLatencyMs": {
+        "count": 48,
+        "min": 0.707,
+        "avg": 1.377,
+        "p50": 1.274,
+        "p95": 1.806,
+        "p99": 3.443,
+        "max": 4.47
+      },
+      "bytesTotal": 8878,
+      "avgBodyBytes": 123.3,
+      "reusedSocketCount": 72,
+      "reusedSocketRate": 1,
+      "warmupErrors": 8,
+      "warmupErrorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        }
+      ],
+      "notes": "POST /api/files/tags/remove; distinct pre-created tag per request; pre-creation excluded from timing",
+      "name": "tags-remove",
+      "measuredAt": "2026-12-18T13:57:39.286Z",
+      "status": "ERRORS",
+      "precreate": {
+        "requested": 136,
+        "ok": 136,
+        "failures": []
+      }
+    },
+    {
+      "id": "tags-remove",
+      "group": "tags-write",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "POST /api/files/tags/remove (unique body per request)",
+      "requestMethod": "POST",
+      "concurrency": 10,
+      "samples": 120,
+      "warmup": 16,
+      "wallMs": 25.667,
+      "rps": 4675.26,
+      "errorRate": 0.44167,
+      "errorCount": 53,
+      "okCount": 67,
+      "statusCounts": {
+        "200": 67,
+        "500": 53
+      },
+      "errorKinds": {
+        "HTTP 500": 53
+      },
+      "errorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 517) database is locked\"}"
+        }
+      ],
+      "latencyMs": {
+        "count": 67,
+        "min": 1.236,
+        "avg": 2.195,
+        "p50": 1.98,
+        "p95": 3.014,
+        "p99": 5.164,
+        "max": 8.84
+      },
+      "errorLatencyMs": {
+        "count": 53,
+        "min": 0.874,
+        "avg": 1.62,
+        "p50": 1.545,
+        "p95": 2.387,
+        "p99": 2.547,
+        "max": 2.661
+      },
+      "bytesTotal": 9256,
+      "avgBodyBytes": 138.1,
+      "reusedSocketCount": 67,
+      "reusedSocketRate": 1,
+      "warmupErrors": 10,
+      "warmupErrorSamples": [
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        },
+        {
+          "status": 500,
+          "error": "HTTP 500: {\"code\":\"internal_error\",\"details\":null,\"message\":\"database error: error returned from database: (code: 5) database is locked\"}"
+        }
+      ],
+      "notes": "POST /api/files/tags/remove; distinct pre-created tag per request; pre-creation excluded from timing",
+      "name": "tags-remove",
+      "measuredAt": "2026-12-18T13:57:41.220Z",
+      "status": "ERRORS",
+      "precreate": {
+        "requested": 136,
+        "ok": 136,
+        "failures": []
+      }
+    },
+    {
+      "id": "downloads-check-dupe-scan-500",
+      "group": "duplicate-check",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/downloads/check",
+      "requestMethod": "POST",
+      "notes": "POST duplicate check against dupe-scan/ with 500 unrelated .mp4 files; report checkedFiles=500, token present",
+      "name": "downloads-check-dupe-scan-500",
+      "method": "POST",
+      "path": "/api/downloads/check",
+      "concurrency": 1,
+      "samples": 100,
+      "warmup": 10,
+      "wallMs": 7762.778,
+      "rps": 12.88,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 100,
+      "statusCounts": {
+        "200": 100
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 100,
+        "min": 71.943,
+        "avg": 77.515,
+        "p50": 76.209,
+        "p95": 85.352,
+        "p99": 89.268,
+        "max": 90.32
+      },
+      "bytesTotal": 15300,
+      "avgBodyBytes": 153,
+      "reusedSocketCount": 100,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:42.214Z",
+      "measuredAt": "2026-12-18T13:57:50.760Z",
+      "status": "OK"
+    },
+    {
+      "id": "downloads-check-dupe-scan-500",
+      "group": "duplicate-check",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/downloads/check",
+      "requestMethod": "POST",
+      "notes": "POST duplicate check against dupe-scan/ with 500 unrelated .mp4 files; report checkedFiles=500, token present",
+      "name": "downloads-check-dupe-scan-500",
+      "method": "POST",
+      "path": "/api/downloads/check",
+      "concurrency": 8,
+      "samples": 100,
+      "warmup": 10,
+      "wallMs": 1321.207,
+      "rps": 75.69,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 100,
+      "statusCounts": {
+        "200": 100
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 100,
+        "min": 92.264,
+        "avg": 101.459,
+        "p50": 100.418,
+        "p95": 111.227,
+        "p99": 113.228,
+        "max": 113.301
+      },
+      "bytesTotal": 15300,
+      "avgBodyBytes": 153,
+      "reusedSocketCount": 100,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:50.762Z",
+      "measuredAt": "2026-12-18T13:57:52.259Z",
+      "status": "OK"
+    },
+    {
+      "id": "downloads-check-dupe-scan-500",
+      "group": "duplicate-check",
+      "dataset": "5000-file share (fresh DB + concurrent tag writes)",
+      "endpoint": "/api/downloads/check",
+      "requestMethod": "POST",
+      "notes": "POST duplicate check against dupe-scan/ with 500 unrelated .mp4 files; report checkedFiles=500, token present",
+      "name": "downloads-check-dupe-scan-500",
+      "method": "POST",
+      "path": "/api/downloads/check",
+      "concurrency": 10,
+      "samples": 100,
+      "warmup": 10,
+      "wallMs": 1322.14,
+      "rps": 75.63,
+      "errorRate": 0,
+      "errorCount": 0,
+      "okCount": 100,
+      "statusCounts": {
+        "200": 100
+      },
+      "errorKinds": null,
+      "latencyMs": {
+        "count": 100,
+        "min": 110.881,
+        "avg": 131.42,
+        "p50": 127.327,
+        "p95": 187.503,
+        "p99": 191.068,
+        "max": 193.887
+      },
+      "bytesTotal": 15300,
+      "avgBodyBytes": 153,
+      "reusedSocketCount": 100,
+      "reusedSocketRate": 1,
+      "startedAt": "2026-12-18T13:57:52.261Z",
+      "measuredAt": "2026-12-18T13:57:53.725Z",
+      "status": "OK"
+    }
+  ],
+  "failures": [],
+  "limitExperiments": [
+    {
+      "name": "lima",
+      "rel": "special/small.txt",
+      "concurrency": 20,
+      "baseCount": 15,
+      "waveCount": 20,
+      "removedBeforeCount": 0,
+      "baseAddStatuses": {
+        "200": 15
+      },
+      "tagsBeforeWave": 15,
+      "waveMs": 11.3,
+      "statusCounts": {
+        "200": 5,
+        "500": 15
+      },
+      "waveOk": 5,
+      "waveFailed": 15,
+      "errorMessages": [
+        "500:database error: error returned from database: (code: 5) database is locked",
+        "500:database error: error returned from database: (code: 517) database is locked"
+      ],
+      "tagsAfterWave": 20,
+      "over20": false,
+      "tagNamesAfter": [
+        "lima-base-00",
+        "lima-base-01",
+        "lima-base-02",
+        "lima-base-03",
+        "lima-base-04",
+        "lima-base-05",
+        "lima-base-06",
+        "lima-base-07",
+        "lima-base-08",
+        "lima-base-09",
+        "lima-base-10",
+        "lima-base-11",
+        "lima-base-12",
+        "lima-base-13",
+        "lima-base-14",
+        "lima-race-01",
+        "lima-race-05",
+        "lima-race-10",
+        "lima-race-16",
+        "lima-race-19"
+      ],
+      "notes": "base tags added sequentially, then 20 distinct tags submitted concurrently to the same file"
+    },
+    {
+      "name": "limb",
+      "rel": "nested/l1/l2/medium-b.md",
+      "concurrency": 8,
+      "baseCount": 18,
+      "waveCount": 8,
+      "removedBeforeCount": 0,
+      "baseAddStatuses": {
+        "200": 18
+      },
+      "tagsBeforeWave": 18,
+      "waveMs": 4.7,
+      "statusCounts": {
+        "200": 1,
+        "500": 7
+      },
+      "waveOk": 1,
+      "waveFailed": 7,
+      "errorMessages": [
+        "500:database error: error returned from database: (code: 5) database is locked"
+      ],
+      "tagsAfterWave": 19,
+      "over20": false,
+      "tagNamesAfter": [
+        "limb-base-00",
+        "limb-base-01",
+        "limb-base-02",
+        "limb-base-03",
+        "limb-base-04",
+        "limb-base-05",
+        "limb-base-06",
+        "limb-base-07",
+        "limb-base-08",
+        "limb-base-09",
+        "limb-base-10",
+        "limb-base-11",
+        "limb-base-12",
+        "limb-base-13",
+        "limb-base-14",
+        "limb-base-15",
+        "limb-base-16",
+        "limb-base-17",
+        "limb-race-00"
+      ],
+      "notes": "base tags added sequentially, then 8 distinct tags submitted concurrently to the same file"
+    },
+    {
+      "name": "limc-sequential-control",
+      "rel": "nested/top-c.json",
+      "baseCount": 20,
+      "waveCount": 1,
+      "concurrency": 1,
+      "baseAddStatuses": {
+        "200": 20
+      },
+      "overStatus": 400,
+      "overBody": {
+        "code": "bad_request",
+        "details": null,
+        "message": "每个文件最多添加 20 个标签"
+      },
+      "waveOk": 0,
+      "waveFailed": 1,
+      "tagsAfterWave": 20,
+      "over20": false,
+      "notes": "sequential control: 20 tags added one by one, then 1 extra add"
+    }
+  ],
+  "tagDbAudit": {
+    "tags": 449,
+    "fileTags": 449,
+    "maxTagsOnOneFile": 20,
+    "filesOver20": [],
+    "distribution": [
+      {
+        "tagsOnFile": 1,
+        "files": 376
+      },
+      {
+        "tagsOnFile": 2,
+        "files": 7
+      },
+      {
+        "tagsOnFile": 19,
+        "files": 1
+      },
+      {
+        "tagsOnFile": 20,
+        "files": 2
+      }
+    ]
+  },
+  "duplicateCheckSetup": {
+    "enqueueStatus": 200,
+    "parseIdFound": true,
+    "waitMs": 16
+  },
+  "queueRounds": [
+    {
+      "limitRequested": 2,
+      "count": 5,
+      "settingsPatchStatus": 200,
+      "settingsPatchMs": 4.829,
+      "settingsAfter": {
+        "maxConcurrentDownloads": 2,
+        "defaultDownloadDir": "Downloads"
+      },
+      "downloadDir": "perf-dl-c2",
+      "historyTotalBefore": 0,
+      "enqueueStatus": 200,
+      "parseReadyMs": 104,
+      "readyCount": 5,
+      "startCalls": [
+        {
+          "url": "http://example.test/perf-dl-c2-01",
+          "status": 200,
+          "ms": 16.9,
+          "jobId": "dl_78ef314d4d4f46dd81366135852811f4",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c2-02",
+          "status": 200,
+          "ms": 15.84,
+          "jobId": "dl_152f9cecee994ad79a4ef30942f02bcd",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c2-03",
+          "status": 200,
+          "ms": 14.71,
+          "jobId": "dl_42f463f6c3fa46e2924438ef414c2242",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c2-04",
+          "status": 200,
+          "ms": 14.94,
+          "jobId": "dl_c29cd9958d0c49c386a4487621c88544",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c2-05",
+          "status": 200,
+          "ms": 15.58,
+          "jobId": "dl_93a7b534b70048ee97be3a894761edad",
+          "error": null
+        }
+      ],
+      "startedOk": 5,
+      "pollIntervalMs": 25,
+      "queueDrainMs": 2309,
+      "maxActive": 2,
+      "maxQueued": 3,
+      "maxTotal": 5,
+      "peakStatuses": {
+        "queued": 3,
+        "downloading": 2,
+        "processing": 0,
+        "verifying": 0,
+        "other": 0
+      },
+      "observedOverLimit": false,
+      "reachedLimit": true,
+      "pollsCount": 52,
+      "compactTimeline": [
+        {
+          "tMs": 15,
+          "total": 5,
+          "queued": 3,
+          "downloading": 2,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 2,
+          "repeat": 15
+        },
+        {
+          "tMs": 696,
+          "total": 5,
+          "queued": 3,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 2,
+          "other": 0,
+          "active": 2,
+          "repeat": 1
+        },
+        {
+          "tMs": 742,
+          "total": 3,
+          "queued": 1,
+          "downloading": 2,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 2,
+          "repeat": 16
+        },
+        {
+          "tMs": 1442,
+          "total": 3,
+          "queued": 1,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 2,
+          "other": 0,
+          "active": 2,
+          "repeat": 1
+        },
+        {
+          "tMs": 1487,
+          "total": 1,
+          "queued": 0,
+          "downloading": 1,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 1,
+          "repeat": 15
+        },
+        {
+          "tMs": 2183,
+          "total": 1,
+          "queued": 0,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 1,
+          "other": 0,
+          "active": 1,
+          "repeat": 2
+        },
+        {
+          "tMs": 2261,
+          "total": 0,
+          "queued": 0,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 0,
+          "repeat": 2
+        }
+      ],
+      "historyTotalAfterWait": 5,
+      "historyItemsFound": 5,
+      "finalHistoryStatuses": {
+        "done": 5
+      },
+      "historyStatusesSample": [
+        {
+          "status": "done",
+          "error": null,
+          "fileName": "Meridian Demo - Demo clip perf-dl-c2-05 [perf-dl-c2-05].mp4",
+          "fileSize": 74,
+          "durationMs": 756
+        },
+        {
+          "status": "done",
+          "error": null,
+          "fileName": "Meridian Demo - Demo clip perf-dl-c2-04 [perf-dl-c2-04].mp4",
+          "fileSize": 74,
+          "durationMs": 751
+        }
+      ],
+      "jobDurationsMs": {
+        "min": 751,
+        "max": 761,
+        "avg": 757
+      },
+      "finishedWithinDrain": 5,
+      "notes": "fake yt-dlp download delay 700ms; 5 unique URLs; poll /api/downloads every ~25ms; active=downloading+processing+verifying"
+    },
+    {
+      "limitRequested": 4,
+      "count": 8,
+      "settingsPatchStatus": 200,
+      "settingsPatchMs": 13.277,
+      "settingsAfter": {
+        "maxConcurrentDownloads": 4,
+        "defaultDownloadDir": "Downloads"
+      },
+      "downloadDir": "perf-dl-c4",
+      "historyTotalBefore": 5,
+      "enqueueStatus": 200,
+      "parseReadyMs": 108,
+      "readyCount": 8,
+      "startCalls": [
+        {
+          "url": "http://example.test/perf-dl-c4-01",
+          "status": 200,
+          "ms": 15.47,
+          "jobId": "dl_9163b8499f004446ac351e742b31a5e6",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-02",
+          "status": 200,
+          "ms": 15.1,
+          "jobId": "dl_f6395c66b66b4511b58a50faf07410a0",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-03",
+          "status": 200,
+          "ms": 15.82,
+          "jobId": "dl_d66df1b9fb9948c5aa5238e3e40690e5",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-04",
+          "status": 200,
+          "ms": 15.37,
+          "jobId": "dl_b74678fd02664b82badbcb64e6c67f97",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-05",
+          "status": 200,
+          "ms": 15.89,
+          "jobId": "dl_a8071a41cee84be487008ffa8090ed58",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-06",
+          "status": 200,
+          "ms": 2.51,
+          "jobId": "dl_e414dc7c28de447c8bba865290ed7324",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-07",
+          "status": 200,
+          "ms": 12.48,
+          "jobId": "dl_b26008a3a9f44e8f9b3c9411768c8028",
+          "error": null
+        },
+        {
+          "url": "http://example.test/perf-dl-c4-08",
+          "status": 200,
+          "ms": 15.4,
+          "jobId": "dl_ee35bb4740884dbbb91bbf9a3011d265",
+          "error": null
+        }
+      ],
+      "startedOk": 8,
+      "pollIntervalMs": 25,
+      "queueDrainMs": 1552,
+      "maxActive": 4,
+      "maxQueued": 4,
+      "maxTotal": 8,
+      "peakStatuses": {
+        "queued": 4,
+        "downloading": 4,
+        "processing": 0,
+        "verifying": 0,
+        "other": 0
+      },
+      "observedOverLimit": false,
+      "reachedLimit": true,
+      "pollsCount": 34,
+      "compactTimeline": [
+        {
+          "tMs": 14,
+          "total": 8,
+          "queued": 4,
+          "downloading": 4,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 4,
+          "repeat": 14
+        },
+        {
+          "tMs": 666,
+          "total": 7,
+          "queued": 3,
+          "downloading": 2,
+          "processing": 0,
+          "verifying": 2,
+          "other": 0,
+          "active": 4,
+          "repeat": 1
+        },
+        {
+          "tMs": 712,
+          "total": 5,
+          "queued": 1,
+          "downloading": 3,
+          "processing": 0,
+          "verifying": 1,
+          "other": 0,
+          "active": 4,
+          "repeat": 1
+        },
+        {
+          "tMs": 757,
+          "total": 4,
+          "queued": 0,
+          "downloading": 4,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 4,
+          "repeat": 14
+        },
+        {
+          "tMs": 1412,
+          "total": 3,
+          "queued": 0,
+          "downloading": 1,
+          "processing": 0,
+          "verifying": 2,
+          "other": 0,
+          "active": 3,
+          "repeat": 1
+        },
+        {
+          "tMs": 1459,
+          "total": 1,
+          "queued": 0,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 1,
+          "other": 0,
+          "active": 1,
+          "repeat": 1
+        },
+        {
+          "tMs": 1505,
+          "total": 0,
+          "queued": 0,
+          "downloading": 0,
+          "processing": 0,
+          "verifying": 0,
+          "other": 0,
+          "active": 0,
+          "repeat": 2
+        }
+      ],
+      "historyTotalAfterWait": 13,
+      "historyItemsFound": 8,
+      "finalHistoryStatuses": {
+        "done": 8
+      },
+      "historyStatusesSample": [
+        {
+          "status": "done",
+          "error": null,
+          "fileName": "Meridian Demo - Demo clip perf-dl-c4-08 [perf-dl-c4-08].mp4",
+          "fileSize": 74,
+          "durationMs": 752
+        },
+        {
+          "status": "done",
+          "error": null,
+          "fileName": "Meridian Demo - Demo clip perf-dl-c4-07 [perf-dl-c4-07].mp4",
+          "fileSize": 74,
+          "durationMs": 749
+        }
+      ],
+      "jobDurationsMs": {
+        "min": 749,
+        "max": 758,
+        "avg": 752.6
+      },
+      "finishedWithinDrain": 8,
+      "notes": "fake yt-dlp download delay 700ms; 8 unique URLs; poll /api/downloads every ~25ms; active=downloading+processing+verifying"
+    }
+  ],
+  "queueFinalActive": 0,
+  "queueFinalSettings": {
+    "maxConcurrentDownloads": 4,
+    "defaultDownloadDir": "Downloads"
+  },
+  "sseClosedProc": {
+    "timestamp": "2026-12-18T13:58:05.3326317Z",
+    "workingSetBytes": 17080320,
+    "privateBytes": 10399744,
+    "peakWorkingSetBytes": 20000768,
+    "peakPrivateBytes": 13443072,
+    "cpuSeconds": 31.125,
+    "threads": 45,
+    "handles": 168,
+    "workingSetMB": 16.3,
+    "privateMB": 9.9,
+    "peakWorkingSetMB": 19.1,
+    "peakPrivateMB": 12.8
+  },
+  "sse": {
+    "requestedConnections": 40,
+    "connected200": 40,
+    "failedConnections": [],
+    "contentType": "text/event-stream",
+    "cacheControl": "no-cache",
+    "triggerPatches": [
+      {
+        "i": 0,
+        "value": 1,
+        "status": 200,
+        "ms": 13.48
+      },
+      {
+        "i": 1,
+        "value": 4,
+        "status": 200,
+        "ms": 2.697
+      },
+      {
+        "i": 2,
+        "value": 1,
+        "status": 200,
+        "ms": 2.277
+      },
+      {
+        "i": 3,
+        "value": 4,
+        "status": 200,
+        "ms": 1.822
+      },
+      {
+        "i": 4,
+        "value": 1,
+        "status": 200,
+        "ms": 2.093
+      },
+      {
+        "i": 5,
+        "value": 4,
+        "status": 200,
+        "ms": 2.345
+      },
+      {
+        "i": 6,
+        "value": 1,
+        "status": 200,
+        "ms": 7.171
+      },
+      {
+        "i": 7,
+        "value": 4,
+        "status": 200,
+        "ms": 2.6
+      }
+    ],
+    "triggersSent": 8,
+    "expectedEventsPerConnection": 8,
+    "observationWindowMs": 3078,
+    "eventsTotal": 320,
+    "eventsPerConnection": {
+      "min": 8,
+      "max": 8,
+      "avg": 8,
+      "distribution": {
+        "8": 40
+      }
+    },
+    "kinds": {
+      "settings": 320
+    },
+    "keepaliveCommentsObserved": 0,
+    "memory": {
+      "workingSetMBBefore": 16,
+      "workingSetMBAfterOpen": 18.7,
+      "privateMBBefore": 9.4,
+      "privateMBAfterOpen": 12.4,
+      "workingSetMBAfterEvents": 19,
+      "privateMBAfterEvents": 12.8,
+      "peakWorkingSetMBAfterEvents": 19,
+      "threadsAfterEvents": 45,
+      "handlesAfterEvents": 209
+    },
+    "notes": "40 raw HTTP SSE streams; 8 PATCH /api/settings triggers (alternating 1 and 4, ending at 4). Each successful PATCH publishes one settings event.",
+    "memoryAfterClose": {
+      "workingSetMB": 16.3,
+      "privateMB": 9.9,
+      "peakWorkingSetMB": 19.1,
+      "threads": 45,
+      "handles": 168
+    }
+  },
+  "sampler": {
+    "file": ".scratch/perf-mem-writes.csv",
+    "samples": 256,
+    "intervalMs": 100,
+    "peakWorkingSetMB": 19,
+    "peakPrivateMB": 12.8,
+    "lastWorkingSetMB": 16.3,
+    "lastPrivateMB": 9.9,
+    "lastCpuSeconds": 31.125,
+    "lastThreads": 45,
+    "lastHandles": 168
+  },
+  "process": {
+    "before": {
+      "timestamp": "2026-12-18T13:57:34.4675499Z",
+      "workingSetBytes": 10416128,
+      "privateBytes": 3321856,
+      "peakWorkingSetBytes": 10416128,
+      "peakPrivateBytes": 3321856,
+      "cpuSeconds": 0.03125,
+      "threads": 26,
+      "handles": 118,
+      "workingSetMB": 9.9,
+      "privateMB": 3.2,
+      "peakWorkingSetMB": 9.9,
+      "peakPrivateMB": 3.2
+    },
+    "after": {
+      "timestamp": "2026-12-18T13:58:06.5035918Z",
+      "workingSetBytes": 17080320,
+      "privateBytes": 10399744,
+      "peakWorkingSetBytes": 20000768,
+      "peakPrivateBytes": 13443072,
+      "cpuSeconds": 31.125,
+      "threads": 45,
+      "handles": 168,
+      "workingSetMB": 16.3,
+      "privateMB": 9.9,
+      "peakWorkingSetMB": 19.1,
+      "peakPrivateMB": 12.8
+    },
+    "cpuSecondsDelta": 31.094,
+    "wallSeconds": 30.365,
+    "avgCpuPercentOfOneCore": 102.4
+  },
+  "stop": {
+    "stopped": true,
+    "wasRunning": true,
+    "exitCode": 1,
+    "portReleased": true,
+    "pid": 36384
+  }
+}

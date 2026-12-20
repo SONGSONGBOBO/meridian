@@ -1,0 +1,182 @@
+{
+  "alpha1": {
+    "items": [
+      {
+        "kind": "file",
+        "confidence": "high",
+        "reasonCode": "filename_source_id",
+        "reason": "文件名包含相同的来源 ID：alpha1",
+        "fileName": "Old Cut [alpha1].mp4",
+        "path": "Downloads/Old Cut [alpha1].mp4",
+        "jobId": null,
+        "title": "Demo clip alpha1",
+        "sizeBytes": 400329,
+        "durationSecs": 4,
+        "expectedDurationSecs": 95,
+        "width": 320,
+        "height": 240,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086149
+      },
+      {
+        "kind": "file",
+        "confidence": "high",
+        "reasonCode": "filename_source_id",
+        "reason": "文件名包含相同的来源 ID：alpha1",
+        "fileName": "完全不同标题 [ALPHA1].mp4",
+        "path": "Downloads/完全不同标题 [ALPHA1].mp4",
+        "jobId": null,
+        "title": "Demo clip alpha1",
+        "sizeBytes": 400329,
+        "durationSecs": 4,
+        "expectedDurationSecs": 95,
+        "width": 320,
+        "height": 240,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086149
+      }
+    ],
+    "token": "c48313b387b37c7bf0acd8eee2684e52010b7b6e8d1a1f17db72ec65ff8fb16b",
+    "highestConfidence": "high",
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "beta": {
+    "items": [
+      {
+        "kind": "file",
+        "confidence": "medium",
+        "reasonCode": "title_and_duration",
+        "reason": "标题相同，时长吻合（实际 95.0 秒 / 解析 95.0 秒）",
+        "fileName": "Demo clip beta.mp4",
+        "path": "Downloads/Demo clip beta.mp4",
+        "jobId": null,
+        "title": "Demo clip beta",
+        "sizeBytes": 155558,
+        "durationSecs": 95,
+        "expectedDurationSecs": 95,
+        "width": 96,
+        "height": 64,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086150
+      },
+      {
+        "kind": "file",
+        "confidence": "medium",
+        "reasonCode": "title_and_duration",
+        "reason": "标题相同，时长吻合（实际 95.0 秒 / 解析 95.0 秒）",
+        "fileName": "Meridian Demo - Demo clip beta [clip].mp4",
+        "path": "Downloads/Meridian Demo - Demo clip beta [clip].mp4",
+        "jobId": null,
+        "title": "Demo clip beta",
+        "sizeBytes": 155558,
+        "durationSecs": 95,
+        "expectedDurationSecs": 95,
+        "width": 96,
+        "height": 64,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086150
+      }
+    ],
+    "token": "00661b240cb6fba6a792afeee3ec95f7a141372e6f9708bcb09c07f8d42f8d6f",
+    "highestConfidence": "medium",
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "gamma": {
+    "items": [
+      {
+        "kind": "file",
+        "confidence": "medium",
+        "reasonCode": "title_and_duration",
+        "reason": "标题相同，时长吻合（实际 95.0 秒 / 解析 95.0 秒）",
+        "fileName": "Meridian Demo - Demo clip gamma.mp4",
+        "path": "Downloads/Meridian Demo - Demo clip gamma.mp4",
+        "jobId": null,
+        "title": "Demo clip gamma",
+        "sizeBytes": 155558,
+        "durationSecs": 95,
+        "expectedDurationSecs": 95,
+        "width": 96,
+        "height": 64,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086151
+      }
+    ],
+    "token": "98995e5be9d6bde703fae7da060a3c53c7f1026f9f4a4c7ab2329e360b293234",
+    "highestConfidence": "medium",
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "epsilon": {
+    "items": [],
+    "token": "3e095a7a65d5ffb2f66afaa9d8be3b6337d35290faa409cf6dbd33e286b75c6b",
+    "highestConfidence": null,
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "noDuration": {
+    "items": [
+      {
+        "kind": "file",
+        "confidence": "low",
+        "reasonCode": "title_only",
+        "reason": "文件名标题相同，但解析结果缺少时长，请人工核对",
+        "fileName": "Demo clip no-duration.mp4",
+        "path": "Downloads/Demo clip no-duration.mp4",
+        "jobId": null,
+        "title": "Demo clip no-duration",
+        "sizeBytes": 400329,
+        "durationSecs": 4,
+        "expectedDurationSecs": null,
+        "width": 320,
+        "height": 240,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "modifiedAt": 1797602086152
+      }
+    ],
+    "token": "a60bb7b2f5b36c62d5fbdbac9d123869831818db1f876bedc7dbeb9441b98e0c",
+    "highestConfidence": "low",
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "delta": {
+    "items": [
+      {
+        "kind": "file",
+        "confidence": "low",
+        "reasonCode": "title_only",
+        "reason": "文件名标题相同，但无法读取媒体时长，请人工核对",
+        "fileName": "Demo clip delta.mp4",
+        "path": "Downloads/Demo clip delta.mp4",
+        "jobId": null,
+        "title": "Demo clip delta",
+        "sizeBytes": 17,
+        "durationSecs": null,
+        "expectedDurationSecs": 95,
+        "width": null,
+        "height": null,
+        "videoCodec": null,
+        "audioCodec": null,
+        "modifiedAt": 1797602086152
+      }
+    ],
+    "token": "28fa28a4208e0b88d5004fe2c669e7306630fa840212e4449ed31ec1532f156a",
+    "highestConfidence": "low",
+    "checkedFiles": 8,
+    "probeAvailable": true
+  },
+  "zeta": {
+    "items": [],
+    "token": "dd3cb7254d658a537bb26973abd0db97143debd9e7926dc4dee67125bc219936",
+    "highestConfidence": null,
+    "checkedFiles": 8,
+    "probeAvailable": true
+  }
+}

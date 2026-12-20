@@ -1,0 +1,64 @@
+{
+  "collectedAt": "2026-12-18T13:45:13.898Z",
+  "hardware": {
+    "cpuModel": "AMD Ryzen 5 5600G with Radeon Graphics",
+    "physicalCores": 6,
+    "logicalProcessors": 12,
+    "maxClockMHz": 3901,
+    "ramTotalBytes": 29948784640,
+    "ramTotalGiB": 27.9,
+    "osCaption": "Microsoft Windows 11 专业版",
+    "osVersion": "10.0.26300",
+    "osBuild": "26300",
+    "osArch": "64 位",
+    "osRelease": "10.0.26300",
+    "workspaceDriveFree": {
+      "totalGB": 682.9,
+      "availableGB": 45.3
+    }
+  },
+  "software": {
+    "node": "v24.20.0",
+    "v8": "13.6.233.17-node.53",
+    "sqliteNodeBuiltin": "3.53.4",
+    "powershell": "5.1.26100.10248",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "pnpm": "12.6.0",
+    "gitHead": "637921632f2bbbe87521487a706753ba2e972f59",
+    "gitBranch": "main",
+    "workspacePackage": {
+      "name": "meridian",
+      "version": "0.1.0",
+      "packageManager": "pnpm@12.6.0"
+    },
+    "serverCargoVersion": "0.1.0"
+  },
+  "binaries": {
+    "server": {
+      "path": "target/release/meridian-server.exe",
+      "bytes": 7428608,
+      "mtime": "2026-12-18T12:41:05.771Z",
+      "sha256": "e66037aa2659a0b9986f8f9dcff4092b64233806aa18c0025982aef8538b670a"
+    },
+    "fakeYtdlp": {
+      "path": "target/debug/meridian-fake-ytdlp.exe",
+      "bytes": 296960,
+      "mtime": "2026-12-18T12:33:54.359Z",
+      "sha256": "8ee98a9def5383a7ca9320fcecb7b9676745f9ed245c39323aee4bc1a156a855"
+    }
+  },
+  "frontendBuild": {
+    "indexHtml": {
+      "path": "apps/web/dist/index.html",
+      "bytes": 1807,
+      "mtime": "2026-12-18T12:50:09.888Z",
+      "sha256": "47885f68ed3b3ba1affc5b76954df25e4a93a9b6b97ebea35105b14447383cf7"
+    },
+    "assetCount": 19
+  },
+  "notes": [
+    "Only hardware/software facts; tokens and absolute user paths are intentionally omitted.",
+    "gitHead is the checkout state at benchmark time; the release binary was built earlier (see mtime/sha256)."
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "id": "par_16e3f0cccb8a4fa38f426a0446e12de4",
+  "url": "http://127.0.0.1:8899/real-test/clip.mp4",
+  "status": "ready",
+  "error": null,
+  "videoId": 1,
+  "queueSeq": 1,
+  "position": null,
+  "createdAt": 1797602150454,
+  "startedAt": 1797602150455,
+  "finishedAt": 1797602152555,
+  "updatedAt": 1797602152555,
+  "info": {
+    "title": "clip",
+    "uploader": null,
+    "extractor": "generic",
+    "sourceId": "clip",
+    "thumbnailUrl": null,
+    "durationSecs": null,
+    "uploadDate": null,
+    "viewCount": null,
+    "description": null,
+    "isLive": false,
+    "webpageUrl": "http://127.0.0.1:8899/real-test/clip.mp4",
+    "formats": [
+      {
+        "key": "best-mp4",
+        "label": "最佳画质 · 优先 MP4",
+        "detail": "自动匹配最佳视频与音频并合并",
+        "selector": "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+        "mergeExt": "mp4",
+        "ext": "mp4",
+        "kind": "video",
+        "height": null,
+        "fps": null,
+        "filesize": null,
+        "needsMerge": true
+      },
+      {
+        "key": "best",
+        "label": "最佳画质 · 原始封装",
+        "detail": "不限定封装，保留源站最佳组合",
+        "selector": "bv*+ba/b",
+        "mergeExt": null,
+        "ext": null,
+        "kind": "video",
+        "height": null,
+        "fps": null,
+        "filesize": null,
+        "needsMerge": true
+      },
+      {
+        "key": "best-audio",
+        "label": "仅音频 · 最佳",
+        "detail": "只保存音频流，不进行转码",
+        "selector": "ba[ext=m4a]/ba/b",
+        "mergeExt": null,
+        "ext": null,
+        "kind": "audio",
+        "height": null,
+        "fps": null,
+        "filesize": null,
+        "needsMerge": false
+      }
+    ],
+    "suggestedStem": "clip [clip]"
+  }
+}

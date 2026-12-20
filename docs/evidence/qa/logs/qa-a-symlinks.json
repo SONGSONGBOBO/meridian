@@ -1,0 +1,5 @@
+{
+  "link-out.txt": false,
+  "link-out.txt-err": "Error: EPERM: operation not permitted, symlink 'D:\\workpalce\\meridian\\.scratch\\qa-outside-secret.txt' -> 'D:\\workpalce\\meridian\\.scratch\\qa-share\\link-out.txt'",
+  "link-out-dir": true
+}

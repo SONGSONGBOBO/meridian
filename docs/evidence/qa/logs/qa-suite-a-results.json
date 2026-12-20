@@ -1,0 +1,599 @@
+{
+  "summary": {
+    "suite": "qa-suite-a",
+    "finishedAt": "2026-12-18T13:47:13.826Z",
+    "total": 65,
+    "pass": 63,
+    "fail": 1,
+    "blocked": 1
+  },
+  "port": 8801,
+  "tokenUsed": false,
+  "rows": [
+    {
+      "id": "SEC-01",
+      "area": "安全/鉴权",
+      "scenario": "健康检查免令牌；全部受保护 API 无令牌 401",
+      "expected": "health=200；9 个受保护端点全部 401",
+      "actual": "health=200 status=ok; /api/system=401, /api/files=401, /api/downloads=401, /api/overview=401, /api/settings=401, /api/library=401, /api/parse-items=401, /api/history/downloads=401, /api/events=401",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-02",
+      "area": "安全/鉴权",
+      "scenario": "错误 Bearer / X-Meridian-Token / ?token= 均拒绝",
+      "expected": "全部 401 且 JSON code=unauthorized；无令牌 /api/system 同样 401",
+      "actual": "no-token=401/unauthorized; Bearer wrong=401/unauthorized; Bearer prefix-only wrong=401/unauthorized; X-Meridian-Token wrong=401/unauthorized; query wrong=401/unauthorized",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-03",
+      "area": "安全/鉴权",
+      "scenario": "三种合法令牌方式：Bearer / X-Meridian-Token / query",
+      "expected": "全部 200；system.server.tokenRequired=true",
+      "actual": "bearer=200, x=200, query=200, tokenRequired=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-04",
+      "area": "安全/静态托管",
+      "scenario": "令牌开启时静态首页与 SPA 路由免令牌可读；CSP 存在",
+      "expected": "GET /=200 含 Meridian；GET /files=200 SPA；CSP default-src 'self'（脚本未单列 script-src，由 default-src 兜底）、object-src 'none'、无 unsafe-eval",
+      "actual": "index=200 len=1807 csp=default-src 'self'; img-src 'self' data: blob: https: http:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; /files=200; /assets missing=404",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-05",
+      "area": "安全/静态托管",
+      "scenario": "未知 API 与缺失静态资源返回 404",
+      "expected": "/api/nope 返回 JSON 404 code=not_found；缺失 /assets/*.js 返回 404",
+      "actual": "api-no-token=404/not_found; api-token=404/not_found; missing-asset=404",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-06",
+      "area": "安全/CORS",
+      "scenario": "CLI 默认白名单（Vite 两个本地源）+ 显式 --cors-origin 的预检被精确放行",
+      "expected": "3 个白名单 origin 的 OPTIONS 均 2xx，ACAO 回显同源，不带 allow-credentials",
+      "actual": "http://localhost:1420=200/http://localhost:1420; http://127.0.0.1:1420=200/http://127.0.0.1:1420; http://127.0.0.1:8898=200/http://127.0.0.1:8898",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-07",
+      "area": "安全/CORS",
+      "scenario": "白名单 origin 的实际 GET 响应带 ACAO",
+      "expected": "2 个抽样 origin 均 200 且 ACAO 等于请求 Origin；expose Content-Disposition/Range",
+      "actual": "http://localhost:1420=200/http://localhost:1420; http://127.0.0.1:8898=200/http://127.0.0.1:8898",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-08",
+      "area": "安全/CORS",
+      "scenario": "非白名单 origin（含前缀相似的 localhost:1420.evil 与演示源 8899）不放行",
+      "expected": "4 个黑名单 origin：预检与实际 GET 都没有 ACAO；实际 GET 带合法令牌仍 200 但浏览器不可读",
+      "actual": "http://evil.example: pre=200/null; get=200/null; http://127.0.0.1:8899: pre=200/null; get=200/null; http://localhost:1420.evil.example: pre=200/null; get=200/null; null: pre=200/null; get=200/null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-09",
+      "area": "安全/CORS",
+      "scenario": "不使用通配符 ACAO，不启用 credentials",
+      "expected": "ACAO 无 *；无 access-control-allow-credentials: true",
+      "actual": "wildcard=false; credentials=,,",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-10",
+      "area": "安全/路径穿越",
+      "scenario": ".. / 反斜杠 / 绝对路径 / 盘符 / UNC / NTFS 流后缀在 list、raw、tags、search 全部 403 forbidden",
+      "expected": "8 组恶意路径 × 4 端点均 403 code=forbidden，不泄露根外文件",
+      "actual": "../qa-outside-secret.txt→list/403 raw/403 tag/403 search/403; ..\\qa-outside-secret.txt→list/403 raw/403 tag/403 search/403; Docs/../../qa-outside-secret.txt→list/403 raw/403 tag/403 search/403; /etc/passwd→list/403 raw/403 tag/403 search/403; C:/Windows/win.ini→list/403 raw/403 tag/403 search/403; C:\\Windows\\win.ini→list/403 raw/403 tag/403 search/403; \\\\server\\share\\file→list/403 raw/403 tag/403 search/403; Docs/notes.md::$DATA→list/403 raw/403 tag/403 search/403",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-11",
+      "area": "安全/路径穿越",
+      "scenario": "路径含 NUL 被拒绝",
+      "expected": "raw 返回 400 bad_request（非 403；normalize_rel 对 NUL 的显式规则）",
+      "actual": "status=400 code=bad_request",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-12",
+      "area": "安全/文件边界",
+      "scenario": "不存在文件 404；目录不能当文件读",
+      "expected": "missing=404 not_found；raw 目录=400 bad_request",
+      "actual": "missing=404/not_found; dir=400/bad_request",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-13a",
+      "area": "安全/符号链接",
+      "scenario": "指向根外的目录 junction：raw/列目录/打标签 403，根目录列表和搜索隐藏该链接",
+      "expected": "raw link-out-dir/leak.txt=403；list?path=link-out-dir=403；根列表无 link-out-dir；搜索 leak 0 条；标签 403",
+      "actual": "raw=403/forbidden; list link=403; rootListed=false; searchLeak=0; tag=403",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-13b",
+      "area": "安全/符号链接",
+      "scenario": "指向根外的文件符号链接被阻断",
+      "expected": "raw=403、列表/搜索隐藏",
+      "actual": "本机创建文件 symlink 权限不足（EPERM）：{\"link-out.txt\":false,\"link-out.txt-err\":\"Error: EPERM: operation not permitted, symlink 'D:\\\\workpalce\\\\meridian\\\\.scratch\\\\qa-outside-secret.txt' -> 'D:\\\\workpalce\\\\meridian\\\\.scratch\\\\qa-share\\\\link-out.txt'\",\"link-out-dir\":true}",
+      "status": "BLOCKED",
+      "evidence": ".scratch/qa-logs/qa-a-symlinks.json | node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-14",
+      "area": "安全/错误响应",
+      "scenario": "错误响应结构统一且无堆栈泄漏",
+      "expected": "仅 {code,message,details}；无 panicked/源码路径/堆栈",
+      "actual": "404:code,details,message; 400:code,details,message; 403:code,details,message",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-15",
+      "area": "安全/流媒体",
+      "scenario": "无 Range 的完整下载：200、字节一致、Accept-Ranges/nosniff/no-cache",
+      "expected": "200；1024 字节与磁盘逐字节一致；Accept-Ranges=bytes；X-Content-Type-Options=nosniff；Cache-Control 含 no-cache",
+      "actual": "status=200 len=1024 accept-ranges=bytes length=1024 nosniff=nosniff cache=private, no-cache",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-16",
+      "area": "安全/流媒体",
+      "scenario": "Range 单区间：a-b、a- 到末尾、后缀 -N、end 超长按文件尾截断",
+      "expected": "全部 206；Content-Range=bytes a-b/1024；Content-Length 与字节切片一致",
+      "actual": "bytes=10-29→206 bytes 10-29/1024 len=20; bytes=1000-→206 bytes 1000-1023/1024 len=24; bytes=-10→206 bytes 1014-1023/1024 len=10; bytes=1000-99999→206 bytes 1000-1023/1024 len=24",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-17",
+      "area": "安全/流媒体",
+      "scenario": "不可满足 / 多区间 / 语法错误 Range 一律 416 + Content-Range: bytes */1024，空响应体",
+      "expected": "8 种非法 Range 全部 416，Content-Range=bytes */1024，body 长度 0",
+      "actual": "bytes=1024-→416/bytes */1024/0B; bytes=2000-→416/bytes */1024/0B; bytes=20-10→416/bytes */1024/0B; bytes=0-1,5-6→416/bytes */1024/0B; bytes=abc→416/bytes */1024/0B; items=0-1→416/bytes */1024/0B; bytes=-0→416/bytes */1024/0B; bytes=-→416/bytes */1024/0B",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-18",
+      "area": "安全/流媒体",
+      "scenario": "零字节文件：无 Range 返回 200 空体；任何 Range 返回 416 bytes */0",
+      "expected": "empty full=200/0B；empty Range=416 Content-Range bytes */0",
+      "actual": "full=200/0B; range=416/bytes */0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-19",
+      "area": "安全/流媒体",
+      "scenario": "<img>/<video> 场景 query token 可读媒体字节",
+      "expected": "带 ?token 无 Authorization 头的 image.png 返回 200 image/png",
+      "actual": "status=200 type=image/png len=68",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-20",
+      "area": "安全/内容处置",
+      "scenario": "普通文本 inline 且是 text/plain; charset=utf-8 + nosniff，字节与磁盘一致",
+      "expected": "status=200 type=text/plain; charset=utf-8 disposition=inline nosniff=nosniff body一致",
+      "actual": "type=text/plain; charset=utf-8; disp=inline; filename=\"hello.txt\"; filename*=UTF-8''hello%2Etxt; nosniff=nosniff",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-21",
+      "area": "安全/内容处置",
+      "scenario": "恶意 HTML/JS 不作为可执行脚本类型返回（一律 text/plain + nosniff；前端按纯文本渲染）",
+      "expected": "unsafe.html 与 script.js：type=text/plain; charset=utf-8、nosniff=nosniff、原样文本；浏览器不会按 HTML/JS 解析",
+      "actual": "html: 200/text/plain; charset=utf-8/disp=inline/nosniff=nosniff; js: 200/text/plain; charset=utf-8/nosniff",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-22",
+      "area": "安全/内容处置",
+      "scenario": "SVG / EXE / ZIP 走附件下载，绝不 inline 为可执行/可渲染类型",
+      "expected": "SVG: attachment 且 type 非 image/svg+xml；EXE: attachment application/octet-stream；ZIP: attachment；均 nosniff",
+      "actual": "svg: application/octet-stream/attachment; exe: application/octet-stream/attachment; zip: application/octet-stream/attachment",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-23",
+      "area": "安全/内容处置",
+      "scenario": "白名单媒体类型按专用类型 inline：PNG / MP4 / PDF",
+      "expected": "PNG: 200 image/png inline；MP4: video/mp4 inline；PDF: application/pdf inline；均 nosniff",
+      "actual": "png=image/png/inline; mp4=video/mp4/inline; pdf=application/pdf/inline",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-24",
+      "area": "安全/内容处置",
+      "scenario": "中文附件头：download=1 → attachment；ASCII 回退 + RFC 5987 filename* UTF-8 可还原中文原名",
+      "expected": "status=200；disposition 以 attachment 开头；filename=\"...\" 为纯 ASCII 回退；filename*=UTF-8''… 解码为「报告 2026.txt」；UTF-8 正文未损坏",
+      "actual": "disposition=attachment; filename=\"__ 2026.txt\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A%202026%2Etxt; filename*解码=报告 2026.txt; body一致=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SEC-25",
+      "area": "安全/内容处置",
+      "scenario": "download=1 可强制把可预览图片改为附件下载",
+      "expected": "image.png download=1 → 200 image/png、disposition attachment、字节不变",
+      "actual": "status=200; disp=attachment; filename=\"image.png\"; filename*=UTF-8''image%2Epng",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-01",
+      "area": "文件/列表",
+      "scenario": "根目录列表返回完整元数据：path/parent/breadcrumbs/rootName/total/entries/kind/extension",
+      "expected": "root.path=\"\"、parent=null、rootName=qa-share、breadcrumbs 1 项、total=entries 数（无筛选）；样例 20 项齐全；图片/视频/PDF/文本/压缩包/其他分类正确",
+      "actual": "status=200 total=22 entries=22 dirs=[\"deep\",\"Docs\",\"Downloads\",\"Media\",\"预览\"] missing=[] kindsOk=true 报告size=16",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-02",
+      "area": "文件/排序",
+      "scenario": "name-asc 自然排序、英文不区分大小写、目录始终优先",
+      "expected": "file1,file2,file3,file10；全部目录排在文件之前",
+      "actual": "file*.txt=[\"file1.txt\",\"file2.txt\",\"file3.txt\",\"file10.txt\"] dirsFirst=true dirs=[\"deep\",\"Docs\",\"Downloads\",\"Media\",\"预览\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-03",
+      "area": "文件/排序",
+      "scenario": "name-desc 反向自然排序仍保持目录优先",
+      "expected": "file10,file3,file2,file1；目录仍在文件之前；响应 sort=name-desc",
+      "actual": "file*.txt=[\"file10.txt\",\"file3.txt\",\"file2.txt\",\"file1.txt\"] dirsFirst=true sort=name-desc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-04",
+      "area": "文件/排序",
+      "scenario": "mtime-asc 按修改时间升序，目录优先",
+      "expected": "[\"file3.txt\",\"file1.txt\",\"file10.txt\",\"file2.txt\"]；全部非目录项单调；目录仍在前；响应 sort=mtime-asc",
+      "actual": "file*.txt=[\"file3.txt\",\"file1.txt\",\"file10.txt\",\"file2.txt\"] monotone=true dirsFirst=true sort=mtime-asc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-05",
+      "area": "文件/排序",
+      "scenario": "mtime-desc 按修改时间降序，目录优先",
+      "expected": "[\"file2.txt\",\"file10.txt\",\"file1.txt\",\"file3.txt\"]；全部非目录项单调；目录仍在前；响应 sort=mtime-desc",
+      "actual": "file*.txt=[\"file2.txt\",\"file10.txt\",\"file1.txt\",\"file3.txt\"] monotone=true dirsFirst=true sort=mtime-desc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-06",
+      "area": "文件/排序",
+      "scenario": "size-asc 按大小升序，目录优先",
+      "expected": "[\"file1.txt\",\"file3.txt\",\"file2.txt\",\"file10.txt\"]；全部非目录项单调；目录仍在前；响应 sort=size-asc",
+      "actual": "file*.txt=[\"file1.txt\",\"file3.txt\",\"file2.txt\",\"file10.txt\"] monotone=true dirsFirst=true sort=size-asc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-07",
+      "area": "文件/排序",
+      "scenario": "size-desc 按大小降序，目录优先",
+      "expected": "[\"file10.txt\",\"file2.txt\",\"file3.txt\",\"file1.txt\"]；全部非目录项单调；目录仍在前；响应 sort=size-desc",
+      "actual": "file*.txt=[\"file10.txt\",\"file2.txt\",\"file3.txt\",\"file1.txt\"] monotone=true dirsFirst=true sort=size-desc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-08",
+      "area": "文件/排序",
+      "scenario": "type-asc 按扩展名（小写）升序、目录优先",
+      "expected": "非目录项 extension 序列单调；全部目录在前；响应 sort 回显",
+      "actual": "ext顺序首尾=..zip ordered=true dirsFirst=true sort=type-asc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-09",
+      "area": "文件/排序",
+      "scenario": "type-desc 按扩展名（小写）降序、目录优先",
+      "expected": "非目录项 extension 序列单调；全部目录在前；响应 sort 回显",
+      "actual": "ext顺序首尾=zip.. ordered=true dirsFirst=true sort=type-desc",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-10",
+      "area": "文件/排序",
+      "scenario": "非法 sort 值安全回退 name-asc",
+      "expected": "sort=bogus-mode → 200、响应 sort=name-asc、条目顺序与 name-asc 一致",
+      "actual": "status=200 sort=name-asc sameAsNameAsc=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-11",
+      "area": "文件/浏览",
+      "scenario": "子目录 path/parent/breadcrumbs 正确；反斜杠等价归一；不存在目录 404",
+      "expected": "Docs 条目（目录优先）sub,notes.md,readme.txt；Docs/sub parent=Docs、面包屑 3 项、条目 deeper,guide-needle.txt；Docs\\sub 与 Docs/sub 相同；不存在 404",
+      "actual": "Docs=[\"sub\",\"notes.md\",\"readme.txt\"] parent=; Docs/sub=[\"deeper\",\"guide-needle.txt\"] parent=Docs; backslashPath=Docs/sub; missing=404",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-12",
+      "area": "文件/搜索",
+      "scenario": "递归文件名搜索不区分大小写；只匹配文件名；BFS 目录深度上限 8（root 为 0）；上限 300/默认 100",
+      "expected": "q=NEEDLE 命中 9 条（根 1 + Docs/sub 1 + deep/1..7 共 7，最深层路径 deep/1..7 为第 8 层目录），不含第 9/10 层的 depth-8/depth-9，不因正文含 NEEDLE 而命中 notes.md，truncated=false",
+      "actual": "status=200 total=9 truncated=false depth<=8=true deeperFound=false notesContentMatch=false paths=[\"deep/1/2/3/4/5/6/7/needle-depth-7.txt\",\"deep/1/2/3/4/5/6/needle-depth-6.txt\",\"deep/1/2/3/4/5/needle-depth-5.txt\",\"deep/1/2/3/4/needle-depth-4.txt\",\"deep/1/2/3/needle-depth-3.txt\",\"deep/1/2/needle-depth-2.txt\",\"deep/1/needle-depth-1.txt\",\"Docs/sub/guide-needle.txt\",\"search-needle-root.txt\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-13",
+      "area": "文件/搜索",
+      "scenario": "limit 截断：limit=2 只返回 2 条并标记 truncated=true",
+      "expected": "status=200、items.length=2、total=2、truncated=true",
+      "actual": "status=200 items=2 total=2 truncated=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-14",
+      "area": "文件/搜索",
+      "scenario": "搜索可限定起始子目录",
+      "expected": "path=Docs&q=needle → 仅 Docs/sub/guide-needle.txt 1 条，path 回显 Docs",
+      "actual": "status=200 path=Docs total=1 paths=[\"Docs/sub/guide-needle.txt\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-15",
+      "area": "文件/搜索",
+      "scenario": "纯空白 q 被拒绝为 JSON 400 bad_request",
+      "expected": "q=\"   \" → 400、application/json、code=bad_request",
+      "actual": "empty=400/bad_request/application/json",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILES-16",
+      "area": "文件/搜索",
+      "scenario": "缺少必填 q 的 400 错误遵循统一 JSON 错误结构",
+      "expected": "GET /api/files/search?path= → 400 且 application/json {code:\"bad_request\",message,details}",
+      "actual": "FAIL: status=400 content-type=text/plain; charset=utf-8 body=\"Failed to deserialize query string: missing field `q`\"",
+      "status": "FAIL",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "PARSE-A1",
+      "area": "解析/入队",
+      "scenario": "批量入队 7 条样例 URL 返回 ParseItem[]（初始 queued/parsing）",
+      "expected": "POST /api/parse-items status=200、返回 7 条、每条 id 以 par_ 开头、status ∈ queued/parsing",
+      "actual": "status=200 n=7 statuses=[\"queued\",\"queued\",\"queued\",\"queued\",\"queued\",\"queued\",\"queued\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "PARSE-A2",
+      "area": "解析/元数据",
+      "scenario": "解析成功 ready 返回标题/作者/来源/时长/格式/文件名预览",
+      "expected": "title=Demo clip alpha1、uploader=Meridian Demo、sourceId=alpha1、durationSecs=95、formats.length>=3、suggestedStem=\"Meridian Demo - Demo clip alpha1 [alpha1]\"",
+      "actual": "title=Demo clip alpha1; uploader=Meridian Demo; sourceId=alpha1; duration=95; formats=6; suggestedStem=Meridian Demo - Demo clip alpha1 [alpha1]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "PARSE-A3",
+      "area": "解析/元数据",
+      "scenario": "无时长视频 durationSecs=null 仍可 ready（供后续低置信判重）",
+      "expected": "no-duration 项 ready，info.sourceId=no-duration，durationSecs=null、suggestedStem 含 [no-duration]",
+      "actual": "status=ready; sourceId=no-duration; duration=null; stem=Meridian Demo - Demo clip no-duration [no-duration]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-01",
+      "area": "文件/标签",
+      "scenario": "标签规范化：NFKC、去首尾 #、合并空白（含全角空格）、重复添加幂等",
+      "expected": "add \"  ##旅行　计划  \" → 200，标签显示为「旅行 计划」；再次 add \"#旅行 计划\" → 仍只有 1 个；两响应 tags 同名且长度 1",
+      "actual": "first=200/[\"旅行 计划\"]; second=200/[\"旅行 计划\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-02",
+      "area": "文件/标签",
+      "scenario": "英文不区分大小写共享同一标签字典；facets 全局计数",
+      "expected": "hello add Travel + TRAVEL、zeta add travel 后 facets 仅有 1 个 Travel 类标签 count=2；hello 标签不重复",
+      "actual": "travelFacet={\"name\":\"Travel\",\"color\":\"#30B0C7\",\"count\":2}; hello tags=[\"Travel\",\"旅行 计划\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-03",
+      "area": "文件/标签",
+      "scenario": "单标签长度上限 24 字符：24 可加，25 拒绝（中文按字符非字节）",
+      "expected": "24 个中文字符 → 200 且标签出现；25 个中文字符 → 400 bad_request；25 个 ASCII → 400",
+      "actual": "24中文=200; 25中文=400/bad_request; 25ascii=400/bad_request",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-04",
+      "area": "文件/标签",
+      "scenario": "空标签 / 纯空白 / 只有 # 的标签被拒绝",
+      "expected": "三种输入均 400 bad_request，hello 标签不变",
+      "actual": "inputs=\"\"→400/bad_request; \"   \"→400/bad_request; \"###\"→400/bad_request; hello.tags=[\"Travel\",\"旅行 计划\",\"标标标标标标标标标标标标标标标标标标标标标标标标\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-05",
+      "area": "文件/标签",
+      "scenario": "目录（含根）不能加标签 → 400；不存在文件 → 404；不留标签字典残留",
+      "expected": "add path=Media → 400 bad_request；path=\"\" → 400；不存在文件 → 404 not_found；facets 无「目录标签」",
+      "actual": "dir=400/bad_request; root=400; missing=404/not_found; leaked=false",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-06",
+      "area": "文件/标签",
+      "scenario": "每文件最多 20 个标签：第 20 个成功，第 21 个 400；列表富化展示 20 个",
+      "expected": "前 20 次 add 均 200；第 21 个 → 400 bad_request；GET /api/files 中 file1.txt.tags.length=20；上限标签未写入",
+      "actual": "add20=20/20; 21st=400/bad_request; f1.tags=20",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-07",
+      "area": "文件/标签",
+      "scenario": "移除标签同样规范化；多文件共享标签移除一个文件仍保留；最后一个引用移除后字典项清理",
+      "expected": "remove「旅行　计划」后 hello 无该标签；remove \"#travel\" 后 Travel facet count 从 2→1（zeta 仍带）；remove zeta travel 后 facets 无 travel；hello/zeta 临时标签均清空",
+      "actual": "after remove旅行=[\"Travel\",\"标标标标标标标标标标标标标标标标标标标标标标标标\"]; after remove#travel facet={\"name\":\"Travel\",\"color\":\"#30B0C7\",\"count\":1}; helloNow=[]; zetaNow=[]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-08",
+      "area": "文件/标签",
+      "scenario": "无引用的标签字典项与长度限制临时标签已清理",
+      "expected": "facets 不含 travel / 旅行 计划 / 24 字符临时标签",
+      "actual": "remainingFacets=[\"limit-01:1\",\"limit-02:1\",\"limit-03:1\",\"limit-04:1\",\"limit-05:1\",\"limit-06:1\",\"limit-07:1\",\"limit-08:1\",\"limit-09:1\",\"limit-10:1\",\"limit-11:1\",\"limit-12:1\",\"limit-13:1\",\"limit-14:1\",\"limit-15:1\",\"limit-16:1\",\"limit-17:1\",\"limit-18:1\",\"limit-19:1\",\"limit-20:1\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-09",
+      "area": "文件/标签",
+      "scenario": "批量移除 file1 的 20 个标签后列表 tags 为空",
+      "expected": "移除后 file1.txt.tags.length=0，facets 不再含 limit-*",
+      "actual": "file1.tags=[]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "TAG-10",
+      "area": "文件/标签",
+      "scenario": "子目录普通文件可加标签，且在目录列表富化返回",
+      "expected": "Docs/sub/guide-needle.txt add「子目录标签」200；GET /api/files?path=Docs/sub 对应条目 tags 含该标签",
+      "actual": "add=200; listedTags=[{\"name\":\"子目录标签\",\"color\":\"#BF5AF2\"}]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-01",
+      "area": "文件/筛选",
+      "scenario": "未筛选时目录列表返回全部顶层项，Downloads 内 [alpha1] 文件按来源 ID 自动关联作者档案",
+      "expected": "未筛选 filtered=false、total=entries.length；Old Cut [alpha1].mp4 与 完全不同标题 [ALPHA1].mp4 的 video.uploader=Meridian Demo",
+      "actual": "status=200 filtered=false total=12 entries=12",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-02",
+      "area": "文件/筛选",
+      "scenario": "目录富化：文件名里的 [source-id]（忽略大小写）命中档案作者",
+      "expected": "Old Cut [alpha1].mp4.video.uploader=Meridian Demo；完全不同标题 [ALPHA1].mp4.video.uploader=Meridian Demo（同时验证大小写/非 ASCII 文件名）",
+      "actual": "A.tags=[{\"name\":\"仅一\",\"color\":\"#FF375F\"},{\"name\":\"精选\",\"color\":\"#FF375F\"}] A.uploader=Meridian Demo; B.tags=[{\"name\":\"精选\",\"color\":\"#FF375F\"}] B.uploader=Meridian Demo",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-03",
+      "area": "文件/筛选",
+      "scenario": "按标签筛选：仅返回带该标签的顶层文件，目录隐藏，total 仍为筛选前总数",
+      "expected": "tag=精选 → filtered=true、total=未筛选 total、entries=2（Old Cut [alpha1].mp4 与 完全不同标题 [ALPHA1].mp4），无目录",
+      "actual": "status=200 filtered=true total=12 names=[\"Old Cut [alpha1].mp4\",\"完全不同标题 [ALPHA1].mp4\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-04",
+      "area": "文件/筛选",
+      "scenario": "筛选参数中的标签亦规范化（#精选 = 精选）",
+      "expected": "tag=%23精选 与 tag=精选 返回同一 2 条结果",
+      "actual": "status=200 names=[\"Old Cut [alpha1].mp4\",\"完全不同标题 [ALPHA1].mp4\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-05",
+      "area": "文件/筛选",
+      "scenario": "按作者筛选：等于档案 uploader 的顶层文件（含仅靠 [ID] 关联的旧文件），目录隐藏",
+      "expected": "author=Meridian Demo → filtered=true、total=未筛选 total、entries=2 个 alpha1 文件，每个 video.uploader=Meridian Demo",
+      "actual": "status=200 total=12 names=[\"Old Cut [alpha1].mp4\",\"完全不同标题 [ALPHA1].mp4\"] uploaders=[\"Meridian Demo\",\"Meridian Demo\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-06",
+      "area": "文件/筛选",
+      "scenario": "作者筛选是精确匹配，不做模糊/前缀匹配",
+      "expected": "author=Meridian → 200、entries=[]、filtered=true、total 为筛选前总数",
+      "actual": "status=200 entries=0 filtered=true total=12",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-07",
+      "area": "文件/筛选",
+      "scenario": "作者+标签同时给出取交集",
+      "expected": "author=Meridian Demo&tag=精选 → 2 条；&tag=仅一 → 仅 Old Cut [alpha1].mp4；author=其他作者&tag=精选 → 0 条且 filtered=true",
+      "actual": "精选=2; 仅一=[\"Old Cut [alpha1].mp4\"]; 其他作者=0/filtered=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-08",
+      "area": "文件/筛选",
+      "scenario": "不存在的标签筛选返回空列表（非 404）且 filtered=true",
+      "expected": "tag=没有这个标签 → 200、entries=[]、filtered=true、total 保留",
+      "actual": "status=200 entries=0 total=12 filtered=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "FILTER-09",
+      "area": "文件/筛选",
+      "scenario": "facets 汇总全库标签/作者及计数供筛选下拉使用",
+      "expected": "tags 含 精选 count=2、仅一 count=1；authors 含 Meridian Demo count=7（已解析的 7 条档案）",
+      "actual": "精选={\"name\":\"精选\",\"color\":\"#FF375F\",\"count\":2}; 仅一count=1; author={\"name\":\"Meridian Demo\",\"count\":7}",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    },
+    {
+      "id": "SSE-01",
+      "area": "实时刷新/SSE",
+      "scenario": "query token 的 EventSource 可连接；写操作触发 change 事件",
+      "expected": "GET /api/events?token=… → 200 text/event-stream；执行加标签后收到含 event: change（或 change 字段）的数据",
+      "actual": "sample=event: change\\ndata: {\"kind\":\"files\",\"at\":1797601633704}\\n\\n",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-a.cjs -> .scratch/qa-logs/qa-suite-a-results.json"
+    }
+  ]
+}

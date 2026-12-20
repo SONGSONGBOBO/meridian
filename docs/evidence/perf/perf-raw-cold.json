@@ -1,0 +1,546 @@
+{
+  "meta": {
+    "phase": "cold-start",
+    "rawFile": ".scratch/perf-raw-cold.json",
+    "startedAt": "2026-12-18T13:45:23.834Z",
+    "node": "v24.20.0",
+    "platform": "win32",
+    "port": 8802,
+    "dataset": ".scratch/perf-share",
+    "dataDir": ".scratch/perf-data",
+    "method": "spawn release exe, poll /api/health every 5ms",
+    "tokenPolicy": "random per run, not recorded",
+    "updatedAt": "2026-12-18T13:45:42.453Z",
+    "finishedAt": "2026-12-18T13:45:42.453Z"
+  },
+  "tests": [
+    {
+      "kind": "fresh",
+      "index": 1,
+      "readyMs": 226.19,
+      "wallReadyMs": 237.4,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:25.2840387Z",
+        "workingSetBytes": 10575872,
+        "privateBytes": 3530752,
+        "peakWorkingSetBytes": 10575872,
+        "peakPrivateBytes": 3551232,
+        "cpuSeconds": 0.046875,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10.1,
+        "privateMB": 3.4,
+        "peakWorkingSetMB": 10.1,
+        "peakPrivateMB": 3.4
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:25.454Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 2,
+      "readyMs": 136,
+      "wallReadyMs": 139.2,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:26.9799993Z",
+        "workingSetBytes": 10686464,
+        "privateBytes": 3588096,
+        "peakWorkingSetBytes": 10686464,
+        "peakPrivateBytes": 3604480,
+        "cpuSeconds": 0.046875,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10.2,
+        "privateMB": 3.4,
+        "peakWorkingSetMB": 10.2,
+        "peakPrivateMB": 3.4
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:27.122Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 3,
+      "readyMs": 138.39,
+      "wallReadyMs": 141.48,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:28.6237257Z",
+        "workingSetBytes": 11005952,
+        "privateBytes": 3510272,
+        "peakWorkingSetBytes": 11005952,
+        "peakPrivateBytes": 3518464,
+        "cpuSeconds": 0.03125,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10.5,
+        "privateMB": 3.3,
+        "peakWorkingSetMB": 10.5,
+        "peakPrivateMB": 3.4
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:28.762Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 4,
+      "readyMs": 137.72,
+      "wallReadyMs": 140.43,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:30.3192460Z",
+        "workingSetBytes": 11071488,
+        "privateBytes": 3485696,
+        "peakWorkingSetBytes": 11071488,
+        "peakPrivateBytes": 3485696,
+        "cpuSeconds": 0.015625,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10.6,
+        "privateMB": 3.3,
+        "peakWorkingSetMB": 10.6,
+        "peakPrivateMB": 3.3
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:30.466Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 5,
+      "readyMs": 135.37,
+      "wallReadyMs": 138.46,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:32.0902717Z",
+        "workingSetBytes": 10514432,
+        "privateBytes": 3457024,
+        "peakWorkingSetBytes": 10514432,
+        "peakPrivateBytes": 3469312,
+        "cpuSeconds": 0.015625,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10,
+        "privateMB": 3.3,
+        "peakWorkingSetMB": 10,
+        "peakPrivateMB": 3.3
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:32.224Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 6,
+      "readyMs": 137.12,
+      "wallReadyMs": 140.5,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:33.7511212Z",
+        "workingSetBytes": 10514432,
+        "privateBytes": 3457024,
+        "peakWorkingSetBytes": 10514432,
+        "peakPrivateBytes": 3477504,
+        "cpuSeconds": 0.046875,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10,
+        "privateMB": 3.3,
+        "peakWorkingSetMB": 10,
+        "peakPrivateMB": 3.3
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:33.879Z"
+    },
+    {
+      "kind": "fresh",
+      "index": 7,
+      "readyMs": 135.8,
+      "wallReadyMs": 138.78,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:35.4714225Z",
+        "workingSetBytes": 10489856,
+        "privateBytes": 3428352,
+        "peakWorkingSetBytes": 10489856,
+        "peakPrivateBytes": 3448832,
+        "cpuSeconds": 0.03125,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10,
+        "privateMB": 3.3,
+        "peakWorkingSetMB": 10,
+        "peakPrivateMB": 3.3
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:35.596Z"
+    },
+    {
+      "kind": "warm",
+      "index": 1,
+      "readyMs": 121.35,
+      "wallReadyMs": 124.32,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:37.1472418Z",
+        "workingSetBytes": 10432512,
+        "privateBytes": 3403776,
+        "peakWorkingSetBytes": 10432512,
+        "peakPrivateBytes": 3424256,
+        "cpuSeconds": 0.046875,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 9.9,
+        "privateMB": 3.2,
+        "peakWorkingSetMB": 9.9,
+        "peakPrivateMB": 3.3
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:37.301Z"
+    },
+    {
+      "kind": "warm",
+      "index": 2,
+      "readyMs": 122.95,
+      "wallReadyMs": 125.82,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:38.9285493Z",
+        "workingSetBytes": 10395648,
+        "privateBytes": 3366912,
+        "peakWorkingSetBytes": 10395648,
+        "peakPrivateBytes": 3387392,
+        "cpuSeconds": 0.03125,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 9.9,
+        "privateMB": 3.2,
+        "peakWorkingSetMB": 9.9,
+        "peakPrivateMB": 3.2
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:39.057Z"
+    },
+    {
+      "kind": "warm",
+      "index": 3,
+      "readyMs": 121.41,
+      "wallReadyMs": 124.04,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:40.5282635Z",
+        "workingSetBytes": 10584064,
+        "privateBytes": 3567616,
+        "peakWorkingSetBytes": 10584064,
+        "peakPrivateBytes": 3588096,
+        "cpuSeconds": 0.0625,
+        "threads": 27,
+        "handles": 117,
+        "workingSetMB": 10.1,
+        "privateMB": 3.4,
+        "peakWorkingSetMB": 10.1,
+        "peakPrivateMB": 3.4
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:40.654Z"
+    },
+    {
+      "kind": "warm",
+      "index": 4,
+      "readyMs": 123.14,
+      "wallReadyMs": 125.74,
+      "health": {
+        "name": "Meridian",
+        "status": "ok",
+        "version": "0.1.0"
+      },
+      "tools": {
+        "ytDlp": true,
+        "ffmpeg": true,
+        "ffprobe": true
+      },
+      "processes": {
+        "timestamp": "2026-12-18T13:45:42.1046314Z",
+        "workingSetBytes": 10711040,
+        "privateBytes": 3723264,
+        "peakWorkingSetBytes": 10711040,
+        "peakPrivateBytes": 3735552,
+        "cpuSeconds": 0.046875,
+        "threads": 28,
+        "handles": 119,
+        "workingSetMB": 10.2,
+        "privateMB": 3.6,
+        "peakWorkingSetMB": 10.2,
+        "peakPrivateMB": 3.6
+      },
+      "dbFilesAtReady": [
+        {
+          "name": "meridian.sqlite",
+          "bytes": 4096
+        },
+        {
+          "name": "meridian.sqlite-wal",
+          "bytes": 263712
+        }
+      ],
+      "at": "2026-12-18T13:45:42.237Z"
+    }
+  ],
+  "failures": [],
+  "summary": {
+    "freshDB": {
+      "wallReadyMs": {
+        "count": 7,
+        "min": 138.46,
+        "mean": 153.75,
+        "median": 140.43,
+        "max": 237.4
+      },
+      "readyMs": {
+        "count": 7,
+        "min": 135.37,
+        "mean": 149.51,
+        "median": 137.12,
+        "max": 226.19
+      },
+      "workingSetMB": {
+        "count": 7,
+        "min": 10,
+        "mean": 10.2,
+        "median": 10.1,
+        "max": 10.6
+      },
+      "privateMB": {
+        "count": 7,
+        "min": 3.3,
+        "mean": 3.33,
+        "median": 3.3,
+        "max": 3.4
+      },
+      "cpuAtReadySeconds": {
+        "count": 7,
+        "min": 0.02,
+        "mean": 0.03,
+        "median": 0.03,
+        "max": 0.05
+      }
+    },
+    "warmRestart": {
+      "wallReadyMs": {
+        "count": 4,
+        "min": 124.04,
+        "mean": 124.98,
+        "median": 125.74,
+        "max": 125.82
+      },
+      "readyMs": {
+        "count": 4,
+        "min": 121.35,
+        "mean": 122.21,
+        "median": 122.95,
+        "max": 123.14
+      },
+      "workingSetMB": {
+        "count": 4,
+        "min": 9.9,
+        "mean": 10.02,
+        "median": 10.1,
+        "max": 10.2
+      },
+      "privateMB": {
+        "count": 4,
+        "min": 3.2,
+        "mean": 3.35,
+        "median": 3.4,
+        "max": 3.6
+      },
+      "cpuAtReadySeconds": {
+        "count": 4,
+        "min": 0.03,
+        "mean": 0.05,
+        "median": 0.05,
+        "max": 0.06
+      }
+    }
+  }
+}

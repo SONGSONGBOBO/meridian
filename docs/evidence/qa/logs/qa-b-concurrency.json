@@ -1,0 +1,37 @@
+{
+  "jobs": {
+    "sigma1": "dl_1988859794da445f9f87c88bdfe9b08b",
+    "sigma2": "dl_a21ad959debc48f28a2aa67ce7a3fc6b",
+    "tau": "dl_c07237868d8f419ba0dc974f6d1dd8b9",
+    "upsilon": "dl_c27988ba6d5842b8b6302d59feb53995"
+  },
+  "finals": [
+    {
+      "id": "dl_1988859794da445f9f87c88bdfe9b08b",
+      "sourceId": "sigma",
+      "status": "done",
+      "fileRel": "Concurrency/Meridian Demo - Demo clip sigma [sigma].mp4"
+    },
+    {
+      "id": "dl_a21ad959debc48f28a2aa67ce7a3fc6b",
+      "sourceId": "sigma",
+      "status": "done",
+      "fileRel": "Concurrency/Meridian Demo - Demo clip sigma [sigma].mp4"
+    },
+    {
+      "id": "dl_c07237868d8f419ba0dc974f6d1dd8b9",
+      "sourceId": "tau",
+      "status": "done",
+      "fileRel": "Concurrency/Meridian Demo - Demo clip tau [tau].mp4"
+    },
+    {
+      "id": "dl_c27988ba6d5842b8b6302d59feb53995",
+      "sourceId": "upsilon",
+      "status": "done",
+      "fileRel": "Concurrency/Meridian Demo - Demo clip upsilon [upsilon].mp4"
+    }
+  ],
+  "activeBeforePatch": 1,
+  "maxBefore": 1,
+  "maxAfter": 2
+}

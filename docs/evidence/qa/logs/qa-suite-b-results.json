@@ -1,0 +1,652 @@
+{
+  "summary": {
+    "suite": "qa-suite-b",
+    "finishedAt": "2026-12-18T13:55:16.857Z",
+    "total": 71,
+    "pass": 71,
+    "fail": 0,
+    "blocked": 0
+  },
+  "port": 8806,
+  "rows": [
+    {
+      "id": "SET-01",
+      "area": "设置/默认值",
+      "scenario": "新数据目录的默认设置",
+      "expected": "maxConcurrentDownloads=3、defaultDownloadDir=Downloads",
+      "actual": "status=200 settings={\"maxConcurrentDownloads\":3,\"defaultDownloadDir\":\"Downloads\"}",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "SET-02",
+      "area": "设置/校验",
+      "scenario": "并发下载数只接受 1–8，越界 400 且不改变已存设置",
+      "expected": "0/9/100 → 400 bad_request；之后设置仍为 3/Downloads",
+      "actual": "0→400/bad_request; after=3; 9→400/bad_request; after=3; 100→400/bad_request; after=3",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "SET-03",
+      "area": "设置/校验",
+      "scenario": "边界值 8 与 1 可保存并持久化读取",
+      "expected": "PATCH 8 → max=8；PATCH 1 → max=1；GET 返回 1",
+      "actual": "8→200/8; 1→200/1; GET=1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "SET-04",
+      "area": "设置/校验",
+      "scenario": "默认保存目录越界/非法被拒绝：空、..、绝对路径、盘符、NUL、超过 8 层",
+      "expected": "空/NUL/9 层 → 400 bad_request；../绝对/盘符 → 403 forbidden；全部拒绝且 defaultDownloadDir 仍为 Downloads、max 仍为 1",
+      "actual": "\"\"→400/bad_request; \"../escape\"→403/forbidden; \"..\\\\escape\"→403/forbidden; \"/abs\"→403/forbidden; \"C:/temp\"→403/forbidden; \"C:\\\\temp\"→403/forbidden; \"a\\\\0b\"→400/bad_request; \"a/b/c/d/e/f/g/h/i\"→400/bad_request; after={\"maxConcurrentDownloads\":1,\"defaultDownloadDir\":\"Downloads\"}",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "SET-05",
+      "area": "设置/校验",
+      "scenario": "合法的相对多级默认目录可保存并回读；改回 Downloads",
+      "expected": "PATCH \"QA Uploads/初始目录\" → 200 回显；PATCH Downloads → 200；GET defaultDownloadDir=Downloads",
+      "actual": "set=200/QA Uploads/初始目录; back=200/Downloads",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B01",
+      "area": "解析/批量入队",
+      "scenario": "一次 POST 4 条 URL → 200，返回 4 条独立 ParseItem（queued/parsing）",
+      "expected": "status=200、length=4、id 均以 par_ 开头、初始 status ∈ queued/parsing、queueSeq 递增",
+      "actual": "status=200 n=4 statuses=[\"queued\",\"queued\",\"queued\",\"queued\"] seq=[1,2,3,4]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B02",
+      "area": "解析/队列",
+      "scenario": "parse-concurrency=1 时严格串行：同一时刻最多 1 个 parsing；FIFO 按 queueSeq 依次开始",
+      "expected": "轮询期间 maxParsing=1 且观察到 parsing；startedAt 顺序 q1≤q2≤q3≤q4；后一任务开始不早于前一完成（容差 25ms）；全部 ready",
+      "actual": "samples=22 maxParsing=1 sawParsing=true; start/end=[[\"q1\",1797602087805,1797602088117],[\"q2\",1797602088117,1797602088427],[\"q3\",1797602088428,1797602088739],[\"q4\",1797602088739,1797602089051]]; ordered=true/true/true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B03",
+      "area": "解析/队列",
+      "scenario": "ready 项 position=null；列表排序与计数 counts 正确",
+      "expected": "终态 ready 的 position 全为 null；counts.ready≥4、parsing=0、queued=0",
+      "actual": "positions=[null,null,null,null] counts={\"parsing\":0,\"queued\":0,\"ready\":4,\"ended\":0}",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B04",
+      "area": "解析/去重",
+      "scenario": "重复提交未归档且 ready 的 URL：复用原记录，不新增队列项、不重新解析",
+      "expected": "POST 已存在 URL 返回同一 id（par_...）、列表仅 1 条该 URL；status 仍 ready；该 URL 的 parsing 未再出现",
+      "actual": "reusedIdSame=true status=ready countForUrl=1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B05",
+      "area": "解析/去重",
+      "scenario": "同一次批量里重复 URL（含首尾空白）去重后只返回一项",
+      "expected": "POST [q1,q1,\"  q1  \"] → 200 且仅 1 条，id=q1 原 id",
+      "actual": "status=200 n=1 ids=[\"par_31c71c82fa9047069fae886dd299d609\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B06",
+      "area": "解析/输入校验",
+      "scenario": "非法 URL 输入被拒绝：空、缺失、ftp/javascript/非 URL、单条 >4096",
+      "expected": "6 种非法输入全部 400 bad_request；队列不新增项",
+      "actual": "empty=400/bad_request; missing=400/bad_request; ftp=400/bad_request; javascript=400/bad_request; not-url=400/bad_request; too-long=400/bad_request",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B07",
+      "area": "解析/输入上限",
+      "scenario": "一次最多 30 条链接：31 条不同 URL 整批拒绝 400，不入队",
+      "expected": "31 条 → 400 bad_request；当前列表仍只有 4 条",
+      "actual": "status=400/bad_request current=4",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B08",
+      "area": "解析/移除清理",
+      "scenario": "ready 可单条移除(204)；clear-finished 清理剩余完成项并返回 removed；ready 不能 retry/cancel",
+      "expected": "DELETE q4=204；q1 retry=409；q1 cancel=400；clear-finished removed=3（q1,q2,q3），之后当前列表 0；重复清除 removed=0",
+      "actual": "delete=204; retryReady=409/conflict; cancelReady=400/bad_request; clear=200/removed=3; after=0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B09",
+      "area": "解析/移除清理",
+      "scenario": "没有完成项时 clear-finished 幂等，返回 removed=0",
+      "expected": "再次 clear → 200 removed=0",
+      "actual": "status=200 removed=0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B10",
+      "area": "解析/取消",
+      "scenario": "取消 parsing 中的任务与排队中的任务：立即 canceled，不产出 info；后续任务不被阻塞继续 ready",
+      "expected": "cancel queued can-b → 200 canceled；cancel parsing can-a → 200 canceled；can-c 随后 ready；等待 450ms 后 can-a/can-b 仍 canceled 且 info=null、finishedAt 非空，can-c ready",
+      "actual": "cancelQueued=200/canceled; cancelActive=200/canceled; after450: a=canceled/info=null; b=canceled/info=null; c=ready",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B11",
+      "area": "解析/重试",
+      "scenario": "取消项可重试回队尾 queued；重试清空 error/videoId/info/startedAt/finishedAt",
+      "expected": "can-b retry → queued；can-a retry → queued；二者 error=null、info=null、startedAt=null、queueSeq 大于 can-c",
+      "actual": "b=200/queued; a=200/queued; b.info=null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B12",
+      "area": "解析/重试",
+      "scenario": "取消后重试的两项最终 ready 并拿到完整元数据",
+      "expected": "can-a/can-b 重试后 status=ready、info.sourceId 正确、info.title 非空、error=null",
+      "actual": "a=ready/Demo clip can-a; b=ready/Demo clip can-b",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B13",
+      "area": "解析/列表排序",
+      "scenario": "当前列表排序 parsing→queued→已结束，结束项最近完成优先；position 仅 queued 有",
+      "expected": "全 ready 时 parsing=0、queued=0，结束项 finishedAt 非增；position 全 null",
+      "actual": "counts={\"parsing\":0,\"queued\":0,\"ready\":3,\"ended\":0} finishedOrder=[1797602090892,1797602090584,1797602089766]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B14",
+      "area": "解析/失败隔离",
+      "scenario": "yt-dlp 失败链接 → error 且有可读错误；不阻塞后续任务",
+      "expected": "parse-fail-1 status=error、error 非空且 info=null；同一批 after-fail-1 最终 ready；error 已完成项不占 position",
+      "actual": "parse-fail=error/\"ERROR: [demo] This link cannot be parsed\"; after-fail=ready/after-fail-1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B15",
+      "area": "解析/播放列表",
+      "scenario": "播放列表 _type=playlist 被明确拒绝为 error（不是假装成功解析单个条目）",
+      "expected": "playlist-1 status=error、info=null、error 包含「播放列表」",
+      "actual": "playlist=error/\"暂不支持播放列表，请粘贴单个视频链接\"",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B16",
+      "area": "解析/重试",
+      "scenario": "error 项 retry → 重新 queued 并清空 error/info；随后还会再次 error（替身始终拒绝）且不阻塞",
+      "expected": "retry 返回 queued、error=null、info=null；之后再次 error、error 非空",
+      "actual": "retry=200/queued; later error observed",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B17",
+      "area": "解析/去重",
+      "scenario": "失败 URL 再次提交：复用同一未归档记录并重置为 queued 重跑（不新建重复行）",
+      "expected": "POST failUrl 返回原 id；当前列表中该 URL 只有 1 条；最终仍为 error（因替身固定失败）",
+      "actual": "sameId=true rows=1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B18",
+      "area": "解析/清理",
+      "scenario": "clear-finished 清掉本阶段所有 ready/error 项，保留队列为空",
+      "expected": "removed=3（passed good + playlist + parse-fail，各 1 条），当前 items=0",
+      "actual": "removed=3; items=0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "PARSE-B19",
+      "area": "解析/批量",
+      "scenario": "预解析 14 条样例（1 worker 串行），全部 ready 并带元数据",
+      "expected": "ready 14/14；每条 title=\"Demo clip \"+sourceId；除 no-duration 外 durationSecs=95；author=Meridian Demo",
+      "actual": "ready=14/14; alpha1=200/Demo clip alpha1; sample beta=95; no-duration=null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-01",
+      "area": "查重/高置信",
+      "scenario": "同名来源 ID（任意 [token] 忽略大小写）：两个不同文件名均判 high / filename_source_id",
+      "expected": "alpha1 check(Downloads) → 200；items.length=2 且全部 confidence=high、reasonCode=filename_source_id、kind=file；包含 Old Cut [alpha1].mp4 与 完全不同标题 [ALPHA1].mp4；highestConfidence=high；token 为 64 位 hex；probeAvailable=true",
+      "actual": "status=200 items=[[\"Old Cut [alpha1].mp4\",\"high\",\"filename_source_id\"],[\"完全不同标题 [ALPHA1].mp4\",\"high\",\"filename_source_id\"]] highest=high tokenLen=64 probe=true checkedFiles=8",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-02",
+      "area": "查重/稳定性与只读",
+      "scenario": "相同状态重复 check 返回同一 token；check 不创建目录、不改队列/解析状态",
+      "expected": "两次 check token 相同；active downloads 仍 0；Downloads 顶层条目不变；check(CheckOnlyDir) 后该目录不存在且 items=[]",
+      "actual": "tokenStable=true; active=0; dirUnchanged=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-03",
+      "area": "查重/只读",
+      "scenario": "check 指向不存在的目录：视为无重复文件（不自动建目录）并 token 绑定目录",
+      "expected": "check(CheckOnlyDir) → 200、items=[]、highestConfidence=null、checkedFiles=0；目录未被创建；token 与 Downloads 不同",
+      "actual": "status=200 items=0 checked=0 created=false tokenDiff=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-04",
+      "area": "查重/中置信",
+      "scenario": "标题匹配 + ffprobe 时长吻合（95s vs 真实 95s，短片容差 1s）→ medium / title_and_duration",
+      "expected": "beta check → 200；items.length=2（Demo clip beta.mp4 与带作者前缀/尾部 [clip] 的 Meridian Demo - Demo clip beta [clip].mp4）；全为 medium、title_and_duration、kind=file；highest=medium；探测 durationSecs≈95、expectedDurationSecs=95",
+      "actual": "status=200 items=[[\"Demo clip beta.mp4\",\"medium\",\"title_and_duration\",95,95],[\"Meridian Demo - Demo clip beta [clip].mp4\",\"medium\",\"title_and_duration\",95,95]] highest=medium",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-05",
+      "area": "查重/中置信",
+      "scenario": "仅「作者 - 标题」文件名（无 [ID]）且时长吻合 → medium",
+      "expected": "gamma check → items=[Meridian Demo - Demo clip gamma.mp4]，confidence=medium、reasonCode=title_and_duration、durationSecs≈95、expected=95",
+      "actual": "items=[[\"Meridian Demo - Demo clip gamma.mp4\",\"medium\",\"title_and_duration\",95]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-06",
+      "area": "查重/排除",
+      "scenario": "同名同标题但 ffprobe 时长明显不同（实际 4s vs 解析 95s，超出 1s 容差）→ 排除，不算重复",
+      "expected": "epsilon check → 200；items=[]；highestConfidence=null；token 仍为 64 hex；同标题的 .txt 非媒体也不列入",
+      "actual": "items=[] highest=null checked=8",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-07",
+      "area": "查重/低置信",
+      "scenario": "标题匹配但解析时长未知 → low / title_only（即使 ffprobe 能读出实际 4s）",
+      "expected": "no-duration check → items 恰 1 条 Demo clip no-duration.mp4；confidence=low、reasonCode=title_only；expectedDurationSecs=null、实际 durationSecs≈4；highest=low",
+      "actual": "items=[[\"Demo clip no-duration.mp4\",\"low\",\"title_only\",null,4,\"文件名标题相同，但解析结果缺少时长，请人工核对\"]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-08",
+      "area": "查重/低置信",
+      "scenario": "标题匹配、有解析时长 95s，但文件损坏/ffprobe 读不出时长 → 保守 low / title_only",
+      "expected": "delta check → items 恰 1 条 Demo clip delta.mp4；confidence=low、reasonCode=title_only、durationSecs=null、expectedDurationSecs=95；同标题 .txt 不列入",
+      "actual": "items=[[\"Demo clip delta.mp4\",\"low\",\"title_only\",95,null]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-09",
+      "area": "查重/忽略非终态与非媒体",
+      "scenario": "仅标题的 .part 临时文件/子目录内文件/非媒体 .txt 一律不列为重复",
+      "expected": "zeta check → items=[]；Demo clip zeta.mp4.part（顶层临时）、Nested/Demo clip zeta.mp4（子目录）、.txt 均不命中；checkedFiles=8（顶层 8 个非临时媒体文件）",
+      "actual": "items=[] checkedFiles=8",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-10",
+      "area": "查重/只读汇总",
+      "scenario": "全部 /check 仅只读：无活跃下载任务、Downloads 目录内容与初始一致",
+      "expected": "10 次左右 check 后 /api/downloads items=0；Downloads 顶层文件列表与初始一致",
+      "actual": "active=0 sameFiles=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-11",
+      "area": "查重/确认令牌",
+      "scenario": "存在重复且未带/带篡改令牌 → 409 duplicate_detected + 最新报告；不创建 job、不归档解析、不下载",
+      "expected": "无 duplicateToken / 改一位 / 短伪造 → 均 409 code=duplicate_detected，details.token 为当前 64hex、details.items=2 high；active 仍 0、下载历史仍 0、解析仍 ready 且在当前列表",
+      "actual": "noTok=409/duplicate_detected; tamper=409/duplicate_detected; fake=409; active=0 histTotal=0 parseStatus=ready detailsTokenSame=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-12",
+      "area": "查重/确认令牌",
+      "scenario": "确认令牌绑定重复项状态：新增同名来源文件后，之前有效 token 失效 → 409 返回新报告",
+      "expected": "新增 Expired Case [alpha1].mp4 后，用旧 token start → 409 duplicate_detected；新 details.items=3 high、包含新文件、details.token≠旧 token；仍无 job/解析仍 ready",
+      "actual": "status=409/duplicate_detected; freshItems=3; includesNew=true; tokenChanged=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-13",
+      "area": "下载/确认入队",
+      "scenario": "携带最新确认令牌后 start 成功入队；解析立即从当前列表移入历史解析",
+      "expected": "start → 200，id 以 dl_ 开头、status=queued、formatKey=best-mp4、downloadDir=Downloads、fragmentThreads=3、outputStem=\"Meridian Demo - Demo clip alpha1 [alpha1]\"；当前解析列表无 alpha1；history/parse 中有该 id 且 downloadJobId=job.id",
+      "actual": "start=200/queued; id=dl_b609a74a041d4104aae189adbba60fa5; stem=Meridian Demo - Demo clip alpha1 [alpha1]; threads=3; archived=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-14",
+      "area": "下载/归档",
+      "scenario": "确认后的下载最终 done：作者 - 标题 [ID].mp4 文件名/落盘/大小/历史关联正确",
+      "expected": "history 记录 status=done、error=null、fileName=\"Meridian Demo - Demo clip alpha1 [alpha1].mp4\"、fileRel=\"Downloads/…\"、fileSize>0、finishedAt/archivedAt 非空；磁盘文件存在且以 \"Meridian deterministic sample media for http://fake.qa/video/alpha1\" 开头；解析历史 downloadStatus=done；当前下载列表无该 job",
+      "actual": "final=done; fileName=Meridian Demo - Demo clip alpha1 [alpha1].mp4; fileSize=68; disk=true; parseHistDownloadStatus=done",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-15",
+      "area": "查重/队列同源",
+      "scenario": "同目录存在活跃同源任务（解析时同 extractor+source_id）→ high / queue_same_source",
+      "expected": "jobS 仍活跃时对 sigma 再次解析并 check(Concurrency)：report.items 含 kind=queue、confidence=high、reasonCode=queue_same_source、jobId=jobS.id；highestConfidence=high",
+      "actual": "start=200/queued; queueItem=[\"queue\",\"high\",\"queue_same_source\",true]; highest=high",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DUP-16",
+      "area": "下载/确认入队",
+      "scenario": "队列同源也需确认：不带 token → 409 且无新 job；带报告 token → 新 job queued，与原任务并存",
+      "expected": "无 token start → 409 duplicate_detected details.items 含 queue high；带 token → 200 新 job（id 不同于 jobS，同 sourceId=sigma）；随后活跃 downloads 含 jobS 与 jobS2",
+      "actual": "noToken=409/duplicate_detected; withToken=200/queued; distinctJob=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-01",
+      "area": "下载/并发",
+      "scenario": "maxConcurrentDownloads=1：4 个已确认任务只有 1 个活跃，其余 queued",
+      "expected": "PATCH max=1 后启动 sigma、确认同源 sigma2、tau、upsilon 共 4 个任务；调高并发前的多次采样 activeBefore=1（且从未 >1），其余 queued",
+      "actual": "start statuses=[200,200,200,200]; activeBeforePatch=1 maxBefore=1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-02",
+      "area": "下载/并发",
+      "scenario": "运行中把 maxConcurrentDownloads 1→2 立即生效：两个任务同时活跃（从未超过 2）",
+      "expected": "PATCH 2 后调度器唤醒，采样到 active=2（sawTwo=true），期间 maxAfter=2；最终 4 个任务全部进历史 done",
+      "actual": "sawTwo=true maxAfter=2 samples=[\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\",\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\",\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\",\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\",\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\",\"sigma:downloading,sigma:downloading,tau:queued,upsilon:queued\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-03",
+      "area": "下载/同源与不同源",
+      "scenario": "并发 2 下 4 个任务（含两个同源 sigma）全部完成，文件名作者前缀+标题+[来源ID] 正确",
+      "expected": "4 个历史记录 status=done；sigma 两个记录 fileRel 均为 Concurrency/Meridian Demo - Demo clip sigma [sigma].mp4；tau/upsilon 对应各自 [id] 文件名；文件存在且 >0 字节",
+      "actual": "finals=[[\"sigma\",\"done\",\"Concurrency/Meridian Demo - Demo clip sigma [sigma].mp4\"],[\"sigma\",\"done\",\"Concurrency/Meridian Demo - Demo clip sigma [sigma].mp4\"],[\"tau\",\"done\",\"Concurrency/Meridian Demo - Demo clip tau [tau].mp4\"],[\"upsilon\",\"done\",\"Concurrency/Meridian Demo - Demo clip upsilon [upsilon].mp4\"]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-04",
+      "area": "下载/取消",
+      "scenario": "取消 queued 与 downloading 任务：都归档为 canceled、保留已取消原因、不产生文件；被取消任务不阻塞后续 queued",
+      "expected": "POST cancel queued → 200 canceled；POST cancel active → 200 canceled；历史 c1.status=canceled、c2.status=canceled、error 含「已取消」、fileRel=null；c3 随后自动执行 status=done 且文件存在；取消文件 c1/c2 不存在",
+      "actual": "cancelQueued=200/canceled; cancelActive=200/canceled; finals=[[\"cancelrun\",\"canceled\",\"已取消\",null],[\"cancelrun2\",\"canceled\",\"已取消\",null],[\"cancelrun3\",\"done\",null,\"Downloads/Meridian Demo - Demo clip cancelrun3 [cancelrun3].mp4\"]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-05",
+      "area": "下载/取消边界",
+      "scenario": "已归档到历史的已完成任务不在活动下载端点中：再次 cancel 按不存在处理 → 404 not_found；未知 id 同样 404；不改变已完成历史",
+      "expected": "c3(done，已归档) cancel → 404 not_found；unknown cancel → 404 not_found；c3 历史仍 done（备注：API.md 写「或 409（已结束）」，实测归档后为 404，属文档措辞偏差）",
+      "actual": "doneArchivedCancel=404/not_found; unknown=404/not_found; histStatus=done",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-06",
+      "area": "下载/历史重试",
+      "scenario": "取消的历史记录可重试：生成新 job（新 id、queued），旧历史记录仍保留 canceled 不变",
+      "expected": "POST /api/downloads/{c1}/retry → 200 新任务 id≠c1.id、status=queued、sourceId=cancelrun、downloadDir=Downloads；历史 c1 仍 canceled；随后新任务 done 且文件落盘",
+      "actual": "retry=200/queued; newIdDistinct=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-07",
+      "area": "下载/历史重试",
+      "scenario": "取消历史重试后新任务成功 done，原取消记录保留（同一来源两条历史）",
+      "expected": "新任务 status=done、fileRel 存在且文件名正确；历史中 sourceId=cancelrun 至少 2 条（旧 canceled + 新 done）；原 c1 记录仍 canceled",
+      "actual": "newDone=done/Downloads/Meridian Demo - Demo clip cancelrun [cancelrun].mp4; cancelrunRecords=done,canceled",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-08",
+      "area": "下载/失败归档",
+      "scenario": "yt-dlp 进程失败（退出码 2）→ 历史 error、保留错误原因、无 fileRel；后续正常下载不受阻",
+      "expected": "start fail-download-1 → 200；历史 status=error、error 包含 \"Simulated network failure\"、fileRel=null；期间无活跃任务；随后普通 tau2 下载可成功",
+      "actual": "final=error/ERROR: [demo] Simulated network failure; fileRel=null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-09",
+      "area": "下载/历史失败重试",
+      "scenario": "error 历史可重试：生成新 job 并入队执行；旧 error 记录不变；替身仍失败则新记录也 error（旧记录未被篡改/删除）",
+      "expected": "retry → 200 新 id、sourceId=fail-download-1；新历史 error 含失败原因；原 error 记录仍存在；/downloads 最终为空",
+      "actual": "retry=200/true; newFinal=error/ERROR: [demo] Simulated network failure",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-10",
+      "area": "下载/历史重试",
+      "scenario": "done 状态历史不可重试 → 409 conflict；不存在历史 → 404",
+      "expected": "retry done job → 409 conflict；retry unknown → 404 not_found",
+      "actual": "doneRetry=409/conflict; unknown=404",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-11",
+      "area": "下载/保存目录边界",
+      "scenario": "开始下载时保存目录越界/非法被拒绝：空、..、反斜杠穿越、绝对/盘符、NUL、超过 8 层；不创建 job、不归档解析、不在根外建目录",
+      "expected": "9 组：空/NUL/9 层 → 400 bad_request；../绝对/盘符 → 403 forbidden；active 仍无新增 job；解析仍 ready；根外 escape 目录不存在",
+      "actual": "empty dir→400/bad_request; dotdot→403/forbidden; dotdot backslash→403/forbidden; nested dotdot→403/forbidden; absolute→403/forbidden; drive→403/forbidden; drive backslash→403/forbidden; NUL→400/bad_request; 9 levels→400/bad_request; active=0 parse=ready",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-12",
+      "area": "下载/参数校验",
+      "scenario": "fragmentThreads 只接受 1–16；未知 formatKey 拒绝；不存在/非 ready 的 parseId 409",
+      "expected": "threads 0/17 → 400；formatKey=no-such-format → 400；parseId=par_no_such_parse → 409 conflict；解析 dirsafety 仍 ready、无新任务",
+      "actual": "threads=[[0,400,\"bad_request\"],[17,400,\"bad_request\"]]; format=400/bad_request; missingParse=409/conflict",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "DL-13",
+      "area": "下载/目录创建与格式",
+      "scenario": "合法多级中文/空格目录按需创建，下载成功；fragmentThreads 2 生效并持久化在历史",
+      "expected": "start dirsafety → 200 queued、downloadDir=\"QA Uploads/批次 1/子目录\"、fragmentThreads=2；目录自动创建；历史 status=done、fileRel=\"QA Uploads/批次 1/子目录/Meridian Demo - Demo clip dirsafety [dirsafety].mp4\"、文件存在且 >0",
+      "actual": "start=200/QA Uploads/批次 1/子目录/threads=2; created=true; final=done/QA Uploads/批次 1/子目录/Meridian Demo - Demo clip dirsafety [dirsafety].mp4",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-01",
+      "area": "资料库/档案",
+      "scenario": "每次不同来源解析 upsert 一条 videos 档案；失败解析不建档；重复下载/重试不新增档案",
+      "expected": "total=23（4 队列样例 + 3 取消样例 + after-fail-1 + 14 条样例 + fail-download-1）；alpha1 档案 title/uploader/extractor（归档内规范化为小写 demo）/sourceId/duration/description/viewCount/webpageUrl 正确、parsedCount=1、formatsCount=3；no-duration 的 durationSecs=null",
+      "actual": "total=23 expected=23; alpha={\"extractor\":\"demo\",\"sourceId\":\"alpha1\",\"parsedCount\":1,\"duration\":95,\"formats\":3,\"view\":128,\"descLen\":58,\"webpageUrl\":\"http://fake.qa/video/alpha1\"}; noDuration=null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-02",
+      "area": "资料库/搜索",
+      "scenario": "q 匹配标题 / 作者 / 简介且不区分大小写",
+      "expected": "q=ALPHA → total=1 且 sourceId=alpha1；q=Meridian（作者）→ total=N0；q=deterministic（简介）→ total=N0；q=no-such-needle-xyz → total=0、items=[]",
+      "actual": "q=ALPHA→1; q=Meridian→23; q=deterministic→23; q=no-such→0; expected=23",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-03",
+      "area": "资料库/筛选",
+      "scenario": "按作者、来源筛选（精确），可与 q 取交集",
+      "expected": "uploader=Meridian Demo → N0；uploader=Meridian（部分）→ 0；extractor=Demo → N0；extractor=Other → 0；q=beta+作者+来源 → total=1/sourceId=beta；uploader=Other+q=beta → 0",
+      "actual": "uploader=23/0; extractor=23/0; combo=1/beta; comboBad=0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-04",
+      "area": "资料库/分面",
+      "scenario": "列表响应带 uploaders / extractors 分面（[{name,count}] 对象数组）",
+      "expected": "uploaders 含 {name:'Meridian Demo',count:23}；extractors 含 {name:'demo',count:23}（归档内 extractor 小写规范化）",
+      "actual": "uploaders=[{\"name\":\"Meridian Demo\",\"count\":23}] extractors=[{\"name\":\"demo\",\"count\":23}]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-05",
+      "area": "资料库/分页",
+      "scenario": "limit/offset 分页：页大小、total、无重叠、尾页与越界 offset 正确",
+      "expected": "limit=3&offset=0 → items=3,total=23,limit=3,offset=0；offset=3 → 3 条且与首页无重叠；offset=22 → 1 条；offset=23 → 0 条 total 不变",
+      "actual": "p1=3/23; p2=3 overlap=0; last=1; over=0/23",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "LIB-06",
+      "area": "资料库/重复解析计数",
+      "scenario": "已归档链接再次解析：同一档案 parsedCount+1、lastParsedAt 更新、firstSeenAt 不变、总档案数不增",
+      "expected": "再次入队 alpha1 ready 后：q=alpha1 total 仍 1、id 相同、parsedCount=2、firstSeenAt 相同、lastParsedAt≥之前、全库 total 仍 N0",
+      "actual": "parsedCount=1→2; sameId=true; firstSeenSame=true; filteredTotal=1; allTotal=23/23",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "OV-01",
+      "area": "总览/聚合",
+      "scenario": "overview 返回 counts.videos 与档案 total 一致，包含已结束下载统计/最近下载",
+      "expected": "GET /api/overview → 200；counts.videos=N0；recentDownloads 非空；share 含 rootName/root；weekly 为数组",
+      "actual": "status=200 counts={\"parsing\":0,\"queuedParse\":0,\"readyParse\":7,\"activeDownloads\":0,\"queuedDownloads\":0,\"videos\":23,\"tags\":0,\"historyParses\":10,\"historyDownloads\":12} recentDownloads=5 share={\"rootName\":\"qa-share-b\",\"topLevelFiles\":17,\"topLevelDirs\":7}",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-01",
+      "area": "历史/列表",
+      "scenario": "历史下载与历史解析分页读取：limit 生效、total 为全量、按 archivedAt 倒序",
+      "expected": "GET history/downloads total=12（8 done + 2 error + 2 canceled）；limit=2 返回 2 条且 total 不变；items archivedAt 非增；history/parse total=10、limit=2 返回 2 条、archivedAt 非增",
+      "actual": "downloads total=12 items=12; limit2=2; parse total=10; limit2Parse=2",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-02",
+      "area": "历史/解析关联",
+      "scenario": "下载开始后解析记录进入历史解析，downloadStatus 随任务流转；完成后为 done",
+      "expected": "alphaJob 关联解析历史存在，archivedAt 非空，downloadJobId=alphaJob.id，downloadStatus=done；DOWNLOADS 历史 alpha1 done",
+      "actual": "histParseAlpha=[[true,\"done\"]]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-02b",
+      "area": "解析/清理",
+      "scenario": "移除本阶段不再使用的 ready 解析样例，保留 beta（中置信确认）与 LIB-06 再次解析的 alpha1（重下载）",
+      "expected": "移除 gamma/epsilon/delta/no-duration/zeta 5 条后，当前解析队列仅剩 alpha1（再次解析）与 beta 2 条 ready",
+      "actual": "removed=5; remaining=[\"alpha1\",\"beta\"]",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-03",
+      "area": "历史/清空下载历史",
+      "scenario": "清空历史下载：返回 removed 并清空历史；磁盘文件、标签、作者关联、videos 档案、历史解析快照全部保留",
+      "expected": "DELETE /api/history/downloads → 200 removed=12；之后历史下载 total=0/items=[]；8 条 done 历史涉及的所有 fileRel 仍存在；alpha 新下载文件仍带标签「已下载」「保留标签」且 video.uploader=Meridian Demo；facets tags/authors 中计数保留；library.total 仍 23；history/parse total 仍 10 且每项 downloadStatus=null",
+      "actual": "removed=12/12; histAfter=0; doneFiles=8/8; alphaTags=[{\"name\":\"保留标签\",\"color\":\"#FF375F\"},{\"name\":\"已下载\",\"color\":\"#30B0C7\"}]; author=Meridian Demo; lib=23/23; parseHist=10/10 statusesNull=true; filesUnchanged=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-04",
+      "area": "历史/清空解析历史",
+      "scenario": "清空历史解析：removed=总数；解析历史空；磁盘、标签、作者关联、资料库档案都保留",
+      "expected": "DELETE /api/history/parse → removed=10；history/parse total=0；library.total 仍 23；alpha 下载文件仍存在且标签保留、作者仍可解析；tags facets 仍含「已下载」",
+      "actual": "removed=10/10; histParseAfter=0; lib=23; alphaEntry=present; alphaTags=[{\"name\":\"保留标签\",\"color\":\"#FF375F\"},{\"name\":\"已下载\",\"color\":\"#30B0C7\"}]; author=Meridian Demo",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-06",
+      "area": "历史/清空后重新下载",
+      "scenario": "清空历史后再次解析并下载同一来源：查重仍识别旧文件（high），需确认后才入队，能再次 done；不清除旧文件/标签",
+      "expected": "alpha1 再次 ready；check(Downloads) 高置信文件包含旧下载文件 Meridian Demo - Demo clip alpha1 [alpha1].mp4（共 ≥4 个 high：新增 Expired Case 后旧文件仍命中）；无 token start → 409；带 token → 200 done，历史下载 total=1，文件仍带标签已下载",
+      "actual": "reparse=ready; highFiles=[\"Expired Case [alpha1].mp4\",\"Meridian Demo - Demo clip alpha1 [alpha1].mp4\",\"Old Cut [alpha1].mp4\",\"完全不同标题 [ALPHA1].mp4\"]; noToken=409; withToken=200; final=done; histTotal=1; tagKept=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-07",
+      "area": "下载/中置信确认",
+      "scenario": "中置信（标题+时长）同样必须确认令牌；带 token 后下载成功并写入历史",
+      "expected": "beta check → highest=medium、items 恰 2 条 medium（Demo clip beta.mp4 与带作者前缀/尾部 [clip] 的旧文件）；无 token start → 409 duplicate_detected 且无 job；带新 token → 200、最终 done、fileRel=\"Downloads/Meridian Demo - Demo clip beta [beta].mp4\"、文件存在、fileName 正确",
+      "actual": "checkHighest=medium items=[[\"Demo clip beta.mp4\",\"medium\",\"title_and_duration\"],[\"Meridian Demo - Demo clip beta [clip].mp4\",\"medium\",\"title_and_duration\"]]; noToken=409/duplicate_detected; withToken=200; final=done/Downloads/Meridian Demo - Demo clip beta [beta].mp4; parseCurrent=0",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-05",
+      "area": "历史/清空后状态",
+      "scenario": "两份历史都清空后（beta 也已消费完）：当前下载/解析队列为空，档案与文件仍在",
+      "expected": "/api/downloads items=0；/api/parse-items items=0；library.total 仍 N0",
+      "actual": "active=0; parse=0; lib=23/23",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-08",
+      "area": "历史/单条移除",
+      "scenario": "移除单条历史下载：204，仅该记录消失；其他历史保留；该记录对应的下载文件/档案/标签不受影响",
+      "expected": "DELETE history/downloads/{betaJob} → 204；之后历史只剩 alpha1 重下载 1 条，不含 beta；beta 下载文件仍在磁盘、Downloads 顶层文件不变；library.total 仍 N0",
+      "actual": "delete=204; hist=2→1; betaFileExists=true; lib=23",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-09",
+      "area": "历史/移除边界",
+      "scenario": "移除不存在历史 → 404；再次清空删除最后一条；文件仍保留",
+      "expected": "DELETE 不存在 id → 404 not_found；DELETE 全部 → 200 removed=1；历史 total=0；alpha 文件仍在、标签仍在",
+      "actual": "rm404=404; removed=1; histAfter=0; alphaExists=true",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    },
+    {
+      "id": "HIST-10",
+      "area": "历史/清空后恢复",
+      "scenario": "清空两份历史后，从未解析过的新链接仍可完成解析→下载→归档→done",
+      "expected": "afterclear ready、start 200（无重复）、最终 done、文件名包含 \"Meridian Demo - Demo clip afterclear [afterclear].mp4\"、历史下载 total=1、library.total=N0+1（新档案）",
+      "actual": "parse=ready; start=200; final=done/Meridian Demo - Demo clip afterclear [afterclear].mp4; histTotal=1; libTotal=24",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-b.cjs -> .scratch/qa-logs/qa-suite-b-results.json"
+    }
+  ]
+}

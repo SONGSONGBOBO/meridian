@@ -1,0 +1,103 @@
+{
+  "summary": {
+    "suite": "qa-suite-real",
+    "finishedAt": "2026-12-18T13:55:55.060Z",
+    "total": 10,
+    "pass": 10,
+    "fail": 0,
+    "blocked": 0
+  },
+  "port": 8807,
+  "rows": [
+    {
+      "id": "REAL-01",
+      "area": "真实工具/环境",
+      "scenario": "release 服务器探测到真实 yt-dlp 与 ffmpeg/ffprobe（不是 fake）",
+      "expected": "system.tools.ytDlp/ffmpeg/ffprobe 均 available=true；ytDlp.path 指向 resources/bin/yt-dlp.exe，版本非 fake；ffmpeg/ffprobe 版本存在",
+      "actual": "ytDlp=D:\\workpalce\\meridian\\resources\\bin\\yt-dlp.exe version=2026.12.12; ffmpeg=9.1; ffprobe=9.1",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-02",
+      "area": "真实媒体/素材",
+      "scenario": "测试素材 clip.mp4 由 ffprobe 确认：4 秒 H.264/AAC，文件大小 1467473 字节",
+      "expected": "ffprobe format.duration≈4.0s、含 h264 视频与 aac 音频、size=1467473；8899 返回 206 Range 字节",
+      "actual": "duration=4; size=1467473; streams=[[\"video\",\"h264\",1280,720,\"4.000000\"],[\"audio\",\"aac\",null,null,\"4.000000\"]]; sha256=e59cb0e8709fa7fb6d90a839c815116854da21bb25f992f8196c256815423f39",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-03",
+      "area": "真实解析/入队",
+      "scenario": "向真实 yt-dlp 提交本地静态 HTTP MP4 链接并入队",
+      "expected": "POST /api/parse-items → 200 返回 1 条、id par_ 开头、url 为 8899 的 real-test/clip.mp4",
+      "actual": "status=200; id=par_16e3f0cccb8a4fa38f426a0446e12de4; url=http://127.0.0.1:8899/real-test/clip.mp4",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-04",
+      "area": "真实解析/元数据",
+      "scenario": "真实 yt-dlp 解析 8899/clip.mp4 成功 ready，元数据符合来源（Generic）",
+      "expected": "status=ready、info.extractor=generic（或 Generic）、sourceId=clip、title=clip、durationSecs 实测并记录（若通用直链无法得出时长则允许 null）、formats.length>=3、suggestedStem 以 \" [clip]\" 结尾",
+      "actual": "status=ready; extractor=generic; sourceId=clip; title=clip; uploader=null; durationSecs=null; formats=3; suggestedStem=\"clip [clip]\"; webpageUrl=http://127.0.0.1:8899/real-test/clip.mp4",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-05",
+      "area": "真实下载/目录只读检查",
+      "scenario": "真实来源在空目录 Real 检查无重复且 check 不创建目录",
+      "expected": "POST /api/downloads/check → 200 items=[]、highestConfidence=null、probeAvailable=true；share/Real 尚不存在",
+      "actual": "status=200; items=0; probeAvailable=true; dirCreated=false",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-06",
+      "area": "真实下载/入队",
+      "scenario": "向真实 yt-dlp 发起下载任务：入队成功并归档解析到历史",
+      "expected": "start → 200、id dl_、status=queued、sourceId=clip、downloadDir=Real、outputStem 含 [clip]；随后当前解析无该 id、历史解析有 downloadJobId=job.id",
+      "actual": "start=200/queued; id=dl_c781415d2286468abdaee2fd4bcd1b54; outputStem=\"clip [clip]\"; formatKey=best-mp4; formatSelector=bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-07",
+      "area": "真实下载/完成",
+      "scenario": "真实 yt-dlp + 本机 8899 下载最终 done，生成作者前缀规则文件名并归档",
+      "expected": "历史 status=done、error=null、fileName 以 \" [clip].mp4\" 结尾、fileRel=\"Real/…\"、fileSize>0、startedAt/finishedAt/archivedAt 非空；解析历史 downloadStatus=done；活动列表无该 job",
+      "actual": "final=done/null; fileName=\"clip [clip].mp4\"; fileRel=\"Real/clip [clip].mp4\"; fileSize=1467473; startedAt=1797602152717; finishedAt=1797602154725; archivedAt=1797602154725; elapsedMs=2129; observedStage={\"status\":\"processing\",\"downloadedBytes\":1467473,\"totalBytes\":1467473}; durationSecs=null",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-08",
+      "area": "真实下载/独立媒体验证",
+      "scenario": "对下载产物独立运行真实 ffprobe：时长与源 clip 一致（4s），大小/哈希与源一致，历史 fileSize 与实际相符",
+      "expected": "产物存在；ffprobe duration≈4.0s 且 |out-src|≤0.05s；H.264/AAC 流存在；实际大小=1467473=历史 fileSize；SHA-256 与源一致（若 yt-dlp 对直链原样落盘）",
+      "actual": "outFile=.scratch/qa-share-real/Real/clip [clip].mp4; ffprobeDuration=4; srcDuration=4; outSize=1467473; job.fileSize=1467473; sha256Equal=true; codecs=[[\"video\",\"h264\"],[\"audio\",\"aac\"]]; elapsedMs=2129",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-09",
+      "area": "真实下载/完整性校验适用范围",
+      "scenario": "记录真实直链解析的 durationSecs：若为 null，则服务按设计跳过 ffmpeg 完整性扫描（此真实下载本身不验证截断检测）",
+      "expected": "如实记录 final.durationSecs；若 durationSecs 为正数则此素材也有完整性校验；若为 null 则仅由 INT 系列单独验证扫描",
+      "actual": "final.durationSecs=null；扫描行为=按代码逻辑跳过（因期望时长未知）",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    },
+    {
+      "id": "REAL-10",
+      "area": "真实下载/文件可读",
+      "scenario": "下载产物经服务端 raw 端点可读：返回 video/mp4 inline + 正确字节长度，首字节与源一致",
+      "expected": "GET /api/files/raw?path=<fileRel> → 200、content-type=video/mp4、content-length=1467473、body 长度=1467473、前 32 字节与源一致",
+      "actual": "status=200; type=video/mp4; content-length=1467473; bodyLen=1467473",
+      "status": "PASS",
+      "evidence": "node .scratch/qa-scripts/qa-suite-real.cjs -> .scratch/qa-logs/qa-suite-real-results.json"
+    }
+  ]
+}

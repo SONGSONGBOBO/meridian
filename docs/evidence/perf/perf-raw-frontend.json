@@ -1,0 +1,481 @@
+{
+  "collectedAt": "2026-12-18T13:44:52.667Z",
+  "method": {
+    "tool": "Node zlib gzipSync / brotliCompressSync on raw dist files",
+    "gzip": "gzipSync level 6 and level 9",
+    "brotli": "brotliCompressSync quality 5 and quality 11",
+    "caveat": "Estimates only: the Rust server embeds these files and does not compress them on the wire (see server headers in core raw)."
+  },
+  "total": {
+    "files": 21,
+    "rawBytes": 1183426,
+    "gzip6Bytes": 562460,
+    "gzip9Bytes": 561761,
+    "brotli5Bytes": 544864,
+    "brotli11Bytes": 520298
+  },
+  "byExt": {
+    "js": {
+      "count": 6,
+      "rawBytes": 775253,
+      "gzip6Bytes": 245228,
+      "gzip9Bytes": 244705,
+      "brotli5Bytes": 229538,
+      "brotli11Bytes": 207679
+    },
+    "css": {
+      "count": 1,
+      "rawBytes": 115146,
+      "gzip6Bytes": 25099,
+      "gzip9Bytes": 24923,
+      "brotli5Bytes": 23670,
+      "brotli11Bytes": 21064
+    },
+    "woff2": {
+      "count": 12,
+      "rawBytes": 290540,
+      "gzip6Bytes": 290805,
+      "gzip9Bytes": 290805,
+      "brotli5Bytes": 290544,
+      "brotli11Bytes": 290545
+    },
+    "html": {
+      "count": 1,
+      "rawBytes": 1807,
+      "gzip6Bytes": 981,
+      "gzip9Bytes": 981,
+      "brotli5Bytes": 789,
+      "brotli11Bytes": 701
+    },
+    "svg": {
+      "count": 1,
+      "rawBytes": 680,
+      "gzip6Bytes": 347,
+      "gzip9Bytes": 347,
+      "brotli5Bytes": 323,
+      "brotli11Bytes": 309
+    }
+  },
+  "largestJs": {
+    "path": "assets/index-BDtIqMvh.js",
+    "name": "index-BDtIqMvh.js",
+    "ext": ".js",
+    "rawBytes": 720095,
+    "gzip6Bytes": 226645,
+    "gzip9Bytes": 226196,
+    "brotli5Bytes": 211401,
+    "brotli11Bytes": 190828,
+    "gzip6Ratio": 0.3147,
+    "brotli5Ratio": 0.2936,
+    "brotli11Ratio": 0.265
+  },
+  "largestCss": {
+    "path": "assets/index-DqyuZ5Br.css",
+    "name": "index-DqyuZ5Br.css",
+    "ext": ".css",
+    "rawBytes": 115146,
+    "gzip6Bytes": 25099,
+    "gzip9Bytes": 24923,
+    "brotli5Bytes": 23670,
+    "brotli11Bytes": 21064,
+    "gzip6Ratio": 0.218,
+    "brotli5Ratio": 0.2056,
+    "brotli11Ratio": 0.1829
+  },
+  "js": [
+    {
+      "path": "assets/index-BDtIqMvh.js",
+      "name": "index-BDtIqMvh.js",
+      "ext": ".js",
+      "rawBytes": 720095,
+      "gzip6Bytes": 226645,
+      "gzip9Bytes": 226196,
+      "brotli5Bytes": 211401,
+      "brotli11Bytes": 190828,
+      "gzip6Ratio": 0.3147,
+      "brotli5Ratio": 0.2936,
+      "brotli11Ratio": 0.265
+    },
+    {
+      "path": "assets/layout-fetched-BYLQk0UZ.js",
+      "name": "layout-fetched-BYLQk0UZ.js",
+      "ext": ".js",
+      "rawBytes": 36827,
+      "gzip6Bytes": 11626,
+      "gzip9Bytes": 11568,
+      "brotli5Bytes": 11451,
+      "brotli11Bytes": 10572,
+      "gzip6Ratio": 0.3157,
+      "brotli5Ratio": 0.3109,
+      "brotli11Ratio": 0.2871
+    },
+    {
+      "path": "assets/drag-measure-BVoww9GH.js",
+      "name": "drag-measure-BVoww9GH.js",
+      "ext": ".js",
+      "rawBytes": 14813,
+      "gzip6Bytes": 5220,
+      "gzip9Bytes": 5204,
+      "brotli5Bytes": 5094,
+      "brotli11Bytes": 4736,
+      "gzip6Ratio": 0.3524,
+      "brotli5Ratio": 0.3439,
+      "brotli11Ratio": 0.3197
+    },
+    {
+      "path": "assets/measure-Dco772aO.js",
+      "name": "measure-Dco772aO.js",
+      "ext": ".js",
+      "rawBytes": 2833,
+      "gzip6Bytes": 1273,
+      "gzip9Bytes": 1273,
+      "brotli5Bytes": 1178,
+      "brotli11Bytes": 1128,
+      "gzip6Ratio": 0.4493,
+      "brotli5Ratio": 0.4158,
+      "brotli11Ratio": 0.3982
+    },
+    {
+      "path": "assets/rolldown-runtime-Dl_DZoUm.js",
+      "name": "rolldown-runtime-Dl_DZoUm.js",
+      "ext": ".js",
+      "rawBytes": 590,
+      "gzip6Bytes": 356,
+      "gzip9Bytes": 356,
+      "brotli5Bytes": 331,
+      "brotli11Bytes": 318,
+      "gzip6Ratio": 0.6034,
+      "brotli5Ratio": 0.561,
+      "brotli11Ratio": 0.539
+    },
+    {
+      "path": "assets/core-CwxXejkd.js",
+      "name": "core-CwxXejkd.js",
+      "ext": ".js",
+      "rawBytes": 95,
+      "gzip6Bytes": 108,
+      "gzip9Bytes": 108,
+      "brotli5Bytes": 83,
+      "brotli11Bytes": 97,
+      "gzip6Ratio": 1.1368,
+      "brotli5Ratio": 0.8737,
+      "brotli11Ratio": 1.0211
+    }
+  ],
+  "css": [
+    {
+      "path": "assets/index-DqyuZ5Br.css",
+      "name": "index-DqyuZ5Br.css",
+      "ext": ".css",
+      "rawBytes": 115146,
+      "gzip6Bytes": 25099,
+      "gzip9Bytes": 24923,
+      "brotli5Bytes": 23670,
+      "brotli11Bytes": 21064,
+      "gzip6Ratio": 0.218,
+      "brotli5Ratio": 0.2056,
+      "brotli11Ratio": 0.1829
+    }
+  ],
+  "all": [
+    {
+      "path": "assets/core-CwxXejkd.js",
+      "name": "core-CwxXejkd.js",
+      "ext": ".js",
+      "rawBytes": 95,
+      "gzip6Bytes": 108,
+      "gzip9Bytes": 108,
+      "brotli5Bytes": 83,
+      "brotli11Bytes": 97,
+      "gzip6Ratio": 1.1368,
+      "brotli5Ratio": 0.8737,
+      "brotli11Ratio": 1.0211
+    },
+    {
+      "path": "assets/drag-measure-BVoww9GH.js",
+      "name": "drag-measure-BVoww9GH.js",
+      "ext": ".js",
+      "rawBytes": 14813,
+      "gzip6Bytes": 5220,
+      "gzip9Bytes": 5204,
+      "brotli5Bytes": 5094,
+      "brotli11Bytes": 4736,
+      "gzip6Ratio": 0.3524,
+      "brotli5Ratio": 0.3439,
+      "brotli11Ratio": 0.3197
+    },
+    {
+      "path": "assets/index-BDtIqMvh.js",
+      "name": "index-BDtIqMvh.js",
+      "ext": ".js",
+      "rawBytes": 720095,
+      "gzip6Bytes": 226645,
+      "gzip9Bytes": 226196,
+      "brotli5Bytes": 211401,
+      "brotli11Bytes": 190828,
+      "gzip6Ratio": 0.3147,
+      "brotli5Ratio": 0.2936,
+      "brotli11Ratio": 0.265
+    },
+    {
+      "path": "assets/index-DqyuZ5Br.css",
+      "name": "index-DqyuZ5Br.css",
+      "ext": ".css",
+      "rawBytes": 115146,
+      "gzip6Bytes": 25099,
+      "gzip9Bytes": 24923,
+      "brotli5Bytes": 23670,
+      "brotli11Bytes": 21064,
+      "gzip6Ratio": 0.218,
+      "brotli5Ratio": 0.2056,
+      "brotli11Ratio": 0.1829
+    },
+    {
+      "path": "assets/inter-cyrillic-ext-wght-normal-msQlbvh4.woff2",
+      "name": "inter-cyrillic-ext-wght-normal-msQlbvh4.woff2",
+      "ext": ".woff2",
+      "rawBytes": 25988,
+      "gzip6Bytes": 26016,
+      "gzip9Bytes": 26016,
+      "brotli5Bytes": 25986,
+      "brotli11Bytes": 25989,
+      "gzip6Ratio": 1.0011,
+      "brotli5Ratio": 0.9999,
+      "brotli11Ratio": 1
+    },
+    {
+      "path": "assets/inter-cyrillic-wght-normal-2agz58b6.woff2",
+      "name": "inter-cyrillic-wght-normal-2agz58b6.woff2",
+      "ext": ".woff2",
+      "rawBytes": 18780,
+      "gzip6Bytes": 18808,
+      "gzip9Bytes": 18808,
+      "brotli5Bytes": 18777,
+      "brotli11Bytes": 18780,
+      "gzip6Ratio": 1.0015,
+      "brotli5Ratio": 0.9998,
+      "brotli11Ratio": 1
+    },
+    {
+      "path": "assets/inter-greek-ext-wght-normal-B3KD7d9_.woff2",
+      "name": "inter-greek-ext-wght-normal-B3KD7d9_.woff2",
+      "ext": ".woff2",
+      "rawBytes": 11332,
+      "gzip6Bytes": 11355,
+      "gzip9Bytes": 11355,
+      "brotli5Bytes": 11332,
+      "brotli11Bytes": 11329,
+      "gzip6Ratio": 1.002,
+      "brotli5Ratio": 1,
+      "brotli11Ratio": 0.9997
+    },
+    {
+      "path": "assets/inter-greek-wght-normal-Cya7PFu9.woff2",
+      "name": "inter-greek-wght-normal-Cya7PFu9.woff2",
+      "ext": ".woff2",
+      "rawBytes": 18908,
+      "gzip6Bytes": 18936,
+      "gzip9Bytes": 18936,
+      "brotli5Bytes": 18905,
+      "brotli11Bytes": 18907,
+      "gzip6Ratio": 1.0015,
+      "brotli5Ratio": 0.9998,
+      "brotli11Ratio": 0.9999
+    },
+    {
+      "path": "assets/inter-latin-ext-wght-normal-D1UEuuI2.woff2",
+      "name": "inter-latin-ext-wght-normal-D1UEuuI2.woff2",
+      "ext": ".woff2",
+      "rawBytes": 85164,
+      "gzip6Bytes": 85176,
+      "gzip9Bytes": 85176,
+      "brotli5Bytes": 85169,
+      "brotli11Bytes": 85169,
+      "gzip6Ratio": 1.0001,
+      "brotli5Ratio": 1.0001,
+      "brotli11Ratio": 1.0001
+    },
+    {
+      "path": "assets/inter-latin-wght-normal-B-_oQOMI.woff2",
+      "name": "inter-latin-wght-normal-B-_oQOMI.woff2",
+      "ext": ".woff2",
+      "rawBytes": 48368,
+      "gzip6Bytes": 48371,
+      "gzip9Bytes": 48371,
+      "brotli5Bytes": 48372,
+      "brotli11Bytes": 48372,
+      "gzip6Ratio": 1.0001,
+      "brotli5Ratio": 1.0001,
+      "brotli11Ratio": 1.0001
+    },
+    {
+      "path": "assets/inter-vietnamese-wght-normal-DhWuCktV.woff2",
+      "name": "inter-vietnamese-wght-normal-DhWuCktV.woff2",
+      "ext": ".woff2",
+      "rawBytes": 10300,
+      "gzip6Bytes": 10323,
+      "gzip9Bytes": 10323,
+      "brotli5Bytes": 10302,
+      "brotli11Bytes": 10301,
+      "gzip6Ratio": 1.0022,
+      "brotli5Ratio": 1.0002,
+      "brotli11Ratio": 1.0001
+    },
+    {
+      "path": "assets/layout-fetched-BYLQk0UZ.js",
+      "name": "layout-fetched-BYLQk0UZ.js",
+      "ext": ".js",
+      "rawBytes": 36827,
+      "gzip6Bytes": 11626,
+      "gzip9Bytes": 11568,
+      "brotli5Bytes": 11451,
+      "brotli11Bytes": 10572,
+      "gzip6Ratio": 0.3157,
+      "brotli5Ratio": 0.3109,
+      "brotli11Ratio": 0.2871
+    },
+    {
+      "path": "assets/manrope-cyrillic-wght-normal-DfGDO6bq.woff2",
+      "name": "manrope-cyrillic-wght-normal-DfGDO6bq.woff2",
+      "ext": ".woff2",
+      "rawBytes": 14352,
+      "gzip6Bytes": 14375,
+      "gzip9Bytes": 14375,
+      "brotli5Bytes": 14350,
+      "brotli11Bytes": 14346,
+      "gzip6Ratio": 1.0016,
+      "brotli5Ratio": 0.9999,
+      "brotli11Ratio": 0.9996
+    },
+    {
+      "path": "assets/manrope-greek-wght-normal-DYTlBpHj.woff2",
+      "name": "manrope-greek-wght-normal-DYTlBpHj.woff2",
+      "ext": ".woff2",
+      "rawBytes": 9268,
+      "gzip6Bytes": 9291,
+      "gzip9Bytes": 9291,
+      "brotli5Bytes": 9270,
+      "brotli11Bytes": 9272,
+      "gzip6Ratio": 1.0025,
+      "brotli5Ratio": 1.0002,
+      "brotli11Ratio": 1.0004
+    },
+    {
+      "path": "assets/manrope-latin-ext-wght-normal-C-cYlMBm.woff2",
+      "name": "manrope-latin-ext-wght-normal-C-cYlMBm.woff2",
+      "ext": ".woff2",
+      "rawBytes": 15160,
+      "gzip6Bytes": 15183,
+      "gzip9Bytes": 15183,
+      "brotli5Bytes": 15160,
+      "brotli11Bytes": 15162,
+      "gzip6Ratio": 1.0015,
+      "brotli5Ratio": 1,
+      "brotli11Ratio": 1.0001
+    },
+    {
+      "path": "assets/manrope-latin-wght-normal-B6Sd7_ZV.woff2",
+      "name": "manrope-latin-wght-normal-B6Sd7_ZV.woff2",
+      "ext": ".woff2",
+      "rawBytes": 24532,
+      "gzip6Bytes": 24560,
+      "gzip9Bytes": 24560,
+      "brotli5Bytes": 24529,
+      "brotli11Bytes": 24526,
+      "gzip6Ratio": 1.0011,
+      "brotli5Ratio": 0.9999,
+      "brotli11Ratio": 0.9998
+    },
+    {
+      "path": "assets/manrope-vietnamese-wght-normal-CYN2vEce.woff2",
+      "name": "manrope-vietnamese-wght-normal-CYN2vEce.woff2",
+      "ext": ".woff2",
+      "rawBytes": 8388,
+      "gzip6Bytes": 8411,
+      "gzip9Bytes": 8411,
+      "brotli5Bytes": 8392,
+      "brotli11Bytes": 8392,
+      "gzip6Ratio": 1.0027,
+      "brotli5Ratio": 1.0005,
+      "brotli11Ratio": 1.0005
+    },
+    {
+      "path": "assets/measure-Dco772aO.js",
+      "name": "measure-Dco772aO.js",
+      "ext": ".js",
+      "rawBytes": 2833,
+      "gzip6Bytes": 1273,
+      "gzip9Bytes": 1273,
+      "brotli5Bytes": 1178,
+      "brotli11Bytes": 1128,
+      "gzip6Ratio": 0.4493,
+      "brotli5Ratio": 0.4158,
+      "brotli11Ratio": 0.3982
+    },
+    {
+      "path": "assets/rolldown-runtime-Dl_DZoUm.js",
+      "name": "rolldown-runtime-Dl_DZoUm.js",
+      "ext": ".js",
+      "rawBytes": 590,
+      "gzip6Bytes": 356,
+      "gzip9Bytes": 356,
+      "brotli5Bytes": 331,
+      "brotli11Bytes": 318,
+      "gzip6Ratio": 0.6034,
+      "brotli5Ratio": 0.561,
+      "brotli11Ratio": 0.539
+    },
+    {
+      "path": "index.html",
+      "name": "index.html",
+      "ext": ".html",
+      "rawBytes": 1807,
+      "gzip6Bytes": 981,
+      "gzip9Bytes": 981,
+      "brotli5Bytes": 789,
+      "brotli11Bytes": 701,
+      "gzip6Ratio": 0.5429,
+      "brotli5Ratio": 0.4366,
+      "brotli11Ratio": 0.3879
+    },
+    {
+      "path": "favicon.svg",
+      "name": "favicon.svg",
+      "ext": ".svg",
+      "rawBytes": 680,
+      "gzip6Bytes": 347,
+      "gzip9Bytes": 347,
+      "brotli5Bytes": 323,
+      "brotli11Bytes": 309,
+      "gzip6Ratio": 0.5103,
+      "brotli5Ratio": 0.475,
+      "brotli11Ratio": 0.4544
+    }
+  ],
+  "indexHtml": {
+    "path": "index.html",
+    "name": "index.html",
+    "ext": ".html",
+    "rawBytes": 1807,
+    "gzip6Bytes": 981,
+    "gzip9Bytes": 981,
+    "brotli5Bytes": 789,
+    "brotli11Bytes": 701,
+    "gzip6Ratio": 0.5429,
+    "brotli5Ratio": 0.4366,
+    "brotli11Ratio": 0.3879,
+    "referenced": {
+      "moduleScripts": [
+        "/assets/index-BDtIqMvh.js"
+      ],
+      "modulePreloads": [
+        "/assets/rolldown-runtime-Dl_DZoUm.js"
+      ],
+      "stylesheets": [
+        "/assets/index-DqyuZ5Br.css"
+      ],
+      "inlineStyleBytes": 728,
+      "htmlBytes": 1807
+    }
+  }
+}
