@@ -1,0 +1,24 @@
+{
+  "name": "meridian",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.6.0",
+  "scripts": {
+    "dev:web": "pnpm --dir apps/web dev",
+    "build:web": "pnpm --dir apps/web build",
+    "typecheck:web": "pnpm --dir apps/web typecheck",
+    "build:server": "cargo build --release -p meridian-server",
+    "build": "pnpm build:web && pnpm build:server",
+    "dev:desktop": "pnpm --dir apps/desktop tauri dev",
+    "build:desktop": "pnpm --dir apps/desktop tauri build",
+    "package:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-release.ps1",
+    "package:release:mac": "bash scripts/package-release-macos.sh",
+    "test:core": "cargo test -p meridian-core",
+    "test:server": "cargo test -p meridian-server",
+    "test:rust": "cargo test --workspace --exclude meridian-desktop",
+    "test:web": "pnpm --dir apps/web typecheck",
+    "test": "pnpm test:web && pnpm test:rust",
+    "setup:tools": "node scripts/setup-tools.mjs",
+    "demo": "node scripts/demo.mjs"
+  }
+}
