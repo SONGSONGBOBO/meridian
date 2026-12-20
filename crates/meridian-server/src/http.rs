@@ -1,0 +1,261 @@
+//! Router assembly, route-level state and HTTP unit tests.
+
+use crate::assets::static_handler;
+use crate::middleware::{cors_layer, inject_access_scope, require_token, AuthState};
+use crate::routes::{downloads, files, history, library, parse, system};
+use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE};
+use axum::http::{Extensions, HeaderMap, StatusCode, Version};
+use axum::middleware;
+use axum::routing::{delete, get, post};
+use axum::Router;
+use meridian_core::models::ServerMeta;
+use meridian_core::models::AccessScope;
+use meridian_core::platform::share::ShareDeviceStore;
+use meridian_core::AppService;
+use std::sync::Arc;
+use tower_http::compression::CompressionLayer;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub service: AppService,
+    pub(crate) auth: AuthState,
+    pub(crate) meta: ServerMeta,
+}
+
+/// Compress static assets and JSON responses only. SSE (`text/event-stream`),
+/// range/partial responses, media streams, already-encoded bodies and errors
+/// are left untouched.
+fn should_compress(
+    status: StatusCode,
+    _version: Version,
+    headers: &HeaderMap,
+    _extensions: &Extensions,
+) -> bool {
+    if !status.is_success()
+        || status == StatusCode::PARTIAL_CONTENT
+        || status == StatusCode::NO_CONTENT
+    {
+        return false;
+    }
+    if headers.contains_key(CONTENT_ENCODING) {
+        return false;
+    }
+    let Some(content_type) = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "application/json"
+            | "application/javascript"
+            | "application/manifest+json"
+            | "text/javascript"
+            | "text/css"
+            | "text/html"
+            | "text/xml"
+            | "application/xml"
+            | "image/svg+xml"
+    )
+}
+
+pub fn build_router(
+    service: AppService,
+    token: Option<String>,
+    share_devices: Option<Arc<ShareDeviceStore>>,
+    access_mode: Option<AccessScope>,
+    meta: ServerMeta,
+    cors_origins: Vec<String>,
+) -> Router {
+    let state = AppState {
+        service,
+        auth: AuthState {
+            token: token.clone(),
+            share_devices,
+        },
+        meta,
+    };
+    let api = Router::new()
+        .route("/api/health", get(system::health))
+        .route("/api/system", get(system::system))
+        .route("/api/system/dirs", get(system::list_dirs))
+        .route("/api/overview", get(system::overview))
+        .route("/api/events", get(system::events))
+        .route(
+            "/api/settings",
+            get(system::get_settings).patch(system::patch_settings),
+        )
+        .route("/api/tools/detect", post(system::detect_tools))
+        .route("/api/tools/install", post(system::install_tool))
+        .route("/api/files", get(files::list_files))
+        .route("/api/files/search", get(files::search_files))
+        .route("/api/files/facets", get(files::file_facets))
+        .route("/api/files/raw", get(files::raw_file))
+        .route("/api/files/thumb", get(files::file_thumbnail))
+        .route("/api/files/tags/add", post(files::add_file_tag))
+        .route("/api/files/tags/remove", post(files::remove_file_tag))
+        .route(
+            "/api/parse-items",
+            get(parse::list_parses).post(parse::enqueue_parses),
+        )
+        .route(
+            "/api/parse-items/clear-finished",
+            post(parse::clear_finished_parses),
+        )
+        .route("/api/parse-items/{id}/retry", post(parse::retry_parse))
+        .route("/api/parse-items/{id}/cancel", post(parse::cancel_parse))
+        .route("/api/parse-items/{id}", delete(parse::remove_parse))
+        .route("/api/downloads", get(downloads::list_downloads))
+        .route("/api/downloads/check", post(downloads::check_duplicates))
+        .route("/api/downloads/start", post(downloads::start_download))
+        .route(
+            "/api/downloads/{id}/cancel",
+            post(downloads::cancel_download),
+        )
+        .route(
+            "/api/downloads/{id}/retry",
+            post(downloads::retry_download),
+        )
+        .route(
+            "/api/history/parse",
+            get(history::parse_history).delete(history::clear_parse_history),
+        )
+        .route(
+            "/api/history/parse/{id}",
+            delete(history::remove_parse_history),
+        )
+        .route(
+            "/api/history/downloads",
+            get(history::download_history).delete(history::clear_download_history),
+        )
+        .route(
+            "/api/history/downloads/{id}",
+            delete(history::remove_download_history),
+        )
+        .route("/api/library", get(library::list_library))
+        .route("/api/videos/{id}/thumb", get(library::video_thumbnail))
+        .layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            require_token,
+        ))
+        .layer(middleware::from_fn_with_state(
+            access_mode,
+            inject_access_scope,
+        ));
+
+    Router::new()
+        .merge(api)
+        .fallback(static_handler)
+        .layer(cors_layer(cors_origins))
+        .layer(
+            CompressionLayer::new()
+                .gzip(true)
+                .br(true)
+                .compress_when(should_compress),
+        )
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routes::files::{content_disposition, parse_range_header, RangePlan};
+
+    #[test]
+    fn range_parser_handles_common_forms_and_rejects_invalid() {
+        assert!(matches!(parse_range_header(None, 100), RangePlan::Full));
+        assert!(matches!(
+            parse_range_header(Some("bytes=0-9"), 100),
+            RangePlan::Partial(0, 9)
+        ));
+        assert!(matches!(
+            parse_range_header(Some("bytes=90-"), 100),
+            RangePlan::Partial(90, 99)
+        ));
+        assert!(matches!(
+            parse_range_header(Some("bytes=-10"), 100),
+            RangePlan::Partial(90, 99)
+        ));
+        assert!(matches!(
+            parse_range_header(Some("bytes=50-200"), 100),
+            RangePlan::Partial(50, 99)
+        ));
+        for bad in [
+            "items=0-1",
+            "bytes=100-101",
+            "bytes=9-2",
+            "bytes=0-1,4-5",
+            "bytes=-0",
+            "nonsense",
+        ] {
+            assert!(
+                matches!(parse_range_header(Some(bad), 100), RangePlan::Invalid),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            parse_range_header(Some("bytes=0-0"), 0),
+            RangePlan::Invalid
+        ));
+    }
+
+    #[test]
+    fn content_disposition_encodes_unicode_names() {
+        let header = content_disposition("attachment", "作者 - 视频 [abc].mp4");
+        assert!(header.starts_with("attachment; filename=\""));
+        assert!(header.contains("filename*=UTF-8''"));
+        assert!(!header.contains('\n'));
+        let header = content_disposition("inline", "a\"b.mp4");
+        assert!(
+            !header[..header.find("filename*=").unwrap()].contains('"')
+                || header.contains("filename=\"a_b.mp4\"")
+        );
+    }
+
+    #[test]
+    fn compression_predicate_targets_assets_and_json_only() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+        assert!(should_compress(
+            StatusCode::OK,
+            Version::HTTP_11,
+            &headers,
+            &Extensions::new()
+        ));
+        headers.insert(CONTENT_TYPE, "text/event-stream".parse().unwrap());
+        assert!(!should_compress(
+            StatusCode::OK,
+            Version::HTTP_11,
+            &headers,
+            &Extensions::new()
+        ));
+        headers.insert(CONTENT_TYPE, "video/mp4".parse().unwrap());
+        assert!(!should_compress(
+            StatusCode::OK,
+            Version::HTTP_11,
+            &headers,
+            &Extensions::new()
+        ));
+        headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+        assert!(!should_compress(
+            StatusCode::PARTIAL_CONTENT,
+            Version::HTTP_11,
+            &headers,
+            &Extensions::new()
+        ));
+        headers.insert(CONTENT_ENCODING, "gzip".parse().unwrap());
+        assert!(!should_compress(
+            StatusCode::OK,
+            Version::HTTP_11,
+            &headers,
+            &Extensions::new()
+        ));
+    }
+}

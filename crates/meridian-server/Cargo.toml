@@ -1,0 +1,42 @@
+[package]
+name = "meridian-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Meridian web server: Axum REST + SSE + range streaming, embedding the React UI."
+
+[lib]
+name = "meridian_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "meridian-server"
+path = "src/main.rs"
+
+[dependencies]
+meridian-core = { path = "../meridian-core" }
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-stream.workspace = true
+tower-http.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+rust-embed.workspace = true
+mime_guess.workspace = true
+percent-encoding.workspace = true
+uuid.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+flate2 = "1"
+tempfile = "3"
+tower.workspace = true
+http-body-util.workspace = true
+axum.workspace = true

@@ -1,0 +1,108 @@
+//! Health, system, settings, overview, SSE and directory browsing endpoints.
+
+use crate::error::{ApiJson, ApiQuery, ApiResult, ApiScope};
+use crate::http::AppState;
+use axum::extract::State;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::Json;
+use futures_util::StreamExt;
+use meridian_core::models::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::time::Duration;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+use tokio_stream::wrappers::BroadcastStream;
+
+#[derive(Deserialize)]
+pub(crate) struct DirsQuery {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+pub(crate) async fn health() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "name": "Meridian",
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+pub(crate) async fn system(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+) -> ApiResult<SystemInfo> {
+    let mut info = state.service.system_info().await?;
+    info.server = Some(state.meta.clone());
+    info.local_access = scope == AccessScope::Local;
+    Ok(Json(info))
+}
+
+/// Directories only, for the directory picker. Reuses the same root boundary rules.
+pub(crate) async fn list_dirs(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiQuery(query): ApiQuery<DirsQuery>,
+) -> ApiResult<DirListing> {
+    Ok(Json(
+        state
+            .service
+            .list_directories_scoped(scope, &query.path.unwrap_or_default())
+            .await?,
+    ))
+}
+
+pub(crate) async fn overview(State(state): State<AppState>) -> ApiResult<Overview> {
+    Ok(Json(state.service.overview().await?))
+}
+
+pub(crate) async fn get_settings(State(state): State<AppState>) -> ApiResult<Settings> {
+    Ok(Json(state.service.settings().await?))
+}
+
+pub(crate) async fn patch_settings(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiJson(patch): ApiJson<SettingsPatch>,
+) -> ApiResult<Settings> {
+    Ok(Json(state.service.update_settings_for_scope(patch, scope).await?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct InstallToolBody {
+    tool: String,
+}
+
+pub(crate) async fn detect_tools(State(state): State<AppState>) -> ApiResult<ToolsInfo> {
+    Ok(Json(state.service.detect_tools().await?))
+}
+
+pub(crate) async fn install_tool(
+    State(state): State<AppState>,
+    ApiJson(body): ApiJson<InstallToolBody>,
+) -> ApiResult<ToolsInfo> {
+    Ok(Json(state.service.install_tool(&body.tool).await?))
+}
+
+pub(crate) async fn events(
+    State(state): State<AppState>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let receiver = state.service.subscribe();
+    let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
+        let event = match message {
+            Ok(event) => Event::default()
+                .event("change")
+                .json_data(&event)
+                .unwrap_or_else(|_| Event::default().event("change").data("{\"kind\":\"refresh\"}")),
+            Err(BroadcastStreamRecvError::Lagged(_)) => Event::default()
+                .event("change")
+                .data("{\"kind\":\"refresh\"}"),
+        };
+        Some(Ok(event))
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keepalive"),
+    )
+}
