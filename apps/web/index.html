@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="Meridian — 本地文件、下载与媒体资料库工作台。" />
+    <meta name="theme-color" content="#f6f7f9" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Meridian</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: #f6f7f9;
+      }
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: #f6f7f9;
+        font-family: 'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+        color: #15181d;
+      }
+      .boot-card {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .boot-mark {
+        width: 38px;
+        height: 38px;
+        border-radius: 9px;
+        background: #15181d;
+        color: #f7f8fa;
+        display: grid;
+        place-items: center;
+      }
+      .boot-title {
+        font-weight: 600;
+        font-size: 14px;
+        letter-spacing: -0.01em;
+      }
+      .boot-sub {
+        color: #5f6773;
+        font-size: 12px;
+        margin-top: 2px;
+      }
+      @media (prefers-color-scheme: dark) {
+        html,
+        body,
+        #boot-splash {
+          background: #0b0c0f;
+          color: #e7e9ed;
+        }
+        .boot-mark {
+          background: #e7e9ed;
+          color: #111317;
+        }
+        .boot-sub {
+          color: #959ba6;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="boot-splash">
+        <div class="boot-card">
+          <div class="boot-mark">
+            <svg viewBox="0 0 48 48" width="27" height="27" fill="none" aria-hidden="true">
+              <circle cx="24" cy="24" r="12" stroke="currentColor" stroke-opacity=".28" stroke-width="1.6" />
+              <ellipse cx="24" cy="24" rx="18" ry="6.8" stroke="currentColor" stroke-width="2.2" transform="rotate(-32 24 24)" />
+              <circle cx="24" cy="24" r="4.2" fill="currentColor" />
+              <circle cx="36.2" cy="14.9" r="2" fill="currentColor" fill-opacity=".92" />
+            </svg>
+          </div>
+          <div>
+            <div class="boot-title">Meridian</div>
+            <div class="boot-sub">正在连接服务…</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

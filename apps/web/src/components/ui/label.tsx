@@ -1,0 +1,11 @@
+import type { ComponentPropsWithoutRef } from 'react';
+import { cn } from '../../lib/utils';
+
+export function Label({ className, ...props }: ComponentPropsWithoutRef<'label'>) {
+  return (
+    <label
+      className={cn('text-xs font-medium leading-none text-foreground', className)}
+      {...props}
+    />
+  );
+}

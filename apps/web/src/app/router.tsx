@@ -1,0 +1,84 @@
+import { lazy, Suspense, type ReactNode } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Skeleton } from '../components/ui/skeleton';
+import type { SystemInfo } from '../lib/types';
+import { AppShell } from '../platform/shell/AppShell';
+
+const FilesPage = lazy(() => import('../modules/media-vault/files/FilesPage'));
+const DownloadsPage = lazy(() => import('../modules/media-vault/downloads/DownloadsPage'));
+const LibraryPage = lazy(() => import('../modules/media-vault/library/LibraryPage'));
+const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
+
+function PageFallback() {
+  return (
+    <div className="space-y-4" role="status" aria-label="正在加载页面">
+      <div className="space-y-2">
+        <Skeleton className="h-5 w-28" />
+        <Skeleton className="h-3 w-72 max-w-full" />
+      </div>
+      <Skeleton className="h-16 w-full" />
+      <div className="space-y-2">
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-12 w-full" />
+      </div>
+    </div>
+  );
+}
+
+function Suspended({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<PageFallback />}>{children}</Suspense>;
+}
+
+/** Legacy `/files?...` links keep working and map onto the default files route. */
+function LegacyFilesRedirect() {
+  const location = useLocation();
+  return <Navigate to={{ pathname: '/', search: location.search, hash: location.hash }} replace />;
+}
+
+export function AppRouter({ system }: { system: SystemInfo }) {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route element={<AppShell system={system} />}>
+          <Route
+            index
+            element={
+              <Suspended>
+                <FilesPage />
+              </Suspended>
+            }
+          />
+          <Route
+            path="downloads"
+            element={
+              <Suspended>
+                <DownloadsPage />
+              </Suspended>
+            }
+          />
+          <Route
+            path="library"
+            element={
+              <Suspended>
+                <LibraryPage />
+              </Suspended>
+            }
+          />
+          <Route
+            path="settings"
+            element={
+              <Suspended>
+                <SettingsPage />
+              </Suspended>
+            }
+          />
+          <Route path="files" element={<LegacyFilesRedirect />} />
+          <Route path="tools" element={<Navigate to="/settings#tools" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  );
+}

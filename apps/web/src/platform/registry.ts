@@ -1,0 +1,162 @@
+import {
+  Download,
+  FolderOpen,
+  HardDrive,
+  Library,
+  Settings2,
+  Sun,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react';
+
+export interface NavItem {
+  id: string;
+  label: string;
+  shortLabel: string;
+  to: string;
+  icon: LucideIcon;
+  end?: boolean;
+  description: string;
+  groupId: string;
+  /** Shows the pending work count (parses + downloads) on this item. */
+  badge?: 'pending';
+}
+
+export interface SettingsSection {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  description: string;
+  group: string;
+}
+
+export interface ToolModule {
+  id: string;
+  name: string;
+  description: string;
+  icon: LucideIcon;
+  navItems: NavItem[];
+  routes?: string[];
+  settingsSections?: SettingsSection[];
+}
+
+export const MEDIA_VAULT_MODULE: ToolModule = {
+  id: 'media-vault',
+  name: '媒体工作台',
+  description: '浏览共享空间、解析下载媒体并管理本地资料库。',
+  icon: FolderOpen,
+  navItems: [
+    {
+      id: 'files',
+      label: '文件',
+      shortLabel: '文件',
+      to: '/',
+      icon: FolderOpen,
+      end: true,
+      description: '浏览、搜索、排序、标签与预览共享空间中的文件',
+      groupId: 'media-vault',
+    },
+    {
+      id: 'downloads',
+      label: '下载',
+      shortLabel: '下载',
+      to: '/downloads',
+      icon: Download,
+      description: '粘贴链接解析、选择格式并管理下载队列与历史',
+      groupId: 'media-vault',
+      badge: 'pending',
+    },
+    {
+      id: 'library',
+      label: '资料库',
+      shortLabel: '资料库',
+      to: '/library',
+      icon: Library,
+      description: '检索媒体档案、查看详情并定位本地文件',
+      groupId: 'media-vault',
+    },
+  ],
+  routes: ['/', '/downloads', '/library'],
+};
+
+export const TOOL_MODULES: ToolModule[] = [MEDIA_VAULT_MODULE];
+
+export const SETTINGS_SECTIONS: SettingsSection[] = [
+  {
+    id: 'appearance',
+    label: '外观',
+    icon: Sun,
+    description: '主题模式与显示偏好',
+    group: '通用',
+  },
+  {
+    id: 'download-defaults',
+    label: '下载默认值',
+    icon: Download,
+    description: '保存目录、并发与分片线程',
+    group: '通用',
+  },
+  {
+    id: 'workspace',
+    label: '共享空间',
+    icon: HardDrive,
+    description: '共享根目录、服务地址与网络共享开关',
+    group: '共享与访问',
+  },
+  {
+    id: 'devices',
+    label: '授权设备',
+    icon: Settings2,
+    description: '一设备一令牌、二维码配对、刷新与吊销',
+    group: '共享与访问',
+  },
+  {
+    id: 'tools',
+    label: '媒体工具',
+    icon: Wrench,
+    description: 'yt-dlp、ffmpeg 与 ffprobe 检测和下载',
+    group: '媒体与工具',
+  },
+];
+
+export const PLATFORM_NAV_ITEMS: NavItem[] = [
+  {
+    id: 'settings',
+    label: '设置与系统',
+    shortLabel: '设置',
+    to: '/settings',
+    icon: Settings2,
+    description: '外观、下载、共享授权与媒体工具',
+    groupId: 'platform',
+  },
+];
+
+export const PRIMARY_NAV: NavItem[] = [
+  ...MEDIA_VAULT_MODULE.navItems,
+  ...PLATFORM_NAV_ITEMS,
+];
+
+export const MOBILE_NAV_ITEMS: NavItem[] = [
+  MEDIA_VAULT_MODULE.navItems[0],
+  MEDIA_VAULT_MODULE.navItems[1],
+  MEDIA_VAULT_MODULE.navItems[2],
+  PLATFORM_NAV_ITEMS[0],
+];
+
+export function findNavItem(pathname: string): NavItem {
+  if (pathname === '/') return PRIMARY_NAV[0];
+  const match = PRIMARY_NAV.find(
+    (item) => item.to !== '/' && (pathname === item.to || pathname.startsWith(`${item.to}/`)),
+  );
+  return match ?? PRIMARY_NAV[0];
+}
+
+export function isNavActive(item: NavItem, pathname: string): boolean {
+  if (item.end) return pathname === '/';
+  return pathname === item.to || pathname.startsWith(`${item.to}/`);
+}
+
+export function groupLabelFor(item: NavItem): string {
+  const module = TOOL_MODULES.find((entry) => entry.id === item.groupId);
+  return module?.name ?? '平台';
+}

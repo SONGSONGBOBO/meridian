@@ -1,0 +1,319 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import {
+  Copy,
+  Download,
+  FileText,
+  Folder,
+  Moon,
+  Sun,
+} from 'lucide-react';
+import { api } from '../../lib/api';
+import { parentRel } from '../../lib/files';
+import { usePreferences } from '../../lib/store';
+import { useResolvedTheme } from '../../hooks/useTheme';
+import { useDebouncedValue } from '../../hooks/useNow';
+import { copyText, formatBytes } from '../../lib/utils';
+import type { FileEntry, SystemInfo } from '../../lib/types';
+import {
+  Command,
+  CommandFooter,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '../../components/ui/command';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '../../components/ui/dialog';
+import { Spinner } from '../../components/ui/spinner';
+import { PRIMARY_NAV } from '../registry';
+
+interface CommandPaletteProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  system: SystemInfo;
+}
+
+interface PaletteEntry {
+  id: string;
+  label: string;
+  sub: string;
+  icon: ReactNode;
+  run: () => void;
+}
+
+function matchesQuery(query: string, ...fields: (string | undefined)[]): boolean {
+  if (!query) return true;
+  return fields.some((field) => field?.toLowerCase().includes(query));
+}
+
+export function CommandPalette({ open, onOpenChange, system }: CommandPaletteProps) {
+  const navigate = useNavigate();
+  const theme = usePreferences((state) => state.theme);
+  const setTheme = usePreferences((state) => state.setTheme);
+  const resolved = useResolvedTheme(theme);
+  const [query, setQuery] = useState('');
+  const debounced = useDebouncedValue(query.trim(), 200);
+  const [commandNode, setCommandNode] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open) setQuery('');
+  }, [open]);
+
+  // cmdk only writes aria-activedescendant after an explicit arrow-key move;
+  // keep it pointing at the visually selected option from the very first render
+  // and after every search/filter change for a complete combobox ARIA contract.
+  useEffect(() => {
+    if (!open || !commandNode) return;
+    const root = commandNode;
+    const sync = () => {
+      const input = root.querySelector<HTMLInputElement>('[cmdk-input]');
+      if (!input) return;
+      const selected = root.querySelector<HTMLElement>('[cmdk-item][aria-selected="true"]');
+      const selectedId = selected?.id ?? '';
+      if (selectedId) {
+        if (input.getAttribute('aria-activedescendant') !== selectedId) {
+          input.setAttribute('aria-activedescendant', selectedId);
+        }
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['aria-selected', 'id'],
+    });
+    return () => observer.disconnect();
+  }, [open, commandNode]);
+
+  const searchQ = useQuery({
+    queryKey: ['files', 'search', 'palette', debounced],
+    queryFn: () => api.files.search({ q: debounced, limit: 8 }),
+    enabled: open && debounced.length > 0,
+    staleTime: 5000,
+    retry: false,
+  });
+
+  const lanTarget =
+    system.server?.lanUrls[0] ??
+    (system.server
+      ? `http://${system.server.host}:${system.server.port}`
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : '');
+
+  const trimmed = query.trim().toLowerCase();
+
+  const pageEntries = useMemo<PaletteEntry[]>(
+    () =>
+      PRIMARY_NAV.filter((item) =>
+        matchesQuery(trimmed, item.label, item.shortLabel, item.description, item.to),
+      ).map((item) => {
+        const Icon = item.icon;
+        return {
+          id: `nav-${item.id}`,
+          label: item.label,
+          sub: item.description,
+          icon: <Icon size={16} aria-hidden="true" />,
+          run: () => navigate(item.to),
+        };
+      }),
+    [trimmed, navigate],
+  );
+
+  const actionEntries = useMemo<PaletteEntry[]>(() => {
+    const actions: (PaletteEntry & { keywords?: string })[] = [
+      {
+        id: 'action-go-downloads',
+        label: '前往下载',
+        sub: '解析链接与管理下载队列',
+        icon: <Download size={16} aria-hidden="true" />,
+        keywords: 'download xiazai 下载 解析',
+        run: () => navigate('/downloads'),
+      },
+      {
+        id: 'action-toggle-theme',
+        label: resolved === 'dark' ? '切换为浅色主题' : '切换为深色主题',
+        sub: '快速切换界面外观',
+        icon:
+          resolved === 'dark' ? (
+            <Sun size={16} aria-hidden="true" />
+          ) : (
+            <Moon size={16} aria-hidden="true" />
+          ),
+        keywords: `theme zhuti 主题 外观 ${theme}`,
+        run: () => setTheme(resolved === 'dark' ? 'light' : 'dark'),
+      },
+      {
+        id: 'action-copy-lan',
+        label: '复制局域网地址',
+        sub: lanTarget || '当前访问地址',
+        icon: <Copy size={16} aria-hidden="true" />,
+        keywords: 'lan url copy fuzhi 复制 局域网 地址',
+        run: () => {
+          void copyText(lanTarget).then((ok) => {
+            if (!ok) {
+              toast.error('复制失败，请检查浏览器剪贴板权限');
+              return;
+            }
+            const hasLan = (system.server?.lanUrls.length ?? 0) > 0;
+            toast.success(hasLan ? '已复制局域网地址' : '未开启局域网监听，已复制本机地址', {
+              description: lanTarget,
+            });
+          });
+        },
+      },
+    ];
+    return actions.filter((action) =>
+      matchesQuery(trimmed, action.label, action.sub, action.keywords),
+    );
+  }, [trimmed, resolved, theme, setTheme, lanTarget, navigate, system.server?.lanUrls]);
+
+  const fileEntries = useMemo<PaletteEntry[]>(() => {
+    if (debounced.length === 0) return [];
+    return (searchQ.data?.items ?? []).map((entry: FileEntry) => ({
+      id: `file-${entry.path}`,
+      label: entry.name,
+      sub: entry.isDir
+        ? `文件夹 · /${entry.path}`
+        : `${formatBytes(entry.size)} · /${entry.path}`,
+      icon: entry.isDir ? (
+        <Folder size={16} className="text-accent" aria-hidden="true" />
+      ) : (
+        <FileText size={16} className="text-muted-foreground" aria-hidden="true" />
+      ),
+      run: () => {
+        if (entry.isDir) {
+          navigate(`/?${new URLSearchParams({ path: entry.path }).toString()}`);
+        } else {
+          navigate(
+            `/?${new URLSearchParams({ path: parentRel(entry.path), preview: entry.path }).toString()}`,
+          );
+        }
+      },
+    }));
+  }, [debounced, searchQ.data, navigate]);
+
+  const totalEntries = pageEntries.length + actionEntries.length + fileEntries.length;
+  const searching = debounced.length > 0 && searchQ.isFetching;
+  const showEmpty = totalEntries === 0 && !searching;
+
+  const choose = (entry: PaletteEntry) => {
+    onOpenChange(false);
+    entry.run();
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        size="lg"
+        showClose={false}
+        className="top-3 bottom-auto max-h-[80dvh] sm:top-[16%] sm:translate-y-0"
+        aria-label="命令面板"
+      >
+        <DialogTitle className="sr-only">命令面板</DialogTitle>
+        <DialogDescription className="sr-only">
+          搜索共享空间中的文件、跳转页面或执行快捷动作
+        </DialogDescription>
+        <Command ref={setCommandNode} shouldFilter={false} loop label="命令面板">
+          <CommandInput
+            autoFocus
+            value={query}
+            onValueChange={setQuery}
+            placeholder="搜索文件、页面或快捷动作…"
+            aria-label="命令面板搜索"
+            spellCheck={false}
+          />
+          <CommandList aria-label="命令结果">
+            {pageEntries.length > 0 ? (
+              <CommandGroup heading="导航">
+                {pageEntries.map((entry) => (
+                  <CommandItem key={entry.id} value={entry.id} onSelect={() => choose(entry)}>
+                    <span className="text-muted-foreground">{entry.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-foreground">{entry.label}</span>
+                      <span className="block truncate text-[11px] text-muted-foreground">
+                        {entry.sub}
+                      </span>
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+
+            {actionEntries.length > 0 ? (
+              <CommandGroup heading="快捷动作">
+                {actionEntries.map((entry) => (
+                  <CommandItem key={entry.id} value={entry.id} onSelect={() => choose(entry)}>
+                    <span className="text-muted-foreground">{entry.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-foreground">{entry.label}</span>
+                      <span className="block truncate text-[11px] text-muted-foreground">
+                        {entry.sub}
+                      </span>
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+
+            {fileEntries.length > 0 ? (
+              <CommandGroup heading="共享空间">
+                {fileEntries.map((entry) => (
+                  <CommandItem key={entry.id} value={entry.id} onSelect={() => choose(entry)}>
+                    {entry.icon}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-foreground">{entry.label}</span>
+                      <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                        {entry.sub}
+                      </span>
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+
+            {searching ? (
+              <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+                <Spinner size={14} />
+                正在共享空间里查找…
+              </div>
+            ) : null}
+
+            {showEmpty ? (
+              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+                {query.trim() ? (
+                  <>没有找到「{query.trim()}」，试试更短的关键词。</>
+                ) : (
+                  <>输入文件名可递归搜索共享空间，或选择上方页面与快捷动作。</>
+                )}
+              </div>
+            ) : null}
+          </CommandList>
+          <CommandFooter>
+            <span className="inline-flex items-center gap-1">
+              <kbd>↑</kbd>
+              <kbd>↓</kbd> 选择
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd>Enter</kbd> 打开
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd>Esc</kbd> 关闭
+            </span>
+          </CommandFooter>
+        </Command>
+      </DialogContent>
+    </Dialog>
+  );
+}

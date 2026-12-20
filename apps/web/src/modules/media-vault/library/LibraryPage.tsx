@@ -1,0 +1,613 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Film,
+  Image as ImageIcon,
+  Layers,
+  Library,
+  Music2,
+  RefreshCw,
+  Search,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { api, errorMessage } from '../../../lib/api';
+import { parentRel } from '../../../lib/files';
+import type { LibraryItem, LibraryLocalFile } from '../../../lib/types';
+import { cn } from '../../../lib/utils';
+import { useDebouncedValue } from '../../../hooks/useNow';
+import { PageHeader } from '../../../components/ui/page-header';
+import { Button } from '../../../components/ui/button';
+import { Card } from '../../../components/ui/card';
+import { Input } from '../../../components/ui/input';
+import { Select, type SelectOption } from '../../../components/ui/select';
+import { EmptyState } from '../../../components/ui/empty-state';
+import { ErrorState } from '../../../components/ui/error-state';
+import { Skeleton } from '../../../components/ui/skeleton';
+import { LibraryCard } from './LibraryCard';
+import { LibraryDetailSheet } from './LibraryDetailSheet';
+
+const ALL = '__all__';
+const PAGE_SIZE = 24;
+const ALL_CATEGORY_KEY = 'all';
+
+interface CategoryDef {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  description: string;
+  emptyDescription: string;
+}
+
+const CATEGORY_DEFS: CategoryDef[] = [
+  {
+    key: 'video',
+    label: '视频',
+    icon: Film,
+    description: '解析归档的视频与直播媒体档案',
+    emptyDescription: '去下载页解析一个视频链接，成功后会自动沉淀为视频档案。',
+  },
+  {
+    key: 'image',
+    label: '图片',
+    icon: ImageIcon,
+    description: '图片、图集与单图媒体档案',
+    emptyDescription: '当前没有归入图片的档案；解析图片类链接后会出现在这里。',
+  },
+  {
+    key: 'audio',
+    label: '音频',
+    icon: Music2,
+    description: '纯音频、播客与音乐类档案',
+    emptyDescription: '当前没有归入音频的档案；解析纯音频链接后会出现在这里。',
+  },
+  {
+    key: 'other',
+    label: '其他',
+    icon: Layers,
+    description: '未归入视频、图片或音频的媒体档案',
+    emptyDescription: '当前没有归入其他类别的档案。',
+  },
+];
+
+const ALL_DEF: CategoryDef = {
+  key: ALL_CATEGORY_KEY,
+  label: '全部档案',
+  icon: Layers,
+  description: '按最近解析时间浏览全部媒体档案',
+  emptyDescription:
+    '去下载页解析一个视频链接。成功后，标题、作者、简介与格式都会自动沉淀到这里。',
+};
+const CATEGORY_KEYS = new Set(CATEGORY_DEFS.map((item) => item.key));
+
+function LibrarySkeleton() {
+  return (
+    <div
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      role="status"
+      aria-label="正在加载资料库"
+    >
+      {Array.from({ length: 8 }).map((_, index) => (
+        <div key={index} className="overflow-hidden rounded-lg border border-border bg-card">
+          <Skeleton className="aspect-video w-full rounded-none" />
+          <div className="space-y-2 p-3">
+            <Skeleton className="h-3.5 w-[88%]" />
+            <Skeleton className="h-2.5 w-1/2" />
+            <Skeleton className="h-2.5 w-[96%]" />
+            <Skeleton className="h-2.5 w-2/3" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CategorySkeleton() {
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <Skeleton className="h-4 w-24" />
+        <Skeleton className="h-3 w-20" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
+        {Array.from({ length: 5 }).map((_, index) => (
+          <Skeleton key={index} className="h-[112px] w-full rounded-lg" />
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export default function LibraryPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawCategory = searchParams.get('category');
+  const activeCategory =
+    rawCategory && CATEGORY_KEYS.has(rawCategory) ? rawCategory : null;
+  const isAllView = rawCategory === ALL_CATEGORY_KEY;
+  const isListing = Boolean(activeCategory) || isAllView;
+  const activeMeta: CategoryDef | null = isAllView
+    ? ALL_DEF
+    : activeCategory
+      ? CATEGORY_DEFS.find((item) => item.key === activeCategory) ?? null
+      : null;
+  const categoryFilter = activeCategory ?? undefined;
+
+  const [searchInput, setSearchInput] = useState('');
+  const [uploader, setUploader] = useState('');
+  const [extractor, setExtractor] = useState('');
+  const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<LibraryItem | null>(null);
+  const [reparsingId, setReparsingId] = useState<number | null>(null);
+  const debouncedQ = useDebouncedValue(searchInput.trim(), 320);
+
+  useEffect(() => {
+    setOffset(0);
+  }, [activeCategory, isAllView, debouncedQ, uploader, extractor]);
+
+  const overviewQ = useQuery({
+    queryKey: ['library', 'overview'],
+    queryFn: () => api.library.list({ limit: 1, offset: 0 }),
+    enabled: !isListing,
+  });
+
+  const libraryQ = useQuery({
+    queryKey: [
+      'library',
+      'list',
+      {
+        category: categoryFilter ?? 'all',
+        q: debouncedQ,
+        uploader,
+        extractor,
+        offset,
+        limit: PAGE_SIZE,
+      },
+    ],
+    queryFn: () =>
+      api.library.list({
+        category: categoryFilter,
+        q: debouncedQ || undefined,
+        uploader: uploader || undefined,
+        extractor: extractor || undefined,
+        limit: PAGE_SIZE,
+        offset,
+      }),
+    enabled: isListing,
+    placeholderData: keepPreviousData,
+  });
+
+  const data = libraryQ.data;
+  const items = data?.items ?? [];
+  const total = data?.total ?? 0;
+  const hasFilters = Boolean(debouncedQ || uploader || extractor);
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const currentPage = Math.min(totalPages, Math.floor(offset / PAGE_SIZE) + 1);
+
+  useEffect(() => {
+    if (data && data.items.length === 0 && data.total > 0 && offset > 0) {
+      setOffset(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE));
+    }
+  }, [data, offset]);
+
+  const uploaderOptions: SelectOption[] = useMemo(
+    () => [
+      { value: ALL, label: '全部作者' },
+      ...(data?.uploaders ?? []).map((facet) => ({
+        value: facet.name,
+        label: facet.name,
+        hint: `${facet.count} 条`,
+      })),
+    ],
+    [data?.uploaders],
+  );
+  const extractorOptions: SelectOption[] = useMemo(
+    () => [
+      { value: ALL, label: '全部来源' },
+      ...(data?.extractors ?? []).map((facet) => ({
+        value: facet.name,
+        label: facet.name,
+        hint: `${facet.count} 条`,
+      })),
+    ],
+    [data?.extractors],
+  );
+
+  const selectedItem = selected ? items.find((item) => item.id === selected.id) ?? selected : null;
+
+  const clearFilters = () => {
+    setSearchInput('');
+    setUploader('');
+    setExtractor('');
+    setOffset(0);
+  };
+
+  const selectCategory = (key: string) => {
+    setSearchInput('');
+    setUploader('');
+    setExtractor('');
+    setOffset(0);
+    setSelected(null);
+    const next = new URLSearchParams(searchParams);
+    next.set('category', key);
+    setSearchParams(next);
+  };
+
+  const backToCategories = () => {
+    setSearchInput('');
+    setUploader('');
+    setExtractor('');
+    setOffset(0);
+    setSelected(null);
+    setSearchParams(new URLSearchParams());
+  };
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['library'] });
+  };
+
+  const reparse = async (item: LibraryItem) => {
+    if (reparsingId !== null) return;
+    setReparsingId(item.id);
+    try {
+      await api.parse.enqueue([item.webpageUrl]);
+      toast.success('已加入解析队列', {
+        description: '正在跳转到下载页，解析完成后可选择格式下载。',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['parse'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      setSelected(null);
+      navigate('/downloads');
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setReparsingId(null);
+    }
+  };
+
+  const download = (item: LibraryItem) => {
+    setSelected(null);
+    navigate(`/downloads?${new URLSearchParams({ url: item.webpageUrl }).toString()}`);
+  };
+
+  const openLocalFile = (file: LibraryLocalFile) => {
+    setSelected(null);
+    navigate(
+      `/?${new URLSearchParams({ path: parentRel(file.fileRel), preview: file.fileRel }).toString()}`,
+    );
+  };
+
+  const openLocalDir = (file: LibraryLocalFile) => {
+    setSelected(null);
+    navigate(`/?${new URLSearchParams({ path: parentRel(file.fileRel) }).toString()}`);
+  };
+
+  const overviewData = overviewQ.data;
+  const overviewTotal = overviewData?.total ?? 0;
+  const categoryCards: (CategoryDef & { count: number })[] = [
+    { ...ALL_DEF, count: overviewTotal },
+    ...CATEGORY_DEFS.map((def) => ({
+      ...def,
+      count: overviewData?.categories.find((item) => item.key === def.key)?.count ?? 0,
+    })),
+  ];
+  const refreshBusy = isListing
+    ? libraryQ.isFetching || libraryQ.isPending
+    : overviewQ.isFetching || overviewQ.isPending;
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title={activeMeta ? `${activeMeta.label} · 资料库` : '资料库'}
+        description={
+          activeMeta
+            ? activeMeta.description
+            : '先按媒体类型选择分类（视频、图片、音频等），再浏览每次解析沉淀的媒体档案。'
+        }
+        actions={
+          <Button variant="secondary" size="sm" onClick={refresh} loading={refreshBusy}>
+            {!refreshBusy ? <RefreshCw size={14} aria-hidden="true" /> : null}
+            刷新
+          </Button>
+        }
+      />
+
+      {!isListing ? (
+        overviewQ.isPending ? (
+          <CategorySkeleton />
+        ) : overviewQ.isError ? (
+          <Card>
+            <ErrorState
+              message={errorMessage(overviewQ.error)}
+              onRetry={() => void overviewQ.refetch()}
+            />
+          </Card>
+        ) : (
+          <>
+            <Card className="overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex size-7 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
+                    <Layers size={14} aria-hidden="true" />
+                  </span>
+                  <h2 className="text-sm font-semibold text-foreground">媒体分类</h2>
+                </div>
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  共 {overviewTotal} 条档案
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
+                {categoryCards.map((card) => {
+                  const Icon = card.icon;
+                  const isAllCard = card.key === ALL_CATEGORY_KEY;
+                  return (
+                    <button
+                      key={card.key}
+                      type="button"
+                      onClick={() => selectCategory(card.key)}
+                      aria-label={`查看${card.label}，共 ${card.count} 条档案`}
+                      className={cn(
+                        'group flex min-h-[116px] flex-col justify-between gap-3 rounded-lg border p-3.5 text-left shadow-xs transition-colors outline-none hover:border-border-strong hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50',
+                        isAllCard
+                          ? 'border-accent/25 bg-accent-soft/40'
+                          : 'border-border bg-card',
+                      )}
+                    >
+                      <div className="flex w-full items-start justify-between gap-2">
+                        <span
+                          className={cn(
+                            'flex size-9 items-center justify-center rounded-md border',
+                            isAllCard
+                              ? 'border-accent/20 bg-card text-accent'
+                              : 'border-border bg-muted text-muted-foreground',
+                          )}
+                        >
+                          <Icon size={17} aria-hidden="true" />
+                        </span>
+                        <span className="text-2xl font-semibold leading-none tracking-tight tabular-nums text-foreground">
+                          {card.count}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-foreground">
+                          {card.label}
+                        </div>
+                        <div className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                          {card.description}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </Card>
+
+            {overviewTotal === 0 ? (
+              <Card>
+                <EmptyState
+                  icon={<Library size={24} aria-hidden="true" />}
+                  title="资料库还是空的"
+                  description="去下载页解析一个视频链接。成功后，标题、作者、简介与格式都会自动沉淀到对应分类。"
+                  action={
+                    <Button variant="primary" size="sm" onClick={() => navigate('/downloads')}>
+                      去解析视频链接
+                    </Button>
+                  }
+                />
+              </Card>
+            ) : (
+              <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
+                选择上方任一分类查看档案列表；分类按解析元数据自动归档，同一来源再次解析会更新原档案。
+              </p>
+            )}
+          </>
+        )
+      ) : (
+        <>
+          <Card>
+            <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+              <Button variant="ghost" size="sm" onClick={backToCategories}>
+                <ArrowLeft size={14} aria-hidden="true" />
+                分类首页
+              </Button>
+              <span className="h-4 w-px bg-border" aria-hidden="true" />
+              <div className="flex min-w-0 flex-wrap items-center gap-1" aria-label="切换资料库分类">
+                {[{ ...ALL_DEF, count: undefined }, ...CATEGORY_DEFS].map((card) => {
+                  const key = card.key;
+                  const isActive = isAllView ? key === ALL_CATEGORY_KEY : key === activeCategory;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => selectCategory(key)}
+                      className={cn(
+                        'rounded-sm px-2 py-1 text-[11px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                        isActive
+                          ? 'bg-accent-soft font-medium text-accent'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      {card.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {!libraryQ.isPending && !libraryQ.isError ? (
+                <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
+                  共 {total} 条
+                </span>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 p-3">
+              <div className="relative w-full min-w-0 sm:w-auto sm:max-w-sm sm:flex-1">
+                <Search
+                  size={14}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  placeholder="搜索标题、作者或简介…"
+                  aria-label="搜索资料库"
+                  spellCheck={false}
+                  className="h-8 pl-8 pr-8 text-xs"
+                />
+                {searchInput ? (
+                  <button
+                    type="button"
+                    className="absolute right-2 top-1/2 inline-flex size-4 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => setSearchInput('')}
+                    aria-label="清空搜索"
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              <Select
+                value={uploader || ALL}
+                onValueChange={(value) => {
+                  setUploader(value === ALL ? '' : value);
+                  setOffset(0);
+                }}
+                options={uploaderOptions}
+                ariaLabel="按作者筛选资料库"
+                size="sm"
+                className="w-[calc(50%-0.25rem)] sm:w-auto sm:max-w-[12rem]"
+              />
+              <Select
+                value={extractor || ALL}
+                onValueChange={(value) => {
+                  setExtractor(value === ALL ? '' : value);
+                  setOffset(0);
+                }}
+                options={extractorOptions}
+                ariaLabel="按来源筛选资料库"
+                size="sm"
+                className="w-[calc(50%-0.25rem)] sm:w-auto sm:max-w-[10rem]"
+              />
+              {hasFilters ? (
+                <Button variant="ghost" size="sm" onClick={clearFilters}>
+                  <X size={13} aria-hidden="true" />
+                  清除筛选
+                </Button>
+              ) : null}
+            </div>
+          </Card>
+
+          {libraryQ.isPending ? (
+            <LibrarySkeleton />
+          ) : libraryQ.isError ? (
+            <Card>
+              <ErrorState
+                message={errorMessage(libraryQ.error)}
+                onRetry={() => void libraryQ.refetch()}
+              />
+            </Card>
+          ) : items.length === 0 ? (
+            <Card>
+              <EmptyState
+                icon={<Library size={24} aria-hidden="true" />}
+                title={
+                  hasFilters
+                    ? '没有找到符合条件的媒体档案'
+                    : `暂无${activeMeta?.label ?? '媒体'}档案`
+                }
+                description={
+                  hasFilters
+                    ? '换一个关键词，或清除作者、来源筛选后再试。'
+                    : activeMeta?.emptyDescription ?? '当前分类没有档案。'
+                }
+                action={
+                  hasFilters ? (
+                    <Button variant="secondary" size="sm" onClick={clearFilters}>
+                      清除筛选
+                    </Button>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button variant="secondary" size="sm" onClick={backToCategories}>
+                        返回分类
+                      </Button>
+                      {(activeCategory === 'video' || isAllView) && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => navigate('/downloads')}
+                        >
+                          去解析视频链接
+                        </Button>
+                      )}
+                    </div>
+                  )
+                }
+              />
+            </Card>
+          ) : (
+            <>
+              <div
+                className={`grid grid-cols-1 gap-4 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${
+                  libraryQ.isFetching ? 'opacity-70' : ''
+                }`}
+              >
+                {items.map((item) => (
+                  <LibraryCard item={item} key={item.id} onOpen={setSelected} />
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-[11px] text-muted-foreground">
+                <span className="tabular-nums">
+                  第 {offset + 1}–{Math.min(offset + items.length, total)} 条，共 {total} 条档案
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                    disabled={offset === 0}
+                    aria-label="上一页"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" />
+                    上一页
+                  </Button>
+                  <span className="px-1 tabular-nums">
+                    {currentPage} / {totalPages}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setOffset(offset + PAGE_SIZE)}
+                    disabled={offset + PAGE_SIZE >= total}
+                    aria-label="下一页"
+                  >
+                    下一页
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
+
+      <LibraryDetailSheet
+        item={selectedItem}
+        open={Boolean(selectedItem)}
+        onOpenChange={(open) => {
+          if (!open) setSelected(null);
+        }}
+        onReparse={reparse}
+        reparsing={reparsingId !== null && reparsingId === selectedItem?.id}
+        onDownload={download}
+        onOpenLocalFile={openLocalFile}
+        onOpenLocalDir={openLocalDir}
+      />
+    </div>
+  );
+}
