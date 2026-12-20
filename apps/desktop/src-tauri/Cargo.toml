@@ -1,0 +1,24 @@
+[package]
+name = "meridian-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Meridian desktop shell for Windows and macOS, powered by Tauri 2."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+rfd = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true }
+arboard = "3"
+meridian-core = { path = "../../../crates/meridian-core" }
+meridian-server = { path = "../../../crates/meridian-server" }
+uuid.workspace = true
+
+[[bin]]
+name = "meridian-desktop"
+path = "src/main.rs"

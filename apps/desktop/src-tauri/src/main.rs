@@ -1,0 +1,1375 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! Meridian Desktop — a thin Tauri 2 shell around the same Rust core and Axum
+//! API used by the web build. The embedded server only listens on loopback and
+//! always requires a random per-launch token.
+
+use meridian_core::{AppService, CoreConfig};
+use meridian_core::platform::legacy;
+use meridian_core::platform::share::{ShareDevice, ShareDeviceStore};
+use meridian_server::{spawn_server, ServerHandle, ServerOptions};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use tauri::{AppHandle, Manager, State};
+
+const CONFIG_FILE_NAME: &str = "desktop-config.json";
+const SWITCH_DIALOG_TITLE: &str = "选择共享目录";
+const DEFAULT_SHARE_PORT: u16 = 9001;
+/// Returned as the command error when the user dismisses the folder picker
+/// without choosing anything. The web UI treats this value as a no-op.
+const SWITCH_CANCELLED: &str = "cancelled";
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeInfo {
+    api_base: String,
+    token: Option<String>,
+    desktop: bool,
+    version: String,
+    platform: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct DesktopConfigFile {
+    root_dir: String,
+}
+
+struct DesktopState {
+    runtime: RwLock<RuntimeInfo>,
+    server: Mutex<Option<ServerHandle>>,
+    lan_server: Mutex<Option<ServerHandle>>,
+    service: Mutex<Option<AppService>>,
+    current_root: Mutex<PathBuf>,
+    data_dir: PathBuf,
+    config_path: PathBuf,
+    token: String,
+    /// Per-device LAN authorization tokens; one independently revocable token
+    /// per authorized device.
+    share_devices: Arc<ShareDeviceStore>,
+    discover_tools: bool,
+    auto_import_legacy: bool,
+    /// Serializes runtime switches so only one dialog / service rebuild can run at a time.
+    switch_lock: tokio::sync::Mutex<()>,
+}
+
+impl DesktopState {
+    fn current_runtime(&self) -> RuntimeInfo {
+        self.runtime
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn current_root(&self) -> PathBuf {
+        self.current_root
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// Replace the active share root while keeping the old runtime serving until
+    /// the replacement service, server and persisted config are all ready.
+    async fn apply_shared_root_switch(
+        &self,
+        picked: Option<PathBuf>,
+    ) -> Result<RuntimeInfo, String> {
+        let picked = picked.ok_or_else(|| SWITCH_CANCELLED.to_string())?;
+        let new_root = match validate_switch_root(&picked, &self.current_root(), &self.data_dir)? {
+            SwitchTarget::Unchanged => return Ok(self.current_runtime()),
+            SwitchTarget::New(root) => root,
+        };
+
+        let config = config_for_root(
+            &new_root,
+            &self.data_dir,
+            self.discover_tools,
+            self.auto_import_legacy,
+        );
+        let new_service = AppService::new(config)
+            .await
+            .map_err(|error| format!("无法使用所选共享目录：{error}"))?;
+        if let Err(error) = new_service.start_background().await {
+            new_service.shutdown().await;
+            return Err(format!("无法启动后台任务：{error}"));
+        }
+
+        let new_server = match spawn_server(
+            new_service.clone(),
+            ServerOptions::embedded(self.token.clone()),
+        )
+        .await
+        {
+            Ok(server) => server,
+            Err(error) => {
+                new_service.shutdown().await;
+                return Err(format!("无法启动内嵌服务：{error}"));
+            }
+        };
+
+        // Persist before swapping so a write failure leaves the current runtime untouched.
+        if let Err(error) = write_desktop_config(&self.config_path, &new_root) {
+            new_server.shutdown().await;
+            new_service.shutdown().await;
+            return Err(error);
+        }
+
+        let runtime = RuntimeInfo {
+            api_base: new_server.base_url.clone(),
+            token: Some(self.token.clone()),
+            desktop: true,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: std::env::consts::OS.to_string(),
+        };
+
+        let lan_port_before = self
+            .lan_server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|handle| handle.meta.port);
+        let old_server = self
+            .server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .replace(new_server);
+        let old_service = self
+            .service
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .replace(new_service);
+        *self
+            .current_root
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = new_root;
+        *self
+            .runtime
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = runtime.clone();
+
+        // Rebind the LAN-facing server (if sharing was open) onto the new
+        // service and the same port so LAN clients follow the root switch.
+        if let Some(port) = lan_port_before {
+            let old_lan = self
+                .lan_server
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(old_lan) = old_lan {
+                old_lan.abort().await;
+            }
+            let lan_service = self
+                .service
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .cloned();
+            if let Some(lan_service) = lan_service {
+                match spawn_lan_server(lan_service, &self.share_devices, port).await {
+                    Ok(handle) => {
+                        *self
+                            .lan_server
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = Some(handle);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[meridian-desktop] warning: 网络共享在切换共享目录后未能重启：{error}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // The new server is already live. Stop the old service's workers first, then
+        // shut the old listener down in the background: its graceful shutdown waits for
+        // long-lived SSE connections, which close when the frontend reloads.
+        if let Some(old_service) = old_service {
+            old_service.shutdown().await;
+        }
+        if let Some(old_server) = old_server {
+            tokio::spawn(async move {
+                old_server.shutdown().await;
+            });
+        }
+
+        Ok(runtime)
+    }
+
+    fn network_share_state(&self) -> NetworkShareState {
+        let guard = self
+            .lan_server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(handle) => NetworkShareState {
+                enabled: true,
+                port: handle.meta.port,
+                urls: handle.meta.lan_urls.clone(),
+                local_url: Some(handle.base_url.clone()),
+            },
+            None => NetworkShareState {
+                enabled: false,
+                port: DEFAULT_SHARE_PORT,
+                urls: Vec::new(),
+                local_url: None,
+            },
+        }
+    }
+
+    async fn enable_network_share_on(&self, port: u16) -> Result<NetworkShareState, String> {
+        {
+            let guard = self
+                .lan_server
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if guard.is_some() {
+                drop(guard);
+                return Ok(self.network_share_state());
+            }
+        }
+        let service = self
+            .service
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "内嵌服务尚未就绪，无法开启网络共享".to_string())?;
+        let handle = spawn_lan_server(service, &self.share_devices, port).await?;
+        *self
+            .lan_server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(handle);
+        Ok(self.network_share_state())
+    }
+
+    async fn disable_network_share(&self) -> Result<NetworkShareState, String> {
+        let handle = self
+            .lan_server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            handle.abort().await;
+        }
+        Ok(self.network_share_state())
+    }
+}
+
+async fn spawn_lan_server(
+    service: AppService,
+    share_devices: &Arc<ShareDeviceStore>,
+    port: u16,
+) -> Result<ServerHandle, String> {
+    let mut last_error = String::new();
+    for attempt in 0..6u32 {
+        let mut options = ServerOptions::embedded("");
+        options.token = None;
+        options.share_devices = Some(share_devices.clone());
+        options.host = "0.0.0.0".to_string();
+        options.port = port;
+        match spawn_server(service.clone(), options).await {
+            Ok(handle) => return Ok(handle),
+            Err(error) => {
+                last_error = error.to_string();
+                if attempt < 5 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+    Err(format!("无法开启网络共享（端口 {port}）：{last_error}"))
+}
+
+fn config_for_root(
+    root_dir: &Path,
+    data_dir: &Path,
+    discover_tools: bool,
+    auto_import_legacy: bool,
+) -> CoreConfig {
+    let mut config = CoreConfig::new(root_dir, data_dir);
+    config.parse_concurrency = 1;
+    config.discover_tools = discover_tools;
+    config.auto_import_legacy = auto_import_legacy;
+    config
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedDownloadDir {
+    /// `relative`: chosen folder is inside the current shared root.
+    /// `root`: chosen folder became the new shared root (downloads save at root).
+    mode: String,
+    relative: Option<String>,
+    root: Option<String>,
+    changed_root: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkShareState {
+    enabled: bool,
+    port: u16,
+    urls: Vec<String>,
+    local_url: Option<String>,
+}
+
+fn relative_path_within(root: &Path, target: &Path) -> Option<String> {
+    target.strip_prefix(root).ok().map(|path| {
+        path.components()
+            .filter_map(|component| component.as_os_str().to_str())
+            .collect::<Vec<_>>()
+            .join("/")
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootSource {
+    Env,
+    Saved,
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartupRoot {
+    path: PathBuf,
+    source: RootSource,
+    warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SwitchTarget {
+    /// The picked folder resolves to the currently active share root.
+    Unchanged,
+    /// A different, validated canonical share root.
+    New(PathBuf),
+}
+
+#[tauri::command]
+fn get_runtime(state: State<'_, DesktopState>) -> RuntimeInfo {
+    state.current_runtime()
+}
+
+#[tauri::command]
+async fn choose_shared_root(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<RuntimeInfo, String> {
+    let _switch_guard = state.switch_lock.lock().await;
+    let picked = pick_folder(&app).await?;
+    state.apply_shared_root_switch(picked).await
+}
+
+/// Desktop download-directory picker: browse any local folder. A folder inside
+/// the current shared root becomes a relative save path; a folder outside it
+/// is switched to become the new shared root and used as the save directory.
+#[tauri::command]
+async fn pick_download_directory(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<PickedDownloadDir, String> {
+    let _switch_guard = state.switch_lock.lock().await;
+    let picked = pick_folder(&app).await?;
+    let picked = picked.ok_or_else(|| SWITCH_CANCELLED.to_string())?;
+    let canonical = fs::canonicalize(&picked)
+        .map_err(|error| format!("无法访问所选目录 {}：{error}", picked.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("所选路径不是文件夹：{}", canonical.display()));
+    }
+    let current = fs::canonicalize(state.current_root())
+        .unwrap_or_else(|_| state.current_root());
+    if let Some(relative) = relative_path_within(&current, &canonical) {
+        return Ok(PickedDownloadDir {
+            mode: "relative".to_string(),
+            relative: Some(relative),
+            root: None,
+            changed_root: false,
+        });
+    }
+    let root_text = plain_path_text(&canonical);
+    state
+        .apply_shared_root_switch(Some(canonical))
+        .await?;
+    Ok(PickedDownloadDir {
+        mode: "root".to_string(),
+        relative: Some(String::new()),
+        root: Some(root_text),
+        changed_root: true,
+    })
+}
+
+/// Pick a folder to add to the remote/LAN shared path list without switching
+/// the primary shared root.
+#[tauri::command]
+async fn pick_remote_root_folder(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<String, String> {
+    let _switch_guard = state.switch_lock.lock().await;
+    let picked = pick_folder(&app).await?;
+    let picked = picked.ok_or_else(|| SWITCH_CANCELLED.to_string())?;
+    let canonical = fs::canonicalize(&picked)
+        .map_err(|error| format!("无法访问所选目录 {}：{error}", picked.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("所选路径不是文件夹：{}", canonical.display()));
+    }
+    Ok(plain_path_text(&canonical))
+}
+
+#[tauri::command]
+fn get_network_share_state(state: State<'_, DesktopState>) -> NetworkShareState {
+    state.network_share_state()
+}
+
+#[tauri::command]
+fn list_share_devices(state: State<'_, DesktopState>) -> Vec<ShareDevice> {
+    state.share_devices.list()
+}
+
+#[tauri::command]
+fn create_share_device(
+    state: State<'_, DesktopState>,
+    name: Option<String>,
+) -> Result<ShareDevice, String> {
+    state.share_devices.create(name.as_deref())
+}
+
+#[tauri::command]
+fn rename_share_device(
+    state: State<'_, DesktopState>,
+    id: String,
+    name: String,
+) -> Result<ShareDevice, String> {
+    state.share_devices.rename(&id, &name)
+}
+
+#[tauri::command]
+fn rotate_share_device_token(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<ShareDevice, String> {
+    state.share_devices.rotate_token(&id)
+}
+
+#[tauri::command]
+fn revoke_share_device(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    state.share_devices.revoke(&id)
+}
+
+/// Native clipboard fallback for the "粘贴并解析" button when the WebView's
+/// `navigator.clipboard` permission is unavailable.
+#[tauri::command]
+fn read_clipboard_text() -> Result<String, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("无法访问系统剪贴板：{error}"))?;
+    let text = clipboard
+        .get_text()
+        .map_err(|error| format!("剪贴板中没有可读取的文本：{error}"))?;
+    if text.trim().is_empty() {
+        return Err("剪贴板为空".to_string());
+    }
+    Ok(text)
+}
+
+
+#[tauri::command]
+async fn enable_network_share(state: State<'_, DesktopState>) -> Result<NetworkShareState, String> {
+    let _switch_guard = state.switch_lock.lock().await;
+    state.enable_network_share_on(DEFAULT_SHARE_PORT).await
+}
+
+#[tauri::command]
+async fn disable_network_share(state: State<'_, DesktopState>) -> Result<NetworkShareState, String> {
+    let _switch_guard = state.switch_lock.lock().await;
+    state.disable_network_share().await
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Strip the Windows verbatim prefix (`\\?\`) for readable config files / logs.
+fn plain_path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn parse_config_json(text: &str) -> Result<PathBuf, String> {
+    let config: DesktopConfigFile =
+        serde_json::from_str(text).map_err(|error| format!("无法解析桌面端配置：{error}"))?;
+    if config.root_dir.trim().is_empty() {
+        return Err("桌面端配置缺少 rootDir".to_string());
+    }
+    Ok(PathBuf::from(config.root_dir))
+}
+
+fn load_saved_root(config_path: &Path) -> Result<Option<PathBuf>, String> {
+    let text = match fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "无法读取桌面端配置 {}：{error}",
+                config_path.display()
+            ))
+        }
+    };
+    parse_config_json(&text).map(Some)
+}
+
+fn validate_existing_share_root(path: &Path) -> Result<PathBuf, String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|error| format!("无法访问已保存的共享目录 {}：{error}", path.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!(
+            "已保存的共享目录不是文件夹：{}",
+            canonical.display()
+        ));
+    }
+    fs::read_dir(&canonical)
+        .map_err(|error| format!("已保存的共享目录不可读 {}：{error}", canonical.display()))?;
+    Ok(canonical)
+}
+
+fn validate_saved_root(path: &Path, data_dir: &Path) -> Result<PathBuf, String> {
+    let root = validate_existing_share_root(path)?;
+    let data_dir = fs::canonicalize(data_dir)
+        .map_err(|error| format!("无法访问数据目录 {}：{error}", data_dir.display()))?;
+    if data_dir.starts_with(&root) {
+        return Err(format!(
+            "已保存的共享目录 {} 包含数据目录，无法作为共享根目录",
+            root.display()
+        ));
+    }
+    Ok(root)
+}
+
+fn resolve_startup_root(
+    env_root: Option<PathBuf>,
+    saved_config: Result<Option<PathBuf>, String>,
+    default_root: PathBuf,
+    validate_saved: impl Fn(&Path) -> Result<PathBuf, String>,
+) -> StartupRoot {
+    if let Some(path) = env_root {
+        return StartupRoot {
+            path,
+            source: RootSource::Env,
+            warnings: Vec::new(),
+        };
+    }
+
+    let mut warnings = Vec::new();
+    match saved_config {
+        Ok(Some(saved)) => match validate_saved(&saved) {
+            Ok(canonical) => {
+                return StartupRoot {
+                    path: canonical,
+                    source: RootSource::Saved,
+                    warnings,
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "{error}；已回退到默认共享目录 {}",
+                default_root.display()
+            )),
+        },
+        Ok(None) => {}
+        Err(error) => warnings.push(format!(
+            "{error}；已回退到默认共享目录 {}",
+            default_root.display()
+        )),
+    }
+
+    StartupRoot {
+        path: default_root,
+        source: RootSource::Default,
+        warnings,
+    }
+}
+
+fn write_desktop_config(config_path: &Path, root: &Path) -> Result<(), String> {
+    let parent = config_path
+        .parent()
+        .ok_or_else(|| format!("无效的配置文件路径：{}", config_path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
+    let payload = serde_json::to_string_pretty(&DesktopConfigFile {
+        root_dir: plain_path_text(root),
+    })
+    .map_err(|error| format!("无法序列化桌面端配置：{error}"))?;
+    let payload = format!("{payload}\n");
+
+    // Write to a sibling temp file, fsync, then rename so a crash never leaves a
+    // half-written config behind on either Windows or Unix.
+    let temp_path = parent.join(format!(
+        ".{CONFIG_FILE_NAME}.tmp-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let write_result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temp_path)
+            .map_err(|error| format!("无法写入桌面端配置 {}：{error}", temp_path.display()))?;
+        file.write_all(payload.as_bytes())
+            .map_err(|error| format!("无法写入桌面端配置 {}：{error}", temp_path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("无法同步桌面端配置 {}：{error}", temp_path.display()))?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, config_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!(
+            "无法保存桌面端配置 {}：{error}",
+            config_path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_switch_root(
+    selected: &Path,
+    current_root: &Path,
+    data_dir: &Path,
+) -> Result<SwitchTarget, String> {
+    let canonical = fs::canonicalize(selected)
+        .map_err(|error| format!("无法访问所选目录 {}：{error}", selected.display()))?;
+    if !canonical.is_dir() {
+        return Err(format!("所选路径不是文件夹：{}", canonical.display()));
+    }
+    fs::read_dir(&canonical)
+        .map_err(|error| format!("所选目录不可读 {}：{error}", canonical.display()))?;
+
+    let current = fs::canonicalize(current_root).unwrap_or_else(|_| current_root.to_path_buf());
+    if canonical == current {
+        return Ok(SwitchTarget::Unchanged);
+    }
+
+    let data_dir_canonical = fs::canonicalize(data_dir)
+        .map_err(|error| format!("无法访问数据目录 {}：{error}", data_dir.display()))?;
+    if data_dir_canonical.starts_with(&canonical) {
+        return Err(
+            "数据目录不能位于共享目录内，否则 SQLite 元数据会出现在文件浏览器中；请选择数据目录之外的文件夹"
+                .to_string(),
+        );
+    }
+    Ok(SwitchTarget::New(canonical))
+}
+
+fn pick_folder_blocking() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(SWITCH_DIALOG_TITLE)
+        .pick_folder()
+}
+
+/// macOS file panels must be opened on the main thread. `run_on_main_thread`
+/// dispatches the blocking dialog there while the command awaits the result.
+#[cfg(target_os = "macos")]
+async fn pick_folder(app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(pick_folder_blocking());
+    })
+    .map_err(|error| format!("无法打开目录选择器：{error}"))?;
+    receiver
+        .await
+        .map_err(|_| "目录选择器已关闭，请重试".to_string())
+}
+
+/// Windows/Linux native dialogs can run on a worker thread so the webview and
+/// async runtime stay responsive while the modal dialog is open.
+#[cfg(not(target_os = "macos"))]
+async fn pick_folder(_app: &AppHandle) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(pick_folder_blocking)
+        .await
+        .map_err(|error| format!("目录选择器任务失败：{error}"))
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let document_default = app
+                .path()
+                .document_dir()
+                .map(|dir| dir.join("Meridian Space"))
+                .unwrap_or_else(|_| PathBuf::from("Meridian Space"));
+            let data_dir = env_path("MERIDIAN_DATA_DIR").unwrap_or_else(|| {
+                app.path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| PathBuf::from("meridian-data"))
+            });
+            fs::create_dir_all(&data_dir).map_err(|error| {
+                format!("无法创建数据目录 {}：{error}", data_dir.display())
+            })?;
+            let config_path = data_dir.join(CONFIG_FILE_NAME);
+
+            let env_root = env_path("MERIDIAN_ROOT");
+            let saved_root = load_saved_root(&config_path);
+            let mut default_root = document_default.clone();
+            let mut legacy_root_detected = false;
+            if env_root.is_none() && matches!(&saved_root, Ok(None)) {
+                let probe_config = config_for_root(&document_default, &data_dir, true, true);
+                if let Some(legacy_path) = legacy::find_legacy_db(&probe_config) {
+                    if let Some(detected) =
+                        tauri::async_runtime::block_on(legacy::detect_legacy_share_root(&legacy_path))
+                    {
+                        if detected.is_dir() {
+                            default_root = detected;
+                            legacy_root_detected = true;
+                        }
+                    }
+                }
+            }
+            let startup = resolve_startup_root(
+                env_root,
+                saved_root,
+                default_root,
+                |saved| validate_saved_root(saved, &data_dir),
+            );
+            for warning in &startup.warnings {
+                eprintln!("[meridian-desktop] warning: {warning}");
+            }
+            let root_dir = startup.path;
+            if matches!(startup.source, RootSource::Env | RootSource::Default) {
+                fs::create_dir_all(&root_dir).map_err(|error| {
+                    format!("无法创建共享目录 {}：{error}", root_dir.display())
+                })?;
+            }
+
+            // Friendly first-run note: only for the untouched default share directory.
+            if startup.source == RootSource::Default
+                && !legacy_root_detected
+                && fs::read_dir(&root_dir)
+                    .map(|mut entries| entries.next().is_none())
+                    .unwrap_or(false)
+            {
+                let _ = fs::create_dir_all(root_dir.join("Downloads"));
+                let _ = fs::write(
+                    root_dir.join("欢迎使用 Meridian.txt"),
+                    "欢迎使用 Meridian！\n\n把文件放进这个文件夹，它们会出现在「文件」页。\n在「下载中心」粘贴视频链接，可以排队解析与下载媒体。\n",
+                );
+            }
+
+            let config = config_for_root(&root_dir, &data_dir, true, true);
+            let service = tauri::async_runtime::block_on(async {
+                let service = AppService::new(config)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                service.start_background().await.map_err(|e| e.to_string())?;
+                Ok::<AppService, String>(service)
+            })?;
+            let effective_root = service.root().to_path_buf();
+
+            let token = std::env::var("MERIDIAN_TOKEN")
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}{}",
+                        uuid::Uuid::new_v4().simple(),
+                        uuid::Uuid::new_v4().simple()
+                    )
+                });
+            let share_devices = ShareDeviceStore::open(&data_dir);
+            let server = tauri::async_runtime::block_on(spawn_server(
+                service.clone(),
+                ServerOptions::embedded(token.clone()),
+            ))
+            .map_err(|e| e.to_string())?;
+            let runtime = RuntimeInfo {
+                api_base: server.base_url.clone(),
+                token: Some(token.clone()),
+                desktop: true,
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                platform: std::env::consts::OS.to_string(),
+            };
+            if legacy_root_detected && startup.source == RootSource::Default {
+                if let Err(error) = write_desktop_config(&config_path, service.root()) {
+                    eprintln!("[meridian-desktop] warning: {error}");
+                }
+            }
+            app.manage(DesktopState {
+                runtime: RwLock::new(runtime),
+                server: Mutex::new(Some(server)),
+                lan_server: Mutex::new(None),
+                service: Mutex::new(Some(service)),
+                current_root: Mutex::new(effective_root),
+                data_dir,
+                config_path,
+                token,
+                share_devices,
+                discover_tools: true,
+                auto_import_legacy: true,
+                switch_lock: tokio::sync::Mutex::new(()),
+            });
+
+            #[cfg(target_os = "macos")]
+            {
+                app.set_activation_policy(tauri::ActivationPolicy::Regular);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_runtime,
+            choose_shared_root,
+            pick_download_directory,
+            pick_remote_root_folder,
+            get_network_share_state,
+            list_share_devices,
+            create_share_device,
+            rename_share_device,
+            rotate_share_device_token,
+            revoke_share_device,
+            enable_network_share,
+            disable_network_share,
+            read_clipboard_text
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to run Meridian desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let unique = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+            let path = std::env::temp_dir().join(format!(
+                "meridian-desktop-test-{label}-{}-{}-{}",
+                std::process::id(),
+                unique,
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn parse_config_json_accepts_root_dir_and_rejects_bad_payloads() {
+        let parsed = parse_config_json(r#"{ "rootDir": "D:\\Share" }"#).unwrap();
+        assert_eq!(parsed, PathBuf::from(r"D:\Share"));
+        assert!(parse_config_json(r#"{ "rootDir": "   " }"#).is_err());
+        assert!(parse_config_json(r#"{ "other": "x" }"#).is_err());
+        assert!(parse_config_json("not json").is_err());
+    }
+
+    #[test]
+    fn startup_prefers_env_then_saved_then_default() {
+        let default = PathBuf::from("default-root");
+        let saved = PathBuf::from("saved-root");
+
+        let from_env = resolve_startup_root(
+            Some(PathBuf::from("env-root")),
+            Ok(Some(saved.clone())),
+            default.clone(),
+            |_| Ok(PathBuf::from("should-not-run")),
+        );
+        assert_eq!(from_env.path, PathBuf::from("env-root"));
+        assert_eq!(from_env.source, RootSource::Env);
+        assert!(from_env.warnings.is_empty());
+
+        let from_saved = resolve_startup_root(None, Ok(Some(saved)), default.clone(), |path| {
+            Ok(path.join("canonical"))
+        });
+        assert_eq!(
+            from_saved.path,
+            PathBuf::from("saved-root").join("canonical")
+        );
+        assert_eq!(from_saved.source, RootSource::Saved);
+        assert!(from_saved.warnings.is_empty());
+
+        let from_default = resolve_startup_root(None, Ok(None), default.clone(), |_| {
+            panic!("validator must not run without a saved config")
+        });
+        assert_eq!(from_default.path, default);
+        assert_eq!(from_default.source, RootSource::Default);
+        assert!(from_default.warnings.is_empty());
+    }
+
+    #[test]
+    fn invalid_saved_config_falls_back_to_default_with_warning() {
+        let default = PathBuf::from("default-root");
+
+        let missing_dir = resolve_startup_root(
+            None,
+            Ok(Some(PathBuf::from("gone"))),
+            default.clone(),
+            |_| Err("已保存的共享目录不可访问".to_string()),
+        );
+        assert_eq!(missing_dir.path, default);
+        assert_eq!(missing_dir.source, RootSource::Default);
+        assert_eq!(missing_dir.warnings.len(), 1);
+        assert!(missing_dir.warnings[0].contains("已保存的共享目录不可访问"));
+
+        let corrupt = resolve_startup_root(
+            None,
+            Err("无法解析桌面端配置".to_string()),
+            default.clone(),
+            |_| Ok(PathBuf::new()),
+        );
+        assert_eq!(corrupt.path, default);
+        assert_eq!(corrupt.source, RootSource::Default);
+        assert_eq!(corrupt.warnings.len(), 1);
+        assert!(corrupt.warnings[0].contains("无法解析桌面端配置"));
+    }
+
+    #[test]
+    fn saved_root_roundtrip_uses_atomic_overwrite() {
+        let temp = TempDir::new("config");
+        let config_path = temp.path.join(CONFIG_FILE_NAME);
+        assert_eq!(load_saved_root(&config_path).unwrap(), None);
+
+        let first = temp.path.join("share-a");
+        let second = temp.path.join("share-b");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+
+        write_desktop_config(&config_path, &first).unwrap();
+        assert_eq!(load_saved_root(&config_path).unwrap(), Some(first.clone()));
+
+        // Overwriting an existing config must succeed on Windows and Unix.
+        write_desktop_config(&config_path, &second).unwrap();
+        assert_eq!(load_saved_root(&config_path).unwrap(), Some(second.clone()));
+
+        let leftovers: Vec<_> = fs::read_dir(&temp.path)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn validate_existing_share_root_checks_directory_and_existence() {
+        let temp = TempDir::new("saved");
+        let share = temp.path.join("share");
+        fs::create_dir_all(&share).unwrap();
+        let canonical = validate_existing_share_root(&share).unwrap();
+        assert!(canonical.is_dir());
+        assert!(validate_existing_share_root(&temp.path.join("missing")).is_err());
+
+        let file = temp.path.join("file.txt");
+        fs::write(&file, "x").unwrap();
+        assert!(validate_existing_share_root(&file).is_err());
+
+        let nested_data = share.join("data");
+        fs::create_dir_all(&nested_data).unwrap();
+        let error = validate_saved_root(&share, &nested_data).unwrap_err();
+        assert!(error.contains("包含数据目录"), "{error}");
+        let outside_data = temp.path.join("outside-data");
+        fs::create_dir_all(&outside_data).unwrap();
+        assert_eq!(
+            validate_saved_root(&share, &outside_data).unwrap(),
+            canonical
+        );
+    }
+
+    #[test]
+    fn validate_switch_root_detects_same_new_and_data_inside_target() {
+        let temp = TempDir::new("switch");
+        let current = temp.path.join("current");
+        let next = temp.path.join("next");
+        let current_nested = temp.path.join("current").join("nested");
+        let data = temp.path.join("data");
+        let data_inside = next.join("data");
+        fs::create_dir_all(&current).unwrap();
+        fs::create_dir_all(&current_nested).unwrap();
+        fs::create_dir_all(&next).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data_inside).unwrap();
+
+        assert_eq!(
+            validate_switch_root(&current, &current, &data).unwrap(),
+            SwitchTarget::Unchanged
+        );
+        assert_eq!(
+            validate_switch_root(&current_nested, &current, &data).unwrap(),
+            SwitchTarget::New(fs::canonicalize(&current_nested).unwrap())
+        );
+        assert_eq!(
+            validate_switch_root(&next, &current, &data).unwrap(),
+            SwitchTarget::New(fs::canonicalize(&next).unwrap())
+        );
+
+        let error = validate_switch_root(&next, &current, &data_inside).unwrap_err();
+        assert!(error.contains("数据目录不能位于共享目录内"));
+
+        let file = temp.path.join("note.txt");
+        fs::write(&file, "x").unwrap();
+        assert!(validate_switch_root(&file, &current, &data).is_err());
+        assert!(validate_switch_root(&temp.path.join("absent"), &current, &data).is_err());
+    }
+
+    #[test]
+    fn plain_path_text_strips_verbatim_prefixes() {
+        assert_eq!(plain_path_text(Path::new(r"\\?\D:\Share")), r"D:\Share");
+        assert_eq!(
+            plain_path_text(Path::new(r"\\?\UNC\server\share")),
+            r"\\server\share"
+        );
+        assert_eq!(plain_path_text(Path::new("/tmp/share")), "/tmp/share");
+    }
+
+    async fn build_test_state(root: &Path, data_dir: &Path) -> DesktopState {
+        let token = "desktop-test-token".to_string();
+        let config = config_for_root(root, data_dir, false, false);
+        let service = AppService::new(config).await.expect("create service");
+        service.start_background().await.expect("start background");
+        let share_devices = ShareDeviceStore::open(&fs::canonicalize(data_dir).unwrap());
+        let server = spawn_server(service.clone(), ServerOptions::embedded(token.clone()))
+            .await
+            .expect("spawn embedded server");
+        let effective_root = service.root().to_path_buf();
+        DesktopState {
+            runtime: RwLock::new(RuntimeInfo {
+                api_base: server.base_url.clone(),
+                token: Some(token.clone()),
+                desktop: true,
+                version: "test".to_string(),
+                platform: "test".to_string(),
+            }),
+            server: Mutex::new(Some(server)),
+            lan_server: Mutex::new(None),
+            service: Mutex::new(Some(service)),
+            current_root: Mutex::new(effective_root),
+            data_dir: fs::canonicalize(data_dir).unwrap(),
+            config_path: data_dir.join(CONFIG_FILE_NAME),
+            token,
+            share_devices,
+            discover_tools: false,
+            auto_import_legacy: false,
+            switch_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    async fn shutdown_test_state(state: &DesktopState) {
+        let service = state
+            .service
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(service) = service {
+            service.shutdown().await;
+        }
+        let server = state
+            .server
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(server) = server {
+            server.shutdown().await;
+        }
+    }
+
+    async fn get_health(base_url: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let addr = base_url.strip_prefix("http://").expect("loopback base url");
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to embedded server");
+        stream
+            .write_all(b"GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        String::from_utf8_lossy(&response).to_string()
+    }
+
+    async fn get_status(base_url: &str, path: &str, token: Option<&str>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let addr = base_url.strip_prefix("http://").expect("base url");
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to server");
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{auth}\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        String::from_utf8_lossy(&response)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string()
+    }
+
+    async fn wait_until_closed(base_url: &str) -> bool {
+        let addr = base_url
+            .strip_prefix("http://")
+            .expect("loopback base url")
+            .to_string();
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(&addr).await.is_err() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn switch_success_swaps_runtime_persists_config_and_serves_new_root() {
+        let temp = TempDir::new("switch-ok");
+        let old_root = temp.path.join("old-root");
+        let new_root = temp.path.join("new-root");
+        let data = temp.path.join("data");
+        fs::create_dir_all(&old_root).unwrap();
+        fs::create_dir_all(&new_root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let state = build_test_state(&old_root, &data).await;
+        let old_base = state.current_runtime().api_base;
+        assert!(get_health(&old_base).await.contains("200 OK"));
+
+        let switched = state
+            .apply_shared_root_switch(Some(new_root.clone()))
+            .await
+            .unwrap();
+        let canonical_new = fs::canonicalize(&new_root).unwrap();
+        assert_ne!(switched.api_base, old_base);
+        assert_eq!(switched.token.as_deref(), Some("desktop-test-token"));
+        assert!(switched.desktop);
+        assert_eq!(state.current_runtime().api_base, switched.api_base);
+        assert_eq!(state.current_root(), canonical_new);
+        assert_eq!(
+            state.service.lock().unwrap().as_ref().unwrap().root(),
+            canonical_new.as_path()
+        );
+
+        let saved = load_saved_root(&state.config_path).unwrap().unwrap();
+        assert_eq!(validate_existing_share_root(&saved).unwrap(), canonical_new);
+        let restarted = resolve_startup_root(
+            None,
+            load_saved_root(&state.config_path),
+            PathBuf::from("default-root"),
+            |saved| validate_saved_root(saved, &data),
+        );
+        assert_eq!(restarted.source, RootSource::Saved);
+        assert_eq!(restarted.path, canonical_new);
+        assert!(restarted.warnings.is_empty());
+
+        assert!(get_health(&switched.api_base).await.contains("200 OK"));
+        assert!(
+            wait_until_closed(&old_base).await,
+            "old embedded server should stop after a successful switch"
+        );
+        shutdown_test_state(&state).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn switch_cancel_same_and_data_inside_target_keep_old_runtime() {
+        let temp = TempDir::new("switch-reject");
+        let old_root = temp.path.join("old-root");
+        let container = temp.path.join("container");
+        let data = container.join("data");
+        fs::create_dir_all(&old_root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let state = build_test_state(&old_root, &data).await;
+        let old_base = state.current_runtime().api_base;
+        let canonical_old = fs::canonicalize(&old_root).unwrap();
+
+        assert_eq!(
+            state.apply_shared_root_switch(None).await.unwrap_err(),
+            SWITCH_CANCELLED
+        );
+        let same = state
+            .apply_shared_root_switch(Some(old_root.clone()))
+            .await
+            .unwrap();
+        assert_eq!(same.api_base, old_base);
+        assert_eq!(state.current_root(), canonical_old);
+        assert!(load_saved_root(&state.config_path).unwrap().is_none());
+
+        let error = state
+            .apply_shared_root_switch(Some(container.clone()))
+            .await
+            .unwrap_err();
+        assert!(error.contains("数据目录不能位于共享目录内"), "{error}");
+
+        let missing_error = state
+            .apply_shared_root_switch(Some(temp.path.join("missing")))
+            .await
+            .unwrap_err();
+        assert!(
+            missing_error.contains("无法访问所选目录"),
+            "{missing_error}"
+        );
+
+        assert_eq!(state.current_runtime().api_base, old_base);
+        assert_eq!(state.current_root(), canonical_old);
+        assert_eq!(
+            state.service.lock().unwrap().as_ref().unwrap().root(),
+            canonical_old.as_path()
+        );
+        assert!(get_health(&old_base).await.contains("200 OK"));
+        shutdown_test_state(&state).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn switch_config_write_failure_rolls_back_and_keeps_old_service() {
+        let temp = TempDir::new("switch-fail");
+        let old_root = temp.path.join("old-root");
+        let new_root = temp.path.join("new-root");
+        let data = temp.path.join("data");
+        fs::create_dir_all(&old_root).unwrap();
+        fs::create_dir_all(&new_root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let state = build_test_state(&old_root, &data).await;
+        let old_base = state.current_runtime().api_base;
+        let canonical_old = fs::canonicalize(&old_root).unwrap();
+        let blocked = temp.path.join("blocked");
+        fs::write(&blocked, "not a directory").unwrap();
+        // Any new service/server created during the attempt is cleaned up before
+        // returning; the old service must keep serving and state must stay intact.
+        let state = DesktopState {
+            config_path: blocked.join(CONFIG_FILE_NAME),
+            ..state
+        };
+
+        let error = state
+            .apply_shared_root_switch(Some(new_root))
+            .await
+            .unwrap_err();
+        assert!(error.contains("无法创建配置目录"), "{error}");
+        assert_eq!(state.current_runtime().api_base, old_base);
+        assert_eq!(state.current_root(), canonical_old);
+        assert_eq!(
+            state.service.lock().unwrap().as_ref().unwrap().root(),
+            canonical_old.as_path()
+        );
+        assert!(get_health(&old_base).await.contains("200 OK"));
+        assert!(load_saved_root(&data.join(CONFIG_FILE_NAME))
+            .unwrap()
+            .is_none());
+        shutdown_test_state(&state).await;
+    }
+
+    #[test]
+    fn relative_path_within_root_returns_forward_slash_relative_path() {
+        let temp = TempDir::new("relative");
+        let root = temp.path.join("root");
+        let nested = root.join("sub").join("child");
+        let outside = temp.path.join("outside");
+        fs::create_dir_all(&nested).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        let canonical_nested = fs::canonicalize(&nested).unwrap();
+        let canonical_outside = fs::canonicalize(&outside).unwrap();
+        assert_eq!(
+            relative_path_within(&canonical_root, &canonical_nested).as_deref(),
+            Some("sub/child")
+        );
+        assert_eq!(
+            relative_path_within(&canonical_root, &canonical_root).as_deref(),
+            Some("")
+        );
+        assert!(relative_path_within(&canonical_root, &canonical_outside).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn network_share_toggles_lan_server_and_follows_root_switch() {
+        let temp = TempDir::new("share");
+        let old_root = temp.path.join("old-root");
+        let new_root = temp.path.join("new-root");
+        let data = temp.path.join("data");
+        fs::create_dir_all(&old_root).unwrap();
+        fs::create_dir_all(&new_root).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let state = build_test_state(&old_root, &data).await;
+
+        let disabled = state.network_share_state();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.port, DEFAULT_SHARE_PORT);
+
+        let device = state.share_devices.create(Some("测试设备")).unwrap();
+        let enabled = state.enable_network_share_on(0).await.unwrap();
+        assert!(enabled.enabled);
+        assert!(enabled.port > 0);
+        let local_url = enabled.local_url.clone().expect("local url");
+        assert!(get_health(&local_url).await.contains("200 OK"));
+        assert!(get_status(&local_url, "/api/overview", None).await.contains("401"));
+        assert!(
+            get_status(&local_url, "/api/overview", Some(&device.token))
+                .await
+                .contains("200")
+        );
+
+        // Rotating one device token invalidates the previous token immediately.
+        let rotated = state.share_devices.rotate_token(&device.id).unwrap();
+        assert!(get_status(&local_url, "/api/overview", Some(&device.token))
+            .await
+            .contains("401"));
+        assert!(
+            get_status(&local_url, "/api/overview", Some(&rotated.token))
+                .await
+                .contains("200")
+        );
+
+        // Switching the shared root rebinds the LAN server to the same port
+        // and the new service without leaving the old server holding it.
+        let switched = state
+            .apply_shared_root_switch(Some(new_root.clone()))
+            .await
+            .unwrap();
+        assert_ne!(switched.api_base, local_url);
+        let after_switch = state.network_share_state();
+        assert!(after_switch.enabled);
+        assert_eq!(after_switch.port, enabled.port);
+        assert!(get_health(after_switch.local_url.as_deref().unwrap())
+            .await
+            .contains("200 OK"));
+        assert!(get_status(
+            after_switch.local_url.as_deref().unwrap(),
+            "/api/overview",
+            Some(&rotated.token)
+        )
+        .await
+        .contains("200"));
+
+        state.share_devices.revoke(&rotated.id).unwrap();
+        assert!(get_status(
+            after_switch.local_url.as_deref().unwrap(),
+            "/api/overview",
+            Some(&rotated.token)
+        )
+        .await
+        .contains("401"));
+
+        let disabled = state.disable_network_share().await.unwrap();
+        assert!(!disabled.enabled);
+        assert!(wait_until_closed(&local_url).await, "LAN port should close");
+        shutdown_test_state(&state).await;
+    }
+}
