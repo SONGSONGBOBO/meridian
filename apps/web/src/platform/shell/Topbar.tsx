@@ -1,5 +1,12 @@
 import { useNavigate } from 'react-router-dom';
-import { ChevronRight, LoaderCircle, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
+import {
+  ChevronRight,
+  Clipboard,
+  LoaderCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+} from 'lucide-react';
 import { IconButton } from '../../components/ui/icon-button';
 import { cn } from '../../lib/utils';
 import type { OverviewCounts } from '../../lib/types';
@@ -10,6 +17,7 @@ interface TopbarProps {
   collapsed: boolean;
   onToggleSidebar: () => void;
   onOpenCommand: () => void;
+  onOpenClipboard: () => void;
   activeItem: NavItem;
   counts: OverviewCounts | undefined;
   activeTaskCount: number;
@@ -19,6 +27,7 @@ export function Topbar({
   collapsed,
   onToggleSidebar,
   onOpenCommand,
+  onOpenClipboard,
   activeItem,
   counts,
   activeTaskCount,
@@ -86,6 +95,16 @@ export function Topbar({
             </button>
           </>
         ) : null}
+
+        <IconButton
+          label="快速剪贴板"
+          size="sm"
+          variant="secondary"
+          onClick={onOpenClipboard}
+          title="快速剪贴板"
+        >
+          <Clipboard size={15} aria-hidden="true" />
+        </IconButton>
 
         <button
           type="button"

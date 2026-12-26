@@ -10,7 +10,9 @@ import { toast } from 'sonner';
 import {
   ArrowLeft,
   ChevronRight,
+  FilePlus,
   FolderOpen,
+  FolderPlus,
   HardDrive,
   LayoutGrid,
   List,
@@ -18,6 +20,7 @@ import {
   Search,
   Tag,
   TriangleAlert,
+  Upload,
   X,
 } from 'lucide-react';
 import { ApiError, api, errorMessage } from '../../../lib/api';
@@ -34,7 +37,13 @@ import {
   rememberSort,
 } from '../../../lib/files';
 import { usePreferences } from '../../../lib/store';
-import type { FileEntry, FileSort, SystemInfo } from '../../../lib/types';
+import type {
+  FileEntry,
+  FileSort,
+  LibraryItem,
+  LibraryLocalFile,
+  SystemInfo,
+} from '../../../lib/types';
 import { cn, copyText } from '../../../lib/utils';
 import { PageHeader } from '../../../components/ui/page-header';
 import { Button } from '../../../components/ui/button';
@@ -47,8 +56,12 @@ import { ErrorState } from '../../../components/ui/error-state';
 import { FileTable, FileTableSkeleton, sortLabel, sortMeta } from './FileTable';
 import { FileGrid, FileGridSkeleton } from './FileGrid';
 import { PreviewDialog } from './PreviewDialog';
+import { scopeUnavailable } from './fileEditPolicy';
+import { FileDetailDrawer } from './FileDetailDrawer';
 import { TagDialog } from './TagDialog';
+import { FileManageDialogs, type FileManageAction } from './FileManageDialogs';
 
+const PAGE_SIZE = 100;
 const ALL = '__all__';
 type SortField = 'name' | 'size' | 'mtime';
 
@@ -91,9 +104,15 @@ export default function FilesPage() {
   const tag = searchParams.get('tag') ?? '';
   const author = searchParams.get('author') ?? '';
   const search = (searchParams.get('q') ?? '').trim();
+  const page = Math.max(1, Math.min(1_000_000, Number.parseInt(searchParams.get("page") ?? "1", 10) || 1));
   const previewRel = searchParams.get('preview') ?? '';
   const [searchInput, setSearchInput] = useState(search);
   const [tagEntry, setTagEntry] = useState<FileEntry | null>(null);
+  const [detailEntry, setDetailEntry] = useState<FileEntry | null>(null);
+  const [detailReparsing, setDetailReparsing] = useState<number | null>(null);
+  const [manageAction, setManageAction] = useState<FileManageAction | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSearchInput(search);
@@ -125,6 +144,7 @@ export default function FilesPage() {
     options: { replace?: boolean; state?: unknown; pathValue?: string } = {},
   ) => {
     const next = new URLSearchParams(searchParams);
+    if (["sort", "tag", "author", "q", "path"].some((key) => key in changes)) next.delete("page");
     let resolvedPath = options.pathValue ?? path;
     for (const [key, value] of Object.entries(changes)) {
       if (key === 'path') {
@@ -138,21 +158,38 @@ export default function FilesPage() {
     setSearchParams(next, { replace: options.replace ?? true, state: options.state });
   };
 
+  const [blockedPath, setBlockedPath] = useState<string | null>(null);
+  const blocked = blockedPath === path;
+  useEffect(() => setBlockedPath(null), [path]);
+
   const listingQ = useQuery({
-    queryKey: ['files', 'list', path, sort, tag, author],
+    queryKey: ['files', 'list', path, sort, tag, author, page],
     queryFn: () =>
       api.files.list({
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
         path,
         sort,
         tag: tag || undefined,
         author: author || undefined,
       }),
-    enabled: !search,
+    enabled: !search && !blocked,
+  });
+  const matched = listingQ.data?.matched ?? 0;
+  const pages = Math.max(1, Math.ceil(matched / PAGE_SIZE));
+  useEffect(() => {
+    if (!search && listingQ.data && page > pages) commit({ page: String(pages) });
+  }, [search, listingQ.data, page, pages]);
+  const navigationQ = useQuery({
+    queryKey: ['files', 'navigation', path, sort, tag, author],
+    queryFn: () => api.files.list({ path, sort, tag, author, limit: 1, navigation: true }),
+    enabled: !blocked && !search && !!previewRel && pages > 1,
+    select: (result) => result.previewPaths,
   });
   const searchQ = useQuery({
     queryKey: ['files', 'search', path, search],
     queryFn: () => api.files.search({ path, q: search, limit: 200 }),
-    enabled: Boolean(search),
+    enabled: !blocked && Boolean(search),
   });
   const facetsQ = useQuery({
     queryKey: ['files', 'facets'],
@@ -160,16 +197,28 @@ export default function FilesPage() {
     staleTime: 10_000,
   });
 
-  const entries: FileEntry[] = search
+  const activeQuery = search ? searchQ : listingQ;
+  const error = activeQuery.error;
+  const denied = blocked || scopeUnavailable(error instanceof ApiError ? error.status : undefined);
+  useEffect(() => {
+    if (!denied) return;
+    setManageAction(null);
+    setTagEntry(null);
+    setDetailEntry(null);
+    if (!blocked) setBlockedPath(path);
+    queryClient.removeQueries({
+      predicate: ({ queryKey }) => queryKey[0] === 'files' && queryKey[2] === path,
+    });
+  }, [denied, blocked, path, queryClient]);
+  const entries: FileEntry[] = denied ? [] : search
     ? (searchQ.data?.items ?? [])
     : (listingQ.data?.entries ?? []);
-  const activeQuery = search ? searchQ : listingQ;
   const isLoading = activeQuery.isPending;
-  const error = activeQuery.error;
   const total = search ? (searchQ.data?.total ?? 0) : (listingQ.data?.total ?? 0);
   const filtered = !search && Boolean(listingQ.data?.filtered);
   const truncated = search ? Boolean(searchQ.data?.truncated) : false;
   const rootName = listingQ.data?.rootName ?? system?.shareRootName ?? '';
+  const writable = !denied && !search && Boolean(listingQ.data?.writable) && (system?.permissions?.write ?? true);
   const isLocationsView =
     !search && (path === '@locations' || listingQ.data?.path === '@locations');
   const crumbs =
@@ -351,11 +400,15 @@ export default function FilesPage() {
 
   const previewables = useMemo(() => {
     if (!previewRel) return [];
+    if (!search && pages > 1 && navigationQ.data) {
+      const visible = new Map(entries.map((item) => [item.path, item]));
+      return navigationQ.data.map((item) => visible.get(item) ?? previewStub(item));
+    }
     const dir = parentRel(previewRel);
     return entries.filter(
       (entry) => !entry.isDir && isPreviewable(entry.kind) && parentRel(entry.path) === dir,
     );
-  }, [entries, previewRel]);
+  }, [entries, previewRel, pages, navigationQ.data, search]);
   const previewIndex = previewables.findIndex((entry) => entry.path === previewRel);
   const previewTotal = previewables.length;
   const canSwitchPreview = previewIndex >= 0 && previewTotal > 1;
@@ -371,35 +424,110 @@ export default function FilesPage() {
     );
   };
 
+  const openDetailPreview = (entry: FileEntry) => {
+    const target = entries.find((item) => item.path === entry.path) ?? entry;
+    setDetailEntry(null);
+    if (previewRel) {
+      switchPreview(target);
+    } else {
+      openPreview(target);
+    }
+  };
+
+  const playLocalFileFromDetail = (file: LibraryLocalFile) => {
+    const existing = entries.find((entry) => entry.path === file.fileRel);
+    const entry: FileEntry = existing ?? {
+      ...previewStub(file.fileRel),
+      name: file.fileName,
+      size: file.size ?? 0,
+    };
+    openDetailPreview(entry);
+  };
+
+  const reparseFromDetail = async (item: LibraryItem) => {
+    if (detailReparsing !== null) return;
+    setDetailReparsing(item.id);
+    try {
+      await api.parse.enqueue([item.webpageUrl]);
+      toast.success('已加入解析队列', {
+        description: '正在跳转到下载页，解析完成后可选择格式下载。',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['parse'] });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      setDetailEntry(null);
+      navigate('/downloads');
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setDetailReparsing(null);
+    }
+  };
+
+  const downloadLibraryItem = (item: LibraryItem) => {
+    setDetailEntry(null);
+    navigate(`/downloads?${new URLSearchParams({ url: item.webpageUrl }).toString()}`);
+  };
+
   const canGoBack =
     Boolean(search) || (listingQ.data?.parent !== null && listingQ.data?.parent !== undefined);
-  const invalidDirectory =
-    !search && error instanceof ApiError && error.status === 404 && Boolean(path);
+
+  const invalidateFileQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ['files'] });
+    void queryClient.invalidateQueries({ queryKey: ['library'] });
+    void queryClient.invalidateQueries({ queryKey: ['overview'] });
+  };
+
+  const handleManageSuccess = (action: FileManageAction, resultPath: string | null) => {
+    if (action.type === 'rename' && resultPath) {
+      if (previewRel === action.entry.path) {
+        commit({ preview: resultPath }, { replace: true });
+      } else if (previewRel.startsWith(`${action.entry.path}/`)) {
+        commit({ preview: null }, { replace: true });
+      }
+    }
+    if (
+      action.type === 'delete' &&
+      (previewRel === action.entry.path || previewRel.startsWith(`${action.entry.path}/`))
+    ) {
+      commit({ preview: null }, { replace: true });
+    }
+    if (
+      (action.type === 'delete' || action.type === 'rename') &&
+      detailEntry &&
+      (detailEntry.path === action.entry.path ||
+        detailEntry.path.startsWith(`${action.entry.path}/`))
+    ) {
+      setDetailEntry(null);
+    }
+    invalidateFileQueries();
+  };
+
+  const uploadFiles = async (files: File[]) => {
+    if (files.length === 0 || uploading || !writable) return;
+    setUploading(true);
+    let uploaded = 0;
+    for (const file of files) {
+      try {
+        await api.files.upload(path, file.name, file);
+        uploaded += 1;
+      } catch (uploadError) {
+        toast.error(`上传「${file.name}」失败`, {
+          description: errorMessage(uploadError),
+        });
+      }
+    }
+    setUploading(false);
+    if (uploaded > 0) {
+      toast.success(`已上传 ${uploaded} 个文件到 ${path ? `/${path}` : '共享根目录'}`);
+      invalidateFileQueries();
+    }
+  };
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['files'] });
   };
 
   const emptyContent = () => {
-    if (invalidDirectory) {
-      return (
-        <EmptyState
-          icon={<TriangleAlert size={22} aria-hidden="true" />}
-          title="找不到这个目录"
-          description="它可能已被移动或重命名；你记住的旧路径也需要更新。"
-          action={
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <Button variant="primary" size="sm" onClick={() => openDir('')}>
-                回到共享根目录
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => openDir('@locations')}>
-                浏览位置
-              </Button>
-            </div>
-          }
-        />
-      );
-    }
     if (search) {
       return (
         <EmptyState
@@ -433,9 +561,34 @@ export default function FilesPage() {
       <EmptyState
         icon={<FolderOpen size={22} aria-hidden="true" />}
         title="这个文件夹是空的"
-        description="这个位置暂时没有文件；可以返回上一级，或通过「位置」切换磁盘 / 共享路径。"
+        description={
+          writable
+            ? '这个位置暂时没有文件；可以上传文件、新建文件夹或文本文件，也可以返回上一级浏览其他位置。'
+            : '这个位置暂时没有文件；可以返回上一级，或通过「位置」切换磁盘 / 共享路径。'
+        }
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {writable ? (
+              <>
+                <Button
+                  variant="soft"
+                  size="sm"
+                  loading={uploading}
+                  onClick={() => uploadInputRef.current?.click()}
+                >
+                  {!uploading ? <Upload size={13} aria-hidden="true" /> : null}
+                  上传文件
+                </Button>
+                <Button
+                  variant="soft"
+                  size="sm"
+                  onClick={() => setManageAction({ type: 'new-text' })}
+                >
+                  <FilePlus size={13} aria-hidden="true" />
+                  新建文本
+                </Button>
+              </>
+            ) : null}
             <Button variant="soft" size="sm" onClick={() => openDir('@locations')}>
               查看位置
             </Button>
@@ -448,6 +601,22 @@ export default function FilesPage() {
     );
   };
 
+  if (denied) {
+    return (
+      <EmptyState
+        icon={<TriangleAlert size={22} aria-hidden="true" />}
+        title="目录不可用"
+        description="目录可能已移动、被删除，或主机已撤销访问权限。"
+        action={
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => openDir('@locations')}>查看位置</Button>
+            <Button size="sm" variant="outline" onClick={() => setBlockedPath(null)}>重试</Button>
+          </div>
+        }
+      />
+    );
+  }
+
   const actionHandlers = {
     onOpen: openEntry,
     onOpenDir: (target: string) => openDir(target),
@@ -457,6 +626,11 @@ export default function FilesPage() {
     onDownload: triggerDownload,
     onCopyLink: copyLink,
     onCopyPath: copyPath,
+    onShowDetails: (entry: FileEntry) => setDetailEntry(entry),
+    onRename: (entry: FileEntry) => setManageAction({ type: 'rename', entry }),
+    onDelete: system?.permissions && !system.permissions.delete ? undefined : (entry: FileEntry) => setManageAction({ type: 'delete', entry }),
+    onEditText: (entry: FileEntry) => setManageAction({ type: 'edit', entry }),
+    canWrite: writable,
   };
 
   return (
@@ -465,17 +639,62 @@ export default function FilesPage() {
         title="文件"
         description={
           system?.localAccess === false
-            ? `共享文件 · ${rootName || '共享目录'}。仅可访问管理员配置的共享路径；文件保持只读，标签与排序只记录在本地。`
+            ? `共享文件 · ${rootName || '共享目录'}。文件操作以主机授予的权限为准。`
             : isLocationsView
-              ? '本机位置 · 可访问全部磁盘、根目录、个人目录与配置的共享路径；选择位置后浏览文件（只读）。'
-              : `文件系统 · ${rootName || '共享空间'}。本机可访问全部路径（点击「位置」浏览磁盘与个人目录）；文件保持只读，标签与排序只记录在本地。`
+              ? '本机位置 · 可访问全部磁盘、根目录、个人目录与配置的共享路径；仅共享空间与已配置共享路径内支持增删改。'
+              : `文件系统 · ${rootName || '共享空间'}。共享空间内支持新建文件夹、上传、编辑文本、重命名与删除；共享根之外的浏览保持只读。`
         }
         actions={
-          <Button variant="secondary" size="sm" onClick={refresh}>
-            <RefreshCw size={14} aria-hidden="true" />
-            刷新
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {writable ? (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={uploading}
+                  onClick={() => uploadInputRef.current?.click()}
+                >
+                  {!uploading ? <Upload size={14} aria-hidden="true" /> : null}
+                  上传文件
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setManageAction({ type: 'mkdir' })}
+                >
+                  <FolderPlus size={14} aria-hidden="true" />
+                  新建文件夹
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setManageAction({ type: 'new-text' })}
+                >
+                  <FilePlus size={14} aria-hidden="true" />
+                  新建文本
+                </Button>
+              </>
+            ) : null}
+            <Button variant="secondary" size="sm" onClick={refresh}>
+              <RefreshCw size={14} aria-hidden="true" />
+              刷新
+            </Button>
+          </div>
         }
+      />
+
+      <input
+        ref={uploadInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+        onChange={(event) => {
+          const files = Array.from(event.currentTarget.files ?? []);
+          event.currentTarget.value = '';
+          void uploadFiles(files);
+        }}
       />
 
       <Card className="overflow-hidden">
@@ -665,7 +884,7 @@ export default function FilesPage() {
           </div>
         </div>
 
-        {error && !invalidDirectory ? (
+        {error ? (
           <ErrorState title="无法读取这个目录" message={errorMessage(error)} onRetry={refresh} />
         ) : isLoading ? (
           viewMode === 'list' ? (
@@ -697,10 +916,17 @@ export default function FilesPage() {
               {search
                 ? `在 /${path || ''} 下找到 ${total} 项`
                 : filtered
-                  ? `筛选后 ${entries.length} 项 · 原目录共 ${total} 项`
-                  : `共 ${entries.length} 项`}
+                  ? `筛选后 ${matched} 项 · 原目录共 ${total} 项`
+                  : `共 ${matched} 项`}
               {truncated ? ' · 结果较多，最多显示 200 项，可缩小搜索范围' : ''}
             </span>
+            {!search && pages > 1 ? (
+              <nav aria-label="文件分页" className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => commit({ page: String(page - 1) })}>上一页</Button>
+                <span>{page} / {pages}</span>
+                <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => commit({ page: String(page + 1) })}>下一页</Button>
+              </nav>
+            ) : null}
             {!search ? <span>排序：{sortLabel(sort)}</span> : null}
           </div>
         ) : null}
@@ -718,6 +944,32 @@ export default function FilesPage() {
         onDownload={triggerDownload}
         onEditTags={(entry) => setTagEntry(entry)}
         onCopyLink={copyLink}
+        onOpenDetails={(entry) => setDetailEntry(entry)}
+      />
+      <FileDetailDrawer
+        entry={detailEntry}
+        onOpenChange={(open) => {
+          if (!open) setDetailEntry(null);
+        }}
+        onPreview={openDetailPreview}
+        onDownload={(entry) => {
+          setDetailEntry(null);
+          triggerDownload(entry);
+        }}
+        onCopyLink={copyLink}
+        onCopyPath={copyPath}
+        onEditTags={(entry) => {
+          setDetailEntry(null);
+          setTagEntry(entry);
+        }}
+        onReparse={(item) => void reparseFromDetail(item)}
+        reparsing={detailReparsing !== null}
+        onDownloadLibrary={downloadLibraryItem}
+        onPlayLocalFile={playLocalFileFromDetail}
+        onOpenLocalDir={(file) => {
+          setDetailEntry(null);
+          openDir(parentRel(file.fileRel));
+        }}
       />
       <TagDialog
         entry={tagEntry}
@@ -725,6 +977,12 @@ export default function FilesPage() {
         onOpenChange={(open) => {
           if (!open) setTagEntry(null);
         }}
+      />
+      <FileManageDialogs
+        action={manageAction}
+        directoryPath={path}
+        onClose={() => setManageAction(null)}
+        onSuccess={handleManageSuccess}
       />
     </div>
   );

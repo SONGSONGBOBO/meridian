@@ -18,5 +18,15 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: false,
+    // Keep stable dependencies cacheable across UI changes.
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react-runtime', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+          ],
+        },
+      },
+    },
   },
 });

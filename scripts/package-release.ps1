@@ -4,8 +4,7 @@
     Meridian Windows release 打包脚本。
 
 .DESCRIPTION
-    1. 先结束正在运行的 Meridian 进程（meridian-desktop / meridian-server / meridian*），
-       避免 release 可执行文件被占用导致链接失败。
+    1. 使用独立的 Cargo 构建目录，运行中的服务和桌面端不受影响。
     2. 构建前端（tsc + vite build）、服务端 release 可执行文件与桌面端（Tauri NSIS 安装包）。
     3. 汇集产物到 dist\Meridian-<version>-windows-<arch>\，生成 SHA256SUMS.txt 与 zip 包。
 
@@ -45,54 +44,6 @@ function Write-Step {
     param([string]$Message)
     Write-Host ""
     Write-Host "==> $Message" -ForegroundColor Cyan
-}
-
-function Stop-MeridianProcesses {
-    Write-Step '结束正在运行的 Meridian 进程'
-    $stopped = 0
-    $targets = Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.ProcessName -like 'meridian*'
-    }
-    foreach ($proc in @($targets)) {
-        if ($null -eq $proc) { continue }
-        $name = $proc.ProcessName
-        $id = $proc.Id
-        Write-Host "  结束进程 $name (PID $id) ..."
-        try {
-            $proc.Refresh()
-            if ($proc.HasExited) { continue }
-        } catch {
-            continue
-        }
-        & taskkill.exe /PID $id /T /F *> $null
-        if ($LASTEXITCODE -ne 0) {
-            Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-        }
-        $stopped += 1
-    }
-
-    if ($stopped -gt 0) {
-        for ($i = 0; $i -lt 15; $i++) {
-            $remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-                $_.ProcessName -like 'meridian*'
-            })
-            if ($remaining.Count -eq 0) { break }
-            Start-Sleep -Milliseconds 300
-        }
-    }
-
-    $remaining = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.ProcessName -like 'meridian*'
-    })
-    if ($remaining.Count -gt 0) {
-        $names = ($remaining | ForEach-Object { "$($_.ProcessName) (PID $($_.Id))" }) -join ', '
-        throw "以下 Meridian 进程仍在运行，无法继续打包：$names"
-    }
-    if ($stopped -eq 0) {
-        Write-Host '  没有发现运行中的 Meridian 进程。'
-    } else {
-        Write-Host "  已结束 $stopped 个进程。"
-    }
 }
 
 function Invoke-Checked {
@@ -163,9 +114,11 @@ Write-Host "  版本     : $version"
 Write-Host "  平台     : windows-$arch"
 
 Push-Location $RepoRoot
+$previousTarget = $env:CARGO_TARGET_DIR
 try {
-    # 必须在任何构建/复制之前停止正在运行的程序，否则 release exe 会被占用。
-    Stop-MeridianProcesses
+    $packageTarget = Join-Path $RepoRoot '.scratch\package-target'
+    $env:CARGO_TARGET_DIR = $packageTarget
+    if ($SkipServer -and $SkipDesktop) { throw '请至少选择一种构建目标。' }
 
     if ($RunTests) {
         Invoke-Checked '运行 Rust workspace 测试' { & cargo test --workspace --exclude meridian-desktop }
@@ -182,22 +135,22 @@ try {
         & pnpm build:web
     }
 
-    $serverExe = Join-Path $RepoRoot 'target\release\meridian-server.exe'
+    $serverExe = Join-Path $packageTarget 'release\meridian-server.exe'
     if (-not $SkipServer) {
         Invoke-Checked '构建服务端 release（meridian-server）' {
-            & cargo build --release -p meridian-server
+            & cargo build --locked --release -p meridian-server
         }
         $serverExe = Find-RequiredFile $serverExe '服务端 release 产物'
     }
 
-    $desktopExe = Join-Path $RepoRoot 'target\release\meridian-desktop.exe'
+    $desktopExe = Join-Path $packageTarget 'release\meridian-desktop.exe'
     $installer = $null
     if (-not $SkipDesktop) {
         Invoke-Checked '构建桌面端 release 与 NSIS 安装包（tauri build）' {
             & pnpm build:desktop
         }
         $desktopExe = Find-RequiredFile $desktopExe '桌面端 release 产物'
-        $nsisDir = Join-Path $RepoRoot 'target\release\bundle\nsis'
+        $nsisDir = Join-Path $packageTarget 'release\bundle\nsis'
         if (Test-Path -LiteralPath $nsisDir) {
             $installer = Get-ChildItem -LiteralPath $nsisDir -Filter '*setup.exe' -File -ErrorAction SilentlyContinue |
                 Sort-Object LastWriteTime -Descending |
@@ -209,10 +162,10 @@ try {
         $installer = $installer.FullName
     }
 
-    if ($SkipServer -and $SkipDesktop) {
-        throw 'SkipServer 与 SkipDesktop 不能同时使用，否则没有可打包产物。'
+    if ($packageName -notmatch '^[a-zA-Z0-9._+-]+$') { throw '包名包含非法字符。' }
+    if ((Split-Path -Parent ([IO.Path]::GetFullPath($StageDir))) -ne [IO.Path]::GetFullPath($DistRoot)) {
+        throw '输出目录必须位于 dist 目录内。'
     }
-
     Write-Step "汇集产物到 $StageDir"
     if (Test-Path -LiteralPath $StageDir) {
         Remove-Item -LiteralPath $StageDir -Recurse -Force
@@ -253,6 +206,10 @@ Meridian $version · Windows $arch 发布包
   3. 下载设置的「选择…」可直接选择本机任意文件夹：共享空间外的目录会自动设为新的共享目录并作为保存目录。
   4. 本机（loopback）可访问全部路径：文件页点击「位置」可浏览本机磁盘、根目录、个人目录与共享路径。
   5. 「设置与系统 → 共享空间」可配置「远程可访问路径」：其他网络环境只能访问主共享目录与这些额外路径；本机仍可访问全部路径。
+  6. 可选备用解析引擎：Lux（scoop install lux）与 You-Get（pip install you-get）安装后会在 yt-dlp 解析失败时自动回退。
+  7. 解析规则扩展：将插件包（根目录含 yt_dlp_plugins 的 .zip/.whl/.egg）直接放入数据目录下的 yt-dlp-plugins，或放入包含 yt_dlp_plugins 子目录的插件文件夹（设置页可打开该目录）后重新检测即可加载；插件以本机权限执行，请只安装可信来源。
+  8. 图片图集（多文件）下载暂不在当前单文件队列模型内。
+  9. 剪贴板：桌面端约每秒自动记录本机剪贴板文本/链接（设置中可关闭）；顶栏剪贴板按钮打开快速面板；开启「共享剪贴板」后其他授权设备可读写共享条目（详情见设置与系统 → 剪贴板）。
 
 服务端（Web / 局域网共享）：
   .\meridian-server.exe --root "D:\你的共享目录" --data-dir "D:\meridian-data"
@@ -265,7 +222,10 @@ Meridian $version · Windows $arch 发布包
    - 桌面端可在「设置与系统 → 共享空间」一键开启网络共享（默认端口 9001），并在「授权设备」中按设备管理令牌与二维码（一设备一令牌，可刷新/吊销）。
    - resources\bin\yt-dlp.exe 已随服务端包附带（资源目录相对于工作目录或可执行文件祖先目录查找）。
    - 音视频合并与下载完整性校验需要 ffmpeg / ffprobe；缺失时可在「设置与系统 → 媒体工具」点击「下载缺失工具」自动下载到数据目录 tools\bin 并立即启用。
+   - 设置「媒体工具」可检测三方工具版本并打开 yt-dlp 插件规则目录（yt-dlp-plugins）；社区插件与可选 Lux / You-Get 均以本机权限运行，请只使用可信来源。
   - 资料库首页先按分类（全部/视频/图片/音频/其他）展示；旧数据首次启动自动迁移。
+  - 资料库右上角「扫描目录」会递归扫描主共享目录与已配置共享路径中的文件，按视频/图片/音频/其他展示；文件页可在共享路径内上传、新建文件夹/文本、编辑文本、重命名与删除（共享根本身及共享根之外只读）。
+  - 剪贴板历史保存在数据目录的 SQLite；共享剪贴板仅对已授权设备开放，可在设置页开关、调整保留策略或清空。
   - macOS 版本请在 macOS 主机执行 `pnpm package:release:mac`（scripts/package-release-macos.sh）生成 .app / .dmg 与 zip。
 "@
     Set-Content -LiteralPath (Join-Path $StageDir '使用说明.txt') -Value $usage -Encoding UTF8
@@ -301,5 +261,6 @@ Meridian $version · Windows $arch 发布包
         Write-Host '  - resources\bin\yt-dlp.exe'
     }
 } finally {
+    $env:CARGO_TARGET_DIR = $previousTarget
     Pop-Location
 }

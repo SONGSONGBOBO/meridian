@@ -177,7 +177,12 @@ Meridian $VERSION · macOS $ARCH 发布包
   - 本机（loopback）访问可浏览全部路径；其他网络环境仅能访问主共享目录与设置中配置的远程路径。
   - resources/bin/yt-dlp 随包附带；ffmpeg / ffprobe 请通过 Homebrew 安装（brew install ffmpeg），
     应用会自动探测 /opt/homebrew/bin、/usr/local/bin 与 PATH 中的工具。
-  - 桌面端「设置 → 媒体工具」可检测本机工具；缺失的 yt-dlp 可一键下载到数据目录 tools/bin。
+  - 桌面端「设置 → 媒体工具」可检测三方工具版本；缺失的 yt-dlp 可一键下载到数据目录 tools/bin。
+  - 可选备用解析引擎：Lux（brew install lux）与 You-Get（pip install you-get）安装后会在 yt-dlp 解析失败时自动回退。
+  - 解析规则扩展：将插件包（根目录含 yt_dlp_plugins 的 .zip/.whl/.egg）直接放入数据目录 yt-dlp-plugins，或放入包含 yt_dlp_plugins 子目录的插件文件夹（设置页可打开该目录）后重新检测即可加载；插件以本机权限执行，请只安装可信来源。
+  - 图片图集（多文件）下载暂不在当前单文件队列模型内。
+  - 剪贴板：桌面端约每秒自动记录本机剪贴板文本/链接（设置中可关闭）；顶栏剪贴板按钮打开快速面板；开启「共享剪贴板」后其他授权设备可读写共享条目，详情见设置与系统 → 剪贴板。
+  - 文件增删改：共享空间与已配置共享路径内可在文件页上传文件、新建文件夹/文本、编辑文本、重命名与删除（共享根本身与共享根之外保持只读）；资料库右上角「扫描目录」可递归索引共享目录文件并按视频/图片/音频/其他展示。
 EOF
 
 if [ -f "$STAGE_DIR/Meridian.app/Contents/MacOS/meridian-desktop" ]; then

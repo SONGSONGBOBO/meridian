@@ -96,12 +96,11 @@ impl AppService {
             .earliest()
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0);
-        let rows = sqlx::query(
-            "SELECT status, archived_at FROM download_history WHERE archived_at >= ?",
-        )
-        .bind(start_ms)
-        .fetch_all(&self.inner.pool)
-        .await?;
+        let rows =
+            sqlx::query("SELECT status, archived_at FROM download_history WHERE archived_at >= ?")
+                .bind(start_ms)
+                .fetch_all(&self.inner.pool)
+                .await?;
         let mut map: HashMap<String, ActivityDay> = HashMap::new();
         for offset in 0..7 {
             let day = first_day + ChronoDuration::days(offset as i64);
@@ -122,7 +121,11 @@ impl AppService {
             let Some(dt) = DateTime::from_timestamp_millis(archived_at) else {
                 continue;
             };
-            let date = dt.with_timezone(&Local).date_naive().format("%Y-%m-%d").to_string();
+            let date = dt
+                .with_timezone(&Local)
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string();
             if let Some(day) = map.get_mut(&date) {
                 match status.as_str() {
                     "done" => day.done += 1,

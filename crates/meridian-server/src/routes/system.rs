@@ -2,11 +2,12 @@
 
 use crate::error::{ApiJson, ApiQuery, ApiResult, ApiScope};
 use crate::http::AppState;
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
 use futures_util::StreamExt;
 use meridian_core::models::*;
+use meridian_core::platform::share::DevicePermissions;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
@@ -31,10 +32,30 @@ pub(crate) async fn health() -> Json<Value> {
 pub(crate) async fn system(
     State(state): State<AppState>,
     ApiScope(scope): ApiScope,
+    permissions: Option<Extension<DevicePermissions>>,
 ) -> ApiResult<SystemInfo> {
     let mut info = state.service.system_info().await?;
     info.server = Some(state.meta.clone());
     info.local_access = scope == AccessScope::Local;
+    info.permissions = permissions.map(|p| p.0);
+    if !info.local_access {
+        info.share_root.clear();
+        info.data_dir.clear();
+        for root in &mut info.remote_roots {
+            root.path.clear();
+        }
+        let t = &mut info.tools;
+        for tool in [
+            &mut t.yt_dlp,
+            &mut t.ffmpeg,
+            &mut t.ffprobe,
+            &mut t.lux,
+            &mut t.you_get,
+        ] {
+            tool.path = None;
+        }
+        t.plugins = PluginInfo::default();
+    }
     Ok(Json(info))
 }
 
@@ -56,8 +77,17 @@ pub(crate) async fn overview(State(state): State<AppState>) -> ApiResult<Overvie
     Ok(Json(state.service.overview().await?))
 }
 
-pub(crate) async fn get_settings(State(state): State<AppState>) -> ApiResult<Settings> {
-    Ok(Json(state.service.settings().await?))
+pub(crate) async fn get_settings(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+) -> ApiResult<Settings> {
+    let mut settings = state.service.settings().await?;
+    if scope == AccessScope::Remote {
+        for root in &mut settings.remote_roots {
+            root.path.clear();
+        }
+    }
+    Ok(Json(settings))
 }
 
 pub(crate) async fn patch_settings(
@@ -65,7 +95,12 @@ pub(crate) async fn patch_settings(
     ApiScope(scope): ApiScope,
     ApiJson(patch): ApiJson<SettingsPatch>,
 ) -> ApiResult<Settings> {
-    Ok(Json(state.service.update_settings_for_scope(patch, scope).await?))
+    Ok(Json(
+        state
+            .service
+            .update_settings_for_scope(patch, scope)
+            .await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -93,7 +128,11 @@ pub(crate) async fn events(
             Ok(event) => Event::default()
                 .event("change")
                 .json_data(&event)
-                .unwrap_or_else(|_| Event::default().event("change").data("{\"kind\":\"refresh\"}")),
+                .unwrap_or_else(|_| {
+                    Event::default()
+                        .event("change")
+                        .data("{\"kind\":\"refresh\"}")
+                }),
             Err(BroadcastStreamRecvError::Lagged(_)) => Event::default()
                 .event("change")
                 .data("{\"kind\":\"refresh\"}"),

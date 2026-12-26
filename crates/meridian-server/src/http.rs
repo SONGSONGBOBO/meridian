@@ -2,14 +2,16 @@
 
 use crate::assets::static_handler;
 use crate::middleware::{cors_layer, inject_access_scope, require_token, AuthState};
-use crate::routes::{downloads, files, history, library, parse, system};
+use crate::routes::{clipboard, downloads, files, history, library, parse, system};
+use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use axum::http::{Extensions, HeaderMap, StatusCode, Version};
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::Router;
-use meridian_core::models::ServerMeta;
 use meridian_core::models::AccessScope;
+use meridian_core::models::ServerMeta;
+use meridian_core::modules::files::manage::MAX_TEXT_EDIT_BYTES;
 use meridian_core::platform::share::ShareDeviceStore;
 use meridian_core::AppService;
 use std::sync::Arc;
@@ -94,7 +96,20 @@ pub fn build_router(
         )
         .route("/api/tools/detect", post(system::detect_tools))
         .route("/api/tools/install", post(system::install_tool))
-        .route("/api/files", get(files::list_files))
+        .route(
+            "/api/files",
+            get(files::list_files).delete(files::delete_entry),
+        )
+        .route("/api/files/mkdir", post(files::create_folder))
+        .route("/api/files/upload", post(files::upload_file))
+        .route("/api/files/rename", post(files::rename_entry))
+        .route(
+            "/api/files/text",
+            get(files::read_text_file)
+                .post(files::write_text_file)
+                // A JSON-escaped control character can occupy six bytes.
+                .layer(DefaultBodyLimit::max(MAX_TEXT_EDIT_BYTES * 6 + 32 * 1024)),
+        )
         .route("/api/files/search", get(files::search_files))
         .route("/api/files/facets", get(files::file_facets))
         .route("/api/files/raw", get(files::raw_file))
@@ -119,10 +134,7 @@ pub fn build_router(
             "/api/downloads/{id}/cancel",
             post(downloads::cancel_download),
         )
-        .route(
-            "/api/downloads/{id}/retry",
-            post(downloads::retry_download),
-        )
+        .route("/api/downloads/{id}/retry", post(downloads::retry_download))
         .route(
             "/api/history/parse",
             get(history::parse_history).delete(history::clear_parse_history),
@@ -140,7 +152,27 @@ pub fn build_router(
             delete(history::remove_download_history),
         )
         .route("/api/library", get(library::list_library))
+        .route("/api/library/scan", post(library::scan_library))
+        .route("/api/library/{id}", get(library::get_library))
         .route("/api/videos/{id}/thumb", get(library::video_thumbnail))
+        .route(
+            "/api/clipboard",
+            get(clipboard::list_clipboard)
+                .post(clipboard::create_clipboard_item)
+                .delete(clipboard::clear_clipboard),
+        )
+        .route(
+            "/api/clipboard/settings",
+            get(clipboard::clipboard_settings).patch(clipboard::patch_clipboard_settings),
+        )
+        .route(
+            "/api/clipboard/{id}",
+            patch(clipboard::update_clipboard_item).delete(clipboard::delete_clipboard_item),
+        )
+        .layer(middleware::from_fn_with_state(
+            state.service.clone(),
+            crate::middleware::workspace_precondition,
+        ))
         .layer(middleware::from_fn_with_state(
             state.auth.clone(),
             require_token,

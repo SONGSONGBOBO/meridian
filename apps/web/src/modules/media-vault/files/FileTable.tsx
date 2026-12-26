@@ -161,7 +161,7 @@ export function FileTable({
     <div role="table" aria-label="文件列表" className="text-sm">
       <div
         role="row"
-        className="hidden grid-cols-[minmax(0,1fr)_88px_140px_112px] items-center gap-3 border-b border-border bg-muted/40 px-3 py-2 sm:grid"
+        className="hidden grid-cols-[minmax(0,1fr)_88px_140px_144px] items-center gap-3 border-b border-border bg-muted/40 px-3 py-2 sm:grid"
       >
         <SortableHeader
           field="name"
@@ -198,7 +198,8 @@ export function FileTable({
         <div
           role="row"
           key={entry.path}
-          className="group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 border-b border-border px-3 py-2.5 transition-colors last:border-b-0 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_88px_140px_112px] sm:items-center"
+          style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 62px' }}
+          className="group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 border-b border-border px-3 py-2.5 transition-colors last:border-b-0 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_88px_140px_144px] sm:items-center"
         >
           <div role="cell" className="min-w-0">
             <div className="flex min-w-0 items-start gap-2.5">

@@ -1,19 +1,52 @@
-//! Per-device LAN sharing authorization.
+//! Per-device LAN sharing authorization persisted in SQLite `share_devices`.
 //!
-//! Every authorized device owns an independent, revocable token. The desktop
-//! shell persists this list in `<data-dir>/share-devices.json` and the LAN
-//! server accepts any currently active device token through this store.
+//! Every authorized device owns an independent, revocable token. Requests are
+//! validated against an in-memory cache for speed, while every management
+//! action and throttled `last_used_at` update is written to SQLite. Legacy
+//! `<data-dir>/share-devices.json` and `desktop-share-token` files are migrated
+//! once and removed.
 
 use crate::models::{now_ms, Millis};
+use crate::platform::local_db;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex, RwLock};
 
-const DEVICE_FILE_NAME: &str = "share-devices.json";
+const LEGACY_DEVICE_FILE_NAME: &str = "share-devices.json";
 const LEGACY_TOKEN_FILE: &str = "desktop-share-token";
 const LAST_USED_PERSIST_INTERVAL_MS: Millis = 30_000;
 const MAX_NAME_CHARS: usize = 48;
+
+const SHARE_DEVICES_DDL: &str = "CREATE TABLE IF NOT EXISTS share_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    updated_at INTEGER NOT NULL
+)";
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DevicePermissions {
+    pub write: bool,
+    pub delete: bool,
+    pub downloads: bool,
+    pub clipboard: bool,
+}
+
+impl DevicePermissions {
+    pub fn legacy() -> Self {
+        Self {
+            write: true,
+            delete: false,
+            downloads: true,
+            clipboard: true,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +54,8 @@ pub struct ShareDevice {
     pub id: String,
     pub name: String,
     pub token: String,
+    #[serde(default = "DevicePermissions::legacy")]
+    pub permissions: DevicePermissions,
     pub created_at: Millis,
     pub last_used_at: Option<Millis>,
 }
@@ -48,7 +83,12 @@ fn new_token() -> String {
 
 fn clean_name(name: &str) -> String {
     let trimmed = name.trim();
-    trimmed.chars().take(MAX_NAME_CHARS).collect::<String>().trim().to_string()
+    trimmed
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn default_name(existing: &[ShareDevice]) -> String {
@@ -76,66 +116,173 @@ fn legacy_token(data_dir: &Path) -> Option<String> {
     }
 }
 
+fn ensure_share_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SHARE_DEVICES_DDL)?;
+    let has: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('share_devices') WHERE name='permissions')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        conn.execute_batch("ALTER TABLE share_devices ADD COLUMN permissions TEXT")?;
+    }
+    Ok(())
+}
+
+fn load_devices(conn: &Connection) -> Result<Vec<ShareDevice>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, token, created_at, last_used_at, permissions \
+             FROM share_devices ORDER BY created_at ASC, rowid ASC",
+        )
+        .map_err(|error| format!("无法读取授权设备：{error}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(ShareDevice {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                token: row.get(2)?,
+                created_at: row.get(3)?,
+                last_used_at: row.get(4)?,
+                permissions: row
+                    .get::<_, Option<String>>(5)?
+                    .map(|raw| serde_json::from_str(&raw).unwrap_or_default())
+                    .unwrap_or_else(DevicePermissions::legacy),
+            })
+        })
+        .map_err(|error| format!("无法读取授权设备：{error}"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("无法读取授权设备：{error}"))
+}
+
+fn persist_device(conn: &Connection, device: &ShareDevice) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO share_devices(id, name, token, created_at, last_used_at, updated_at, permissions) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(id) DO UPDATE SET \
+             name = excluded.name, token = excluded.token, permissions=excluded.permissions, \
+             last_used_at = excluded.last_used_at, updated_at = excluded.updated_at",
+        params![
+            device.id,
+            device.name,
+            device.token,
+            device.created_at,
+            device.last_used_at,
+            now_ms(), serde_json::to_string(&device.permissions).map_err(|e|e.to_string())?
+        ],
+    )
+    .map_err(|error| format!("无法保存授权设备到数据库：{error}"))?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct ShareDeviceStore {
-    path: PathBuf,
+    conn: Mutex<Option<Connection>>,
     devices: RwLock<Vec<ShareDevice>>,
 }
 
 impl ShareDeviceStore {
-    /// Load persisted devices. On first run, a pre-existing global share token
-    /// from the previous release is migrated into a single named device so
-    /// already-unlocked phones keep working and can be managed individually.
+    /// Open the SQLite-backed device store. On first run, a pre-existing
+    /// legacy JSON device list or global share token is migrated into the
+    /// `share_devices` table so already-unlocked phones keep working.
     pub fn open(data_dir: &Path) -> Arc<Self> {
-        let path = data_dir.join(DEVICE_FILE_NAME);
-        let existed = path.exists();
         let mut devices: Vec<ShareDevice> = Vec::new();
-        if existed {
-            match fs::read_to_string(&path) {
-                Ok(text) => match serde_json::from_str::<Vec<ShareDevice>>(&text) {
-                    Ok(list) => devices = list,
-                    Err(error) => {
-                        eprintln!(
-                            "[meridian] warning: 无法解析授权设备文件 {}：{error}",
-                            path.display()
-                        );
+        let mut connection: Option<Connection> = None;
+        match local_db::open(data_dir) {
+            Ok(conn) => {
+                if let Err(error) = ensure_share_schema(&conn) {
+                    eprintln!("[meridian] warning: 无法初始化授权设备表：{error}");
+                } else {
+                    match load_devices(&conn) {
+                        Ok(list) => devices = list,
+                        Err(error) => eprintln!("[meridian] warning: {error}"),
                     }
-                },
-                Err(error) => {
-                    eprintln!(
-                        "[meridian] warning: 无法读取授权设备文件 {}：{error}",
-                        path.display()
-                    );
+                    if !devices.is_empty() {
+                        let legacy_path = data_dir.join(LEGACY_DEVICE_FILE_NAME);
+                        if legacy_path.is_file() {
+                            let _ = fs::remove_file(&legacy_path);
+                        }
+                        let legacy_token_path = data_dir.join(LEGACY_TOKEN_FILE);
+                        if legacy_token_path.is_file() {
+                            let _ = fs::remove_file(&legacy_token_path);
+                        }
+                    }
+                    if devices.is_empty() {
+                        let legacy_path = data_dir.join(LEGACY_DEVICE_FILE_NAME);
+                        if legacy_path.is_file() {
+                            match fs::read_to_string(&legacy_path)
+                                .map_err(|error| format!("无法读取旧授权设备文件：{error}"))
+                                .and_then(|text| {
+                                    serde_json::from_str::<Vec<ShareDevice>>(&text)
+                                        .map_err(|error| format!("无法解析旧授权设备文件：{error}"))
+                                }) {
+                                Ok(list) => {
+                                    let migrated = (|| -> Result<(), String> {
+                                        let tx = conn.unchecked_transaction().map_err(|error| {
+                                            format!("无法迁移授权设备：{error}")
+                                        })?;
+                                        for device in &list {
+                                            persist_device(&tx, device)?;
+                                        }
+                                        tx.commit().map_err(|error| {
+                                            format!("无法提交授权设备迁移：{error}")
+                                        })?;
+                                        Ok(())
+                                    })();
+                                    match migrated {
+                                        Ok(()) => {
+                                            devices = list;
+                                            let _ = fs::remove_file(&legacy_path);
+                                        }
+                                        Err(error) => eprintln!("[meridian] warning: {error}"),
+                                    }
+                                }
+                                Err(error) => eprintln!(
+                                    "[meridian] warning: 旧授权设备文件 {} 迁移失败：{error}",
+                                    legacy_path.display()
+                                ),
+                            }
+                        }
+                    }
+                    if devices.is_empty() {
+                        if let Some(token) = legacy_token(data_dir) {
+                            let device = ShareDevice {
+                                id: uuid::Uuid::new_v4().simple().to_string(),
+                                name: "旧版共享设备（已迁移）".to_string(),
+                                token,
+                                permissions: DevicePermissions::legacy(),
+                                created_at: now_ms(),
+                                last_used_at: None,
+                            };
+                            match persist_device(&conn, &device) {
+                                Ok(()) => {
+                                    devices.push(device);
+                                    let _ = fs::remove_file(data_dir.join(LEGACY_TOKEN_FILE));
+                                }
+                                Err(error) => eprintln!("[meridian] warning: {error}"),
+                            }
+                        }
+                    }
+                    connection = Some(conn);
                 }
             }
+            Err(error) => eprintln!("[meridian] warning: {error}"),
         }
-        let store = Arc::new(Self {
-            path,
+        Arc::new(Self {
+            conn: Mutex::new(connection),
             devices: RwLock::new(devices),
-        });
-        if !existed {
-            if let Some(token) = legacy_token(data_dir) {
-                let device = ShareDevice {
-                    id: uuid::Uuid::new_v4().simple().to_string(),
-                    name: "旧版共享设备（已迁移）".to_string(),
-                    token,
-                    created_at: now_ms(),
-                    last_used_at: None,
-                };
-                {
-                    let mut guard = store
-                        .devices
-                        .write()
-                        .unwrap_or_else(|error| error.into_inner());
-                    guard.push(device);
-                }
-                let snapshot = store.list();
-                if store.write_snapshot(&snapshot).is_ok() {
-                    let _ = fs::remove_file(data_dir.join(LEGACY_TOKEN_FILE));
-                }
-            }
-        }
-        store
+        })
+    }
+
+    fn with_connection<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let guard = self.conn.lock().unwrap_or_else(|error| error.into_inner());
+        let conn = guard
+            .as_ref()
+            .ok_or_else(|| "授权设备数据库不可用".to_string())?;
+        action(conn)
     }
 
     pub fn list(&self) -> Vec<ShareDevice> {
@@ -150,7 +297,6 @@ impl ShareDeviceStore {
             .devices
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        let previous = guard.clone();
         let display_name = clean_name(name.unwrap_or(""));
         let display_name = if display_name.is_empty() {
             default_name(&guard)
@@ -161,20 +307,30 @@ impl ShareDeviceStore {
             id: uuid::Uuid::new_v4().simple().to_string(),
             name: display_name,
             token: new_token(),
+            permissions: DevicePermissions::default(),
             created_at: now_ms(),
             last_used_at: None,
         };
+        self.with_connection(|conn| persist_device(conn, &device))?;
         guard.push(device.clone());
-        let next = guard.clone();
-        drop(guard);
-        if let Err(error) = self.write_snapshot(&next) {
-            *self
-                .devices
-                .write()
-                .unwrap_or_else(|error| error.into_inner()) = previous;
-            return Err(error);
-        }
         Ok(device)
+    }
+
+    pub fn set_permissions(
+        &self,
+        id: &str,
+        permissions: DevicePermissions,
+    ) -> Result<ShareDevice, String> {
+        let mut guard = self.devices.write().unwrap_or_else(|e| e.into_inner());
+        let device = guard
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or("未找到授权设备")?;
+        let mut updated = device.clone();
+        updated.permissions = permissions;
+        self.with_connection(|conn| persist_device(conn, &updated))?;
+        *device = updated.clone();
+        Ok(updated)
     }
 
     pub fn rename(&self, id: &str, name: &str) -> Result<ShareDevice, String> {
@@ -186,21 +342,24 @@ impl ShareDeviceStore {
             .devices
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        let previous = guard.clone();
-        let Some(device) = guard.iter_mut().find(|device| device.id == id) else {
+        let Some(index) = guard.iter().position(|device| device.id == id) else {
             return Err("未找到该授权设备".to_string());
         };
-        device.name = display_name;
-        let updated = device.clone();
-        let next = guard.clone();
-        drop(guard);
-        if let Err(error) = self.write_snapshot(&next) {
-            *self
-                .devices
-                .write()
-                .unwrap_or_else(|error| error.into_inner()) = previous;
-            return Err(error);
-        }
+        let mut updated = guard[index].clone();
+        updated.name = display_name;
+        self.with_connection(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE share_devices SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![updated.name, now_ms(), id],
+                )
+                .map_err(|error| format!("无法保存授权设备到数据库：{error}"))?;
+            if changed == 0 {
+                return Err("未找到该授权设备".to_string());
+            }
+            Ok(())
+        })?;
+        guard[index] = updated.clone();
         Ok(updated)
     }
 
@@ -210,22 +369,25 @@ impl ShareDeviceStore {
             .devices
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        let previous = guard.clone();
-        let Some(device) = guard.iter_mut().find(|device| device.id == id) else {
+        let Some(index) = guard.iter().position(|device| device.id == id) else {
             return Err("未找到该授权设备".to_string());
         };
-        device.token = new_token();
-        device.last_used_at = None;
-        let updated = device.clone();
-        let next = guard.clone();
-        drop(guard);
-        if let Err(error) = self.write_snapshot(&next) {
-            *self
-                .devices
-                .write()
-                .unwrap_or_else(|error| error.into_inner()) = previous;
-            return Err(error);
-        }
+        let mut updated = guard[index].clone();
+        updated.token = new_token();
+        updated.last_used_at = None;
+        self.with_connection(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE share_devices SET token = ?1, last_used_at = NULL, updated_at = ?2 WHERE id = ?3",
+                    params![updated.token, now_ms(), id],
+                )
+                .map_err(|error| format!("无法保存授权设备到数据库：{error}"))?;
+            if changed == 0 {
+                return Err("未找到该授权设备".to_string());
+            }
+            Ok(())
+        })?;
+        guard[index] = updated.clone();
         Ok(updated)
     }
 
@@ -234,21 +396,19 @@ impl ShareDeviceStore {
             .devices
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        let previous = guard.clone();
-        let before = guard.len();
-        guard.retain(|device| device.id != id);
-        if guard.len() == before {
+        let Some(index) = guard.iter().position(|device| device.id == id) else {
             return Err("未找到该授权设备".to_string());
-        }
-        let next = guard.clone();
-        drop(guard);
-        if let Err(error) = self.write_snapshot(&next) {
-            *self
-                .devices
-                .write()
-                .unwrap_or_else(|error| error.into_inner()) = previous;
-            return Err(error);
-        }
+        };
+        self.with_connection(|conn| {
+            let changed = conn
+                .execute("DELETE FROM share_devices WHERE id = ?1", params![id])
+                .map_err(|error| format!("无法从数据库移除授权设备：{error}"))?;
+            if changed == 0 {
+                return Err("未找到该授权设备".to_string());
+            }
+            Ok(())
+        })?;
+        guard.remove(index);
         Ok(())
     }
 
@@ -259,6 +419,13 @@ impl ShareDeviceStore {
     }
 
     pub fn validate_and_touch(&self, candidate: &str) -> Option<String> {
+        self.validate_and_touch_device(candidate)
+            .map(|device| device.id)
+    }
+
+    /// Like `validate_and_touch`, but returns the matched device (including
+    /// its display name) so middleware/routes can attribute actions.
+    pub fn validate_and_touch_device(&self, candidate: &str) -> Option<ShareDevice> {
         let candidate = candidate.trim();
         if candidate.is_empty() {
             return None;
@@ -268,58 +435,45 @@ impl ShareDeviceStore {
                 .devices
                 .read()
                 .unwrap_or_else(|error| error.into_inner());
-            let mut matched: Option<(String, Option<Millis>)> = None;
+            let mut matched: Option<ShareDevice> = None;
             for device in guard.iter() {
                 if constant_time_eq(&device.token, candidate) {
-                    matched = Some((device.id.clone(), device.last_used_at));
+                    matched = Some(device.clone());
                 }
             }
             matched
         };
-        let (id, last_used) = matched?;
+        let matched = matched?;
+        let id = matched.id.clone();
         let now = now_ms();
-        if last_used
+        if matched
+            .last_used_at
             .map(|previous| now.saturating_sub(previous) < LAST_USED_PERSIST_INTERVAL_MS)
             .unwrap_or(false)
         {
-            return Some(id);
+            return Some(matched);
         }
-        let snapshot = {
+        let updated = {
             let mut guard = self
                 .devices
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
+            let mut updated = matched.clone();
             if let Some(device) = guard.iter_mut().find(|device| device.id == id) {
                 device.last_used_at = Some(now);
+                updated = device.clone();
             }
-            guard.clone()
+            updated
         };
-        let _ = self.write_snapshot(&snapshot);
-        Some(id)
-    }
-
-    fn write_snapshot(&self, devices: &[ShareDevice]) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("无法创建授权设备目录：{error}"))?;
-        }
-        let body = serde_json::to_string_pretty(devices)
-            .map_err(|error| format!("无法序列化授权设备：{error}"))?;
-        let temp = self.path.with_file_name(format!(
-            ".{DEVICE_FILE_NAME}.{}.tmp",
-            uuid::Uuid::new_v4().simple()
-        ));
-        fs::write(&temp, format!("{body}\n"))
-            .map_err(|error| format!("无法写入授权设备临时文件：{error}"))?;
-        #[cfg(windows)]
-        let _ = fs::remove_file(&self.path);
-        match fs::rename(&temp, &self.path) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = fs::remove_file(&temp);
-                Err(format!("无法保存授权设备：{error}"))
-            }
-        }
+        let _ = self.with_connection(|conn| {
+            conn.execute(
+                "UPDATE share_devices SET last_used_at = ?1, updated_at = ?2 WHERE id = ?3",
+                params![now, now, id],
+            )
+            .map_err(|error| format!("无法更新授权设备使用时间：{error}"))?;
+            Ok(())
+        });
+        Some(updated)
     }
 }
 
@@ -328,7 +482,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn creates_one_token_per_device_and_persists_management_actions() {
+    fn creates_one_token_per_device_and_persists_management_actions_in_sqlite() {
         let temp = tempfile::tempdir().unwrap();
         let store = ShareDeviceStore::open(temp.path());
         assert!(store.list().is_empty());
@@ -354,6 +508,8 @@ mod tests {
         store.revoke(&laptop.id).unwrap();
         assert!(!store.validate_token(&laptop.token));
         assert_eq!(store.list().len(), 1);
+        assert!(!temp.path().join(LEGACY_DEVICE_FILE_NAME).exists());
+        assert!(temp.path().join("meridian.sqlite").is_file());
 
         let reopened = ShareDeviceStore::open(temp.path());
         assert_eq!(reopened.list().len(), 1);
@@ -361,6 +517,44 @@ mod tests {
         assert!(reopened.list()[0].last_used_at.is_some());
         assert!(reopened.validate_token(&rotated.token));
         assert!(!reopened.validate_token(&laptop.token));
+    }
+
+    #[test]
+    fn migrates_legacy_json_device_list_and_removes_json_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = vec![
+            ShareDevice {
+                id: "legacy-a".to_string(),
+                name: "旧手机".to_string(),
+                token: "a".repeat(64),
+                permissions: DevicePermissions::legacy(),
+                created_at: 100,
+                last_used_at: Some(200),
+            },
+            ShareDevice {
+                id: "legacy-b".to_string(),
+                name: "旧平板".to_string(),
+                token: "b".repeat(64),
+                permissions: DevicePermissions::legacy(),
+                created_at: 300,
+                last_used_at: None,
+            },
+        ];
+        fs::write(
+            temp.path().join(LEGACY_DEVICE_FILE_NAME),
+            serde_json::to_string(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let store = ShareDeviceStore::open(temp.path());
+        assert_eq!(store.list().len(), 2);
+        assert_eq!(store.list()[0].name, "旧手机");
+        assert!(store.validate_token(&legacy[0].token));
+        assert!(!temp.path().join(LEGACY_DEVICE_FILE_NAME).exists());
+        let reopened = ShareDeviceStore::open(temp.path());
+        assert_eq!(reopened.list().len(), 2);
+        assert!(reopened.validate_token(&legacy[1].token));
+        assert!(!temp.path().join(LEGACY_DEVICE_FILE_NAME).exists());
     }
 
     #[test]
@@ -375,6 +569,9 @@ mod tests {
         assert_eq!(devices[0].token, legacy);
         assert!(store.validate_token(legacy));
         assert!(!temp.path().join(LEGACY_TOKEN_FILE).exists());
-        assert!(temp.path().join(DEVICE_FILE_NAME).exists());
+        assert!(!temp.path().join(LEGACY_DEVICE_FILE_NAME).exists());
+        let reopened = ShareDeviceStore::open(temp.path());
+        assert_eq!(reopened.list().len(), 1);
+        assert_eq!(reopened.list()[0].token, legacy);
     }
 }

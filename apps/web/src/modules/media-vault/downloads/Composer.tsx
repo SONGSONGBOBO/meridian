@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Clipboard, Link2, Plus } from 'lucide-react';
 import { toast } from 'sonner';
+import { api } from '../../../lib/api';
 import { extractShareUrls, readClipboardText } from '../../../lib/utils';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
@@ -21,15 +22,43 @@ export function Composer({ value, onChange, onSubmit, submitting }: ComposerProp
     if (submitting || pasting) return;
     setPasting(true);
     try {
-      const clipboardText = await readClipboardText();
-      const urls = extractShareUrls(clipboardText);
+      let clipboardText = '';
+      let readError: unknown = null;
+      try {
+        clipboardText = await readClipboardText();
+      } catch (error) {
+        readError = error;
+      }
+      let urls = extractShareUrls(clipboardText);
+      let fromShared = false;
       if (urls.length === 0) {
+        try {
+          const shared = await api.clipboard.list({ limit: 100 });
+          const candidate = shared.items.find(
+            (item) => extractShareUrls(item.text).length > 0,
+          );
+          if (candidate) {
+            clipboardText = candidate.text;
+            urls = extractShareUrls(candidate.text);
+            fromShared = true;
+          }
+        } catch {
+          // Shared clipboard is optional; fall through to the local error.
+        }
+      }
+      if (urls.length === 0) {
+        if (readError) throw readError;
         toast.error('剪贴板中没有可解析的视频链接', {
           description: clipboardText.trim()
             ? '未找到 http:// 或 https:// 开头的链接，请确认复制的是视频分享链接。'
             : '请先复制视频分享链接后再点击「粘贴并解析」。',
         });
         return;
+      }
+      if (fromShared) {
+        toast.success('已从共享剪贴板读取链接', {
+          description: `共 ${urls.length} 条链接，正在加入解析队列。`,
+        });
       }
       const normalized = urls.join('\n');
       onChange(normalized);

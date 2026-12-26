@@ -20,10 +20,11 @@ crates/
     error.rs / models.rs
     platform/       共享平台能力
       db.rs         SQLite 连接与增量迁移
+      local_db.rs   同步 SQLite 连接：桌面共享根设置、授权设备表与旧 JSON 一次性迁移
       legacy.rs     旧版 lan-files SQLite 一次性只读导入与旧共享根探测
       settings.rs   服务默认设置与系统信息
-      share.rs      授权设备存储（一设备一令牌、迁移旧共享令牌）
-      tools.rs      工具探测、版本、yt-dlp 子进程、ffprobe、ffmpeg 时长扫描
+      share.rs      授权设备存储（SQLite share_devices，一设备一令牌）
+      tools.rs      工具探测（含可选 lux / you-get）、yt-dlp 插件目录扫描、yt-dlp/lux/you-get 解析子进程、ffprobe、ffmpeg 时长扫描
       events.rs     ServerEvent 与 SSE 发布
       runtime.rs    AppInner（pool/root/config/tools/events/probe_cache/取消令牌/序号）
     modules/
@@ -31,20 +32,22 @@ crates/
         access.rs   访问作用域（本机全路径 / 远程多共享路径）、逻辑路径解析与 @locations/@root
         paths.rs    路径边界、安全解析、目录创建与写入目录校验
         listing.rs  目录/搜索/排序/按需富化、目录专用列表
+        manage.rs   文件夹创建、上传、文本读写、重命名与删除（限制在共享路径内）
         tags.rs     标签规范化与关联
         service.rs  文件模块 AppService 方法
+      clipboard.rs  剪贴板历史、共享作用域、去重/裁剪与设置
       media/
-        parse.rs    yt-dlp 原始元数据 → ParsedInfo / 格式选项 / 文件名
+        parse.rs    yt-dlp / Lux / You-Get 元数据 → ParsedInfo（含 engine）/ 格式选项 / 文件名
         downloads.rs 解析/下载入队、查重、开始/重试/取消、历史分页
         duplicates.rs 查重规则、确认令牌、文件扫描、有界 LRU probe 缓存
-        workers.rs  解析/下载 worker、调度器、取消、归档、重启恢复
-        library.rs  媒体档案查询与关联本地文件检查
+        workers.rs  解析/下载 worker（含多引擎回退与分派）、调度器、取消、归档、重启恢复
+        library.rs  媒体档案查询、关联本地文件检查与共享目录扫描索引
         service.rs  概览与近 7 天活动
     service.rs      AppService 薄门面（保留现有公开方法签名）
     lib.rs          对外导出 + 兼容旧模块路径（files/tags/duplicates/media/tools/db）
   meridian-server/  HTTP 适配层
-    routes/         system/files/parse/downloads/history/library 分领域 handler
-    middleware.rs   鉴权、连接作用域判定中间件与 CORS
+    routes/         system/files/parse/downloads/history/library/clipboard 分领域 handler
+    middleware.rs   鉴权、ClientIdentity 设备身份、连接作用域判定中间件与 CORS
     error.rs        CoreError → JSON 错误信封、查询/JSON 提取器
     assets.rs       内嵌 SPA 资源与回退
     http.rs         路由装配、压缩谓词与 HTTP 单元测试
@@ -71,13 +74,25 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 | `tags` / `file_tags` | 标签字典与文件标签 | `tags.key UNIQUE`（规范化小写）；`file_tags PK(file_key, tag_id)`；`file_rel` 保存展示路径；移除最后一个引用后删除字典项 |
 | `video_tags` | 预留的视频档案标签 | 与原会话设计一致，本期没有管理界面 |
 | `file_links` | 已完成文件 → 视频档案 | `file_key PK`、`video_id`、`file_rel`；供作者筛选、改名后找回元数据（实际用 `[ID]` 或链接）与 `/api/library` 的 `localFiles`（查询时结合磁盘存在性与大小，越界/缺失忽略） |
-| `settings` | 服务默认设置 | `max_concurrent_downloads`（1–8，默认 3）、`default_download_dir`（默认 `Downloads`） |
+| `settings` | 服务与桌面端设置 | `max_concurrent_downloads`（1–8，默认 3）、`default_download_dir`（默认 `Downloads`）、`desktop_root_dir`（桌面端共享目录）、`clipboard_*`（剪贴板共享/采集/条数/保留策略）、`library_last_scan_at`；均为独立键值行而非 JSON 配置 |
+| `share_devices` | 授权设备与令牌 | `id PK`、`name`、`token UNIQUE`、`created_at`、`last_used_at`、`updated_at`；取代原 `share-devices.json` |
+| `remote_roots` | 额外远程共享路径 | `id PK`、`name`、`path`、`created_at`、`updated_at`；取代原 `settings.remote_roots` JSON 值 |
+| `clipboard_items` | 剪贴板历史与共享状态 | `id`、`kind`、`text`、`content_hash`、来源设备、`shared`、`pinned`、时间戳；详见剪贴板子系统 |
+| `library_files` | 资料库目录扫描索引 | `id`（API 中以负 ID 暴露）、`path UNIQUE`、`file_name`、`category`、`file_kind`、`size`、`modified_at`、`scanned_at`；文件写操作后失效并由下次资料库请求或 `POST /api/library/scan` 重建 |
 
 时间统一存 UTC 毫秒；API 使用 camelCase；`videos.metadata_json` 保留 yt-dlp 的完整原始信息；`parse_items.info_json` 只保留列表展示需要的紧凑结构。
 
 增量迁移：`db.rs` 的 DDL 幂等；`download_jobs.queue_seq` 在旧库上通过 `PRAGMA table_info` 检测缺失后 `ALTER TABLE ADD COLUMN`，并按 `created_at ASC, id ASC` 回填为正递增序号（已有正序号不重写），随后创建 `(status, queue_seq)` 索引；重复迁移不改变已有数据。
 
 `GET /api/library` 的每个 `LibraryItem` 附带 `localFiles`：按 `file_links.video_id` 批量关联本地文件，并在查询时检查磁盘（`exists` / `size`）；`file_rel` 经统一相对路径规范化与 canonical 边界检查，缺失、越界或读取错误一律按不存在处理（`size = null`），不暴露共享根之外的信息。
+
+**存储原则**：所有需要跨重启保留的服务/桌面端状态均存入 `<data-dir>/meridian.sqlite`；不再写入 `desktop-config.json`、`share-devices.json` 或 `settings.remote_roots` JSON 值。`platform/local_db.rs` 使用 `rusqlite` 提供同步连接（与 `sqlx` 池共享同一个 SQLite 文件，WAL + busy_timeout），用于应用异步服务启动前读取桌面共享根以及授权设备管理；旧 `desktop-config.json`、`share-devices.json`、`desktop-share-token` 和旧 `settings.remote_roots` JSON 值在首次启动时迁移入库后删除/清除。剪贴板的 `shared`、`pinned` 为 `clipboard_items` 表列，共享开关/自动采集/条数/保留天数为 `settings` 键值行（不是 JSON blob）。
+
+**资料库目录扫描** 由 `library_index.rs` 合并并发扫描，在 SQLite 临时表汇总差异并按 (root_id, path) 更新，保留未改动的 ID。首次访问、写入失效和超过 90 秒时触发读取刷新。扫描上限为 5,000 条、50,000 次访问、16 层深度。截断时保留未遍历的旧条目并显示警告。目录撤销即时清理对应索引。查询按时间和有符号 ID 合并分页后，仅检查当前页的文件状态。
+
+**工作区边界** API 用每次启动生成的 workspaceId 拒绝跨根提交旧操作。根目录层的 @root 与 @locations 由虚拟路径保留。切换前在设置锁内重新读取附加根授权。每个连接池在连接建立时写入连接私有的 active_root。主根规范路径摘要作为 root_id，相对路径或额外根逻辑路径作为第二维度。迁移前自动快照，无法确定旧归属时隔离保存。文件写入使用同目录暂存，创建时拒绝覆盖。重命名和删除先写入 file_operations 意图，磁盘完成后在短事务内更新整棵子树，启动时根据磁盘状态恢复未完成的操作。
+
+**调度器生命周期** 由 `lifecycle.rs` 独占数据目录的 scheduler.lock，重启按状态恢复任务。桌面端切换目录先预检，仅在空闲且保存成功时移交调度器，失败时保留原任务。
 
 ### 当前队列的状态机
 
@@ -175,6 +190,7 @@ download_jobs:
 - 列表/搜索富化不再全表加载：先收集当前条目（非目录）的 `file_key` 与小括号 `[token]`，按 400 个一组分批 `IN` 查询 `file_tags`、`file_links` 与 `videos`（按 `file_key`/小写 `source_id` 匹配），行为与逐文件标签/作者/视频简报结果一致；`file_key` 为相对路径小写化。`probe_cache` 为容量 512 的有界 LRU（含负缓存项，键含路径/mtime/size）。
 - `GET /api/system/dirs?path=` 只列子目录，复用同一 root 边界与符号链接规则，供目录选择器使用。
 - 搜索为 BFS，深度 8，命中上限 300（UI 用 200），访问条目上限 50,000；不可读目录跳过。
+- 写操作（`modules/files/manage.rs`）：`create_folder_scoped` / `upload_file_scoped` / `write_text_file_scoped` / `rename_entry_scoped` / `delete_entry_scoped` 复用逻辑路径解析后，额外要求目标父目录或源路径 canonical 位于 `managed_roots`（主共享根 + 配置的额外共享根）内；即使本机 `local` 作用域，共享根之外的绝对路径也返回 403。禁止重命名/删除共享根目录本身；单个名称经 `validate_entry_name` 校验（拒绝路径分隔符、`.`/`..`、Windows 保留名与非法字符）；目标已存在返回 409，写入/覆盖拒绝符号链接；上传使用同目录临时文件后重命名（Windows 覆盖时先删除目标），单文件 ≤256MB；文本仅允许文本扩展名、UTF-8 且 ≤2MB；重命名文件会同步迁移 `file_tags` / `file_links` 的 key 与 `file_rel`；删除文件清理其标签/关联；每次成功写操作标记资料库扫描待重扫并发布 `files` / `library` 事件。`FileListing.writable` 仅在当前目录位于 `managed_roots` 时为真，前端据此显示增删改入口。
 
 ## 8. HTTP 安全与流媒体
 
@@ -183,8 +199,11 @@ download_jobs:
   - `""` 或普通相对路径：主共享根（`CoreConfig.root_dir`）内，继续严格拒绝 `..` / 绝对路径 / 符号链接逃逸；旧标签与 `file_links` 的 key 完全兼容。
   - `Local` 作用域：允许本机绝对路径（Windows 盘符 / UNC、Unix `/...`），可访问整台机器任意路径，不受主共享根限制；`@locations` 列出主共享目录、额外共享路径、本机磁盘/根目录与个人目录。
   - `Remote` 作用域：拒绝本机绝对路径（403）；除主共享根相对路径外，只允许 `@root/<id>/<相对路径>` 访问配置的额外共享根；每个目标都必须 canonicalize 并位于对应根内；`@locations` 仅列出已配置路径。
-  - 额外共享路径存储在 SQLite `settings.remote_roots`（`{id,name,path}` JSON）；`AppService::new` 读取并合并 `MERIDIAN_SHARED_PATHS`（`split_paths`）；`update_settings_scoped` 仅允许 `Local` 请求修改（`Remote` 403），验证路径存在、绝对、为目录、不等于主共享根、不重复、不包含也不位于数据目录内；修改后立即更新 `AppInner.remote_roots`（LAN 共享服务共用同一 `AppService`，无需重启）。`/api/system` 返回 `remoteRoots` 与当前请求的 `localAccess` 供前端区分可编辑/只读。
+  - 额外共享路径存储在 SQLite `remote_roots` 表（`id,name,path,created_at,updated_at`）；`AppService::new` 读取表、迁移并删除旧 `settings.remote_roots` JSON 值，并合并 `MERIDIAN_SHARED_PATHS`（`split_paths`，仅内存追加）；`update_settings_scoped` 仅允许 `Local` 请求修改（`Remote` 403），验证路径存在、绝对、为目录、不等于主共享根、不重复、不包含也不位于数据目录内，并在事务中对 `remote_roots` 表做全量替换；修改后立即更新 `AppInner.remote_roots`（LAN 共享服务共用同一 `AppService`，无需重启）。`/api/system` 返回 `remoteRoots` 与当前请求的 `localAccess` 供前端区分可编辑/只读。
   - `listing.rs`、`tags.rs`、`thumbs.rs` 与服务层改为支持 `scope` 的 `*_scoped` 变体；旧方法保留为 `Remote` 主共享根兼容包装（保持既有安全测试）。文件标签与缩略图缓存使用逻辑路径 / canonical 绝对路径作为 key，本机绝对路径使用 `abs:` 前缀避免与旧相对 key 冲突。
+- **多引擎解析与规则扩展**：解析 worker 先调用 yt-dlp `--dump-single-json`（追加 `--plugin-dirs`：始终包含启动时创建的 `<data-dir>/yt-dlp-plugins`，以及 `CoreConfig.yt_dlp_plugin_dirs` / `MERIDIAN_YTDLP_PLUGIN_DIRS` 中存在的目录）；失败时依次回退到可选 `lux -j URL` 与 `you-get --json URL`（由 `ResolveTools` 从显式路径、环境变量 `MERIDIAN_LUX`/`MERIDIAN_YOU_GET`、`<data-dir>/tools/bin`、资源目录与 PATH 发现）。插件目录语义与 yt-dlp 一致：`--plugin-dirs` 指向容器目录，其子项必须是包含 `yt_dlp_plugins` 的插件文件夹或根目录含 `yt_dlp_plugins` 的 `.zip`/`.whl`/`.egg` 包；`plugin_info` 只列出这些有效插件项。`parse_lux_info` / `parse_youget_info` 将各自 JSON 规范化为 `ParsedInfo`（`engine` 字段持久化到 parse_items.info_json；Lux 支持 `parts`/`urls`、You-Get 支持 `streams` 对象/数组与 `__default__`），并生成最多 8 个流格式；`ParsedInfo.engine` 决定下载分派。下载 worker 对 yt-dlp 保持原有命令与暂存文件；对 Lux/You-Get 在保存目录下创建 `.meridian-tmp-{jobId}.dir` 临时目录，调用 `lux -o <dir> -O <stem> -f <stream>` 或 `you-get --no-caption -o <dir> -O <stem> -F <stream>`，按目录体积轮询进度，完成后取最大产物进入统一的 MP4 重封装、完整性校验、去重命名与归档流程；取消/失败调用同一进程树终止与临时目录清理逻辑，并把已解析的 ffmpeg 目录前置到子进程 PATH。`download_jobs`/`download_history` 新列 `engine`（默认 `yt-dlp`，迁移时补列），`ParsedInfo`/`DownloadTask` 反序列化对旧数据默认 `yt-dlp`。设置页「媒体工具」探测 5 个工具版本并展示插件目录与已发现插件；桌面端 `open_plugin_dir` 命令负责创建并在系统文件管理器中打开受控目录。
+- **剪贴板子系统**：`modules/clipboard.rs` 维护 SQLite `clipboard_items`（按来源和共享范围使用 SHA-256 去重、可置顶、共享标记、来源设备、`max_items`/`retention_days` 裁剪）与 `settings` 表中的剪贴板配置（`clipboard_sharing_enabled` 默认 false、`clipboard_auto_capture` 默认 true、`clipboard_max_items` 默认 200、`clipboard_retention_days` 默认 30）。`require_token` 中间件解析固定令牌或设备令牌后写入 `ClientIdentity` 扩展（设备 id/名称、是否本机），供剪贴板接口归属来源与权限判断：本机可读写全部历史、修改设置、置顶/删除/清空；远程仅在开启共享后读取 `shared=true` 条目并写入强制共享的新条目，其余修改/删除/清空/设置 PATCH 返回 403。剪贴板接口位于鉴权层内，query token 不被允许；写入发布 SSE `kind:"clipboard"` 事件，前端失效 `['clipboard']` 查询。桌面端 Tauri 后台任务每约 900ms 检查 `autoCapture` 设置并读取系统剪贴板文本（`arboard`），去掉空值与超大内容后写入本机历史（`shared=false`）；`write_clipboard_text` 命令供 WebView 在 Clipboard API 不可用时写系统剪贴板。前端新增 `/clipboard` 历史页、顶栏快速剪贴板弹层、设置「共享与访问 → 剪贴板」区块，以及下载页「粘贴并解析」在本机剪贴板失败/无链接时回退读取共享剪贴板。
+- **文件写入与目录扫描**：文件增删改都是受认证的写 API（`POST /api/files/mkdir`、`POST /api/files/upload`、`GET/POST /api/files/text`、`POST /api/files/rename`、`DELETE /api/files`），与读取共享同一 `AccessScope` 与 `managed_roots` 边界，不接受 query token；上传路由单独放宽 `DefaultBodyLimit` 至 256MB，其他 JSON 接口仍受默认体限制。资料库 `POST /api/library/scan` 可被任意已授权设备触发（只读扫描共享根，不修改文件）；资料库扫描索引只存在 SQLite，不写入共享目录。文件页与资料库卡片前端在 `FileListing.writable=false`、搜索模式或 `@locations` 下隐藏写操作。
 - CORS：仅精确放行 `http://localhost:1420`、`http://127.0.0.1:1420`、`tauri://localhost`、`http(s)://tauri.localhost` 与显式 `--cors-origin`；不使用通配符；`allow_headers / methods` 为 Any，但没有 `allow_credentials`。
 - Range：解析单区间 `bytes=a-b`、`a-`、`-suffix`；多区间 / 语法错误 / 超出范围返回 `416` + `Content-Range: bytes */len`；支持 206、空文件处理；流式读取 64KiB 缓冲，不整文件读入内存。
 - 响应头：`Accept-Ranges: bytes`、`X-Content-Type-Options: nosniff`、`Content-Disposition`（ASCII 回退 + RFC 5987 `filename*=UTF-8''…`）、`Cache-Control: private, no-cache`。
@@ -201,14 +220,18 @@ download_jobs:
 2. **访问令牌没有限速 / 锁定**：请使用足够长的随机令牌并仅在可信网络监听；公网暴露应通过 VPN / 反向代理加 TLS。
 3. **远程缩略图**由前端直接从源站加载，会向源站暴露用户 IP；图片加载失败自动降级到品牌占位图。`/api/files/raw` 不代理远程 URL；但 yt-dlp 解析入口会让服务端按持令牌者提交的任意 http(s) URL 发起访问（含回环/内网的可能），只在受信本机或局域网并妥善保护令牌时使用，公网部署应加网络出口限制/反向代理。
 4. **桌面端的文件下载**依赖系统 WebView 对附件链接的下载处理；预览、Range 播放与 API 均通过回环 HTTP 正常工作。
-5. **单用户本地工作台 + 设备级授权**：本机为单用户工作台，无账号体系；桌面端局域网共享采用「一设备一令牌」的设备级授权（独立令牌、可刷新与吊销、可迁移旧统一令牌），但所有授权设备仍共享同一份只读共享空间与下载能力。
+5. **单用户与设备权限** 每台设备独立授权写入、删除、下载管理及剪贴板。桌面 LAN 监听器强制按远程范围处理。
 6. **macOS 包**在当前 Windows 主机上无法实机编译验证；已补充 macOS 工具探测路径（Homebrew/MacPorts）、平台资源清单与 `scripts/package-release-macos.sh`，需在 macOS 上执行 `pnpm setup:tools && pnpm package:release:mac` 验证 `.app` / `.dmg` 与 zip。
+7. **第三方解析插件/引擎**：yt-dlp 插件与可选备用引擎（Lux/You-Get）都是本机外部代码，插件会被直接导入执行（yt-dlp 官方明确提示无安全检查），Lux/You-Get 也会以当前用户权限运行并访问网络；只应从可信来源安装。备用引擎的格式列表与下载进度/时长校验弱于 yt-dlp 主流程（通常无远程封面、时长/观看数等元数据，进度无精确百分比）；图片图集/多文件任务（如 gallery-dl）尚未纳入当前单文件下载队列模型。
+8. **剪贴板隐私与传输**：桌面端默认自动采集本机剪贴板文本到本地历史（可在设置中关闭/清空；自动采集条目不自动共享），但未识别密码管理器的排除标记，敏感内容可能进入本地 SQLite；共享剪贴板在 LAN HTTP 明文传输，建议只在可信网络使用并配合 Tailscale/HTTPS；目前仅支持文本/链接，图片与文件剪贴板、全局热键快速面板与跨设备自动静默同步尚未实现。
+9. **文件写操作与扫描边界**：递归删除文件夹不可恢复且会跳过回收站；重命名文件夹会批量迁移其子文件关联，资料库目录扫描索引在文件变动后由下次请求重建；扫描目录只覆盖主共享根与配置共享路径，不扫描本机其他磁盘；扫描上限 5000 文件（超出会标记 `truncated`），不跟随符号链接；上传/写入仍受 OS 账号权限与磁盘空间限制。
 
 ## 9. 前端架构与设计系统
 
 - **入口**：`main.tsx` 先调用 `initRuntime()`；浏览器使用同源 API（可 `VITE_API_BASE` 覆盖），Tauri 下调用 `get_runtime` 获取内嵌 API 地址与随机令牌。之后挂载 React 19 严格模式与 QueryClient。
 - **数据层**：React Query 管理服务端状态；轮询间隔：下载 1s、解析 2.5s、概览 8s、历史 10s；SSE `change` 事件按 kind 精准失效对应 query key；EventSource 断开 4s 重连，轮询是代理缓冲 SSE 时的兜底。文件 / 标签 / 资料库 / 设置也有各自的轮询或失效。
 - **本地状态**：Zustand `persist` 存主题、目录、排序、视图、下载设置；`Files.tsx` 以 URL 查询参数为唯一路径 / 排序 / 筛选 / 预览真相源，切换页面后回落到 `lanf.browser.path` 记忆的目录（不记忆筛选与搜索词）。`useDebouncedValue` 防抖查重与自动保存。
+- **预览与详情抽屉**：`PreviewDialog` 顶部提供醒目的「上一项 / 下一项」按钮与详情入口；视频 / 文件详情分别复用 `LibraryDetailSheet` 与 `FileDetailSheet`，通过 `FileDetailDrawer` 按 `entry.video.videoId` 拉取 `GET /api/library/{id}` 决定展示资料详情还是文件详情。详情抽屉叠加在预览 Dialog 上方（Radix 层级），关闭后保留预览；资料库内预览使用 `/library?category=...&preview=<fileRel>&library=<id>` 保持资料库路由与分类参数，卡片与详情抽屉均可直接播放关联本地文件。
 - **令牌与 401**：`apiFetch` 遇 401 派发 `meridian:unauthorized`；`App` 切到全屏解锁页，提交令牌后重新拉取 `/api/system`；错误令牌有明确提示。
 - **主题**：`theme: system | light | dark` 写入 `html[data-theme]` 与 `color-scheme`、`theme-color`；监听系统切换；全部组件使用语义 CSS 变量，无硬编码双份主题样式。
 - **视觉令牌**（`index.css`）：玻璃层 `rgba + backdrop-filter`、卡片圆角 26–32px、控件 12–19px、胶囊按钮与标签、iOS 蓝 `#0a84ff` / 紫 `#5e5ce6`、动态渐变 Hero、彩色 Squircle 文件图标、8 套柔和语义色、悬浮与进入动效均使用 `cubic-bezier(.22,1,.36,1)`；全站尊重 `prefers-reduced-motion`。
@@ -219,19 +242,21 @@ download_jobs:
 ## 10. 桌面端集成
 
 - `apps/desktop/src-tauri/src/main.rs` 在 `setup` 中解析数据目录（`MERIDIAN_DATA_DIR` → 否则应用数据目录）与共享根目录，启动同一 `AppService` 与 `spawn_server(ServerOptions::embedded(random_token))`，然后 `app.manage(DesktopState)` 保存可替换的服务、句柄、当前根目录与 `RuntimeInfo`；同样受数据目录不得位于共享根内、非回环无令牌拒绝等启动校验约束。
-- **共享目录启动优先级**：`MERIDIAN_ROOT` 环境变量（显式无效时启动失败，保持既有行为）> `<data_dir>/desktop-config.json` 的 `rootDir` > 旧版数据关联文件所在的磁盘根（无环境变量与保存配置时，打开旧 `lan-files.sqlite` 检查 `file_links` / 下载记录指向的文件存在于哪个磁盘根，如 `E:\`，命中后写回 `desktop-config.json`）> 默认 `文档/Meridian Space`。已保存目录不存在、不是目录、不可读或包含数据目录时回退默认目录并向 stderr 记录 warning，不删除配置文件；只有使用默认根目录且目录为空时才写入欢迎说明并创建 `Downloads/`。
+- **共享目录启动优先级**：`MERIDIAN_ROOT` 环境变量（显式无效时启动失败，保持既有行为）> SQLite `settings.desktop_root_dir` > 旧版数据关联文件所在的磁盘根（无环境变量与保存配置时，打开旧 `lan-files.sqlite` 检查 `file_links` / 下载记录指向的文件存在于哪个磁盘根，如 `E:\`，命中后写回 `settings.desktop_root_dir`）> 默认 `文档/Meridian Space`。已保存目录不存在、不是目录、不可读或包含数据目录时回退默认目录并向 stderr 记录 warning，不删除数据库配置；只有使用默认根目录且目录为空时才写入欢迎说明并创建 `Downloads/`。
 - **旧版数据自动迁移**：`platform/legacy.rs` 在 `AppService::new` 中按 `schema_meta.legacy_lanf_import_v1` 标记只读导入一次旧 `lan-files.sqlite`（`videos` / `parse_items` / `download_history` / `file_links` / `tags` / `file_tags` / `video_tags`）：`done`→`ready`、旧 `info_json` 转换为 `ParsedInfo`、按 `(extractor, source_id)` 查找或插入视频并重映射 ID、保留旧历史字段与文件路径。候选顺序：`MERIDIAN_LEGACY_DB`/`LANF_DB`/`--legacy-db` 显式路径，其次用户 `文档/deepseek-harness/default-workspace/lan-files/data/lan-files.sqlite`、`文档/lan-files/data/lan-files.sqlite`、`桌面/lan-files/data/lan-files.sqlite`、`~/lan-files/data/lan-files.sqlite`。旧库只读、不删除；数据库测试默认关闭自动探测（`CoreConfig.auto_import_legacy = false`），桌面与独立服务端启用，`pnpm demo` 通过 `MERIDIAN_DISABLE_LEGACY_IMPORT=1` 关闭。
-- **配置持久化**：`<data_dir>/desktop-config.json`，格式 `{ "rootDir": "..." }`（Windows canonical 路径写出时去掉 `\\?\` 前缀）。切换目录时先写入同目录唯一临时文件并 `sync_all`，再 `fs::rename` 覆盖，保证不会留下半写入配置；写入失败则中止切换并保留旧运行时。
+- **配置持久化**：桌面共享目录保存于 SQLite `settings.desktop_root_dir`（`platform/local_db.rs`，Windows canonical 路径写出时去掉 `\\?\` 前缀），通过单条 UPSERT 原子更新；切换目录时若数据库写入失败则中止切换并保留旧运行时。旧 `<data_dir>/desktop-config.json` 在首次读取时迁移入库并删除，之后不再产生 JSON 配置文件。
 - **`get_runtime`** 返回当前 `RuntimeInfo`（`RwLock` 读取）：`{apiBase, token, desktop, version, platform}`；前端据此初始化 `runtime`。桌面端不复用浏览器 localStorage 里的 Web 令牌。内嵌服务端口为 0（系统分配）、绑定 127.0.0.1；随机令牌 = 两个 UUIDv4 simple 拼接（256 bit），每次启动重新生成，仅在显式设置 `MERIDIAN_TOKEN` 时改用指定值；切换根目录时复用同一 data_dir、工具配置与 token。
 - **原生目录选择**：`choose_shared_root` 使用 `rfd = "0.15"` 的 `FileDialog::pick_folder()`，不经 Tauri dialog 插件、因此无需新增 capability；Windows/Linux 通过 `tauri::async_runtime::spawn_blocking` 在工作线程打开（rfd 自行初始化 COM），macOS 通过 `AppHandle::run_on_main_thread` 把弹窗调度到主线程并用 oneshot 取回结果。命令用 `tokio::sync::Mutex` 串行化，避免并发弹窗/并发切换；用户取消返回错误码 `cancelled`，前端不提示错误。
 - **远程可访问路径选择**：`pick_remote_root_folder` 复用同一 `rfd` 选择器与切换锁（Windows/Linux 工作线程、macOS 主线程调度），只返回 canonical 目录普通路径、不切换主共享目录；前端「共享空间 → 远程可访问路径」通过 `PATCH /api/settings` 保存列表，远程客户端只读展示。
+- **规则目录**：`open_plugin_dir` 在 `<data-dir>/yt-dlp-plugins` 创建规则目录并调用系统文件管理器（Windows explorer、macOS open、Linux xdg-open）；插件目录作为 `--plugin-dirs` 传入 yt-dlp 解析/下载命令，前端「媒体工具」显示目录路径、插件清单与检测入口。
+- **剪贴板监听与写入**：`read_clipboard_text`（已有）与 `write_clipboard_text` 使用 `arboard` 访问系统剪贴板；setup 后启动后台 tokio 循环，从 `DesktopState` 取当前 `AppService`（共享根切换后自动跟随）并约每 900ms 轮询剪贴板文本，受 `clipboard_auto_capture` 开关控制，`capture_clipboard_local` 写入本机历史并触发 SSE 刷新。
 - **macOS 适配与打包**：`tools.rs` 的工具探测在 macOS 额外包含 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`（Finder 启动不继承登录 shell PATH）；`tauri.macos.conf.json` 打包 `resources/bin/yt-dlp` 到 `Contents/Resources/bin/yt-dlp` 并生成 `.app` + `.dmg`。`scripts/package-release-macos.sh` 在 macOS 上构建前端、`meridian-server`、Tauri `.app`/`.dmg`，自动执行 `pnpm setup:tools` 获取 `yt-dlp_macos`，汇集到 `dist/Meridian-<version>-macos-<arch>/`、生成 `SHA256SUMS.txt` 与 zip；未签名包首次启动需右键打开或移除 quarantine 属性。
 - **校验与运行时切换**：所选目录必须存在、为可读目录，经 `canonicalize` 后不得与当前根相同（相同则直接返回当前 runtime），且数据目录 canonical 路径不得位于新根内（与 `AppService::new` 规则一致）。通过后用同一 `data_dir`、`parse_concurrency = 1` 构建新 `AppService` 并 `start_background()`，以同一 token 在 `127.0.0.1:0` 启动新 server，再原子持久化配置；随后在同一把切换锁内替换 `server` / `service` / `current_root` 与 `runtime`（先是新 server 已可用，旧服务在新 server 成功前一直保持服务）。成功后取消旧 service 的后台 worker，并在后台任务里等待旧 `ServerHandle::shutdown()`（其优雅关闭会等待长连接 SSE 在页面刷新时断开，因此不阻塞命令返回）；前端收到新 runtime 后调用 `window.location.reload()` 重新 `initRuntime()` 读取新端口与令牌。任一步失败都会关闭已创建的新 server / 新 service 并返回错误，旧运行时保留（配置写入在替换前失败时同样回滚）；切换期间旧服务上运行中的解析/下载会被新服务的启动恢复标记中断，可在历史中重试。
 - **下载目录原生选择**：`pick_download_directory` 供下载默认值表单的「选择…」调用，允许选择本机任意文件夹：位于当前共享根内返回相对保存路径；位于共享根外时通过同一运行时切换流程把所选目录设为新共享根（数据保留、持久化配置）并把保存目录设为根（前端持久化空保存目录并刷新）。Web 模式继续使用共享根内的自定义 `DirectoryPicker`。
 - **视频封面**：`modules/media/thumbs.rs` 提供 `/api/files/thumb`（本地视频 `ffmpeg` 抽帧，按路径+大小+mtime 缓存）与 `/api/videos/{id}/thumb`（按 `webpage_url` 站点 Referer 代理抓取来源封面并缓存）；列表/网格/预览 `poster`、解析/下载/历史卡片与资料库卡片统一使用（资料库优先本地文件抽帧，代理封面回退）；两个端点接受查询令牌以支持 `<img>`。`routes/files.rs`、`routes/library.rs`、`http.rs` 与 `middleware.rs` 已同步注册，数据目录 `thumb-cache/` 为纯缓存可删除。
 - **粘贴并解析**：下载页 `Composer.tsx` 新增按钮，调用 `readClipboardText`（Web 用 `navigator.clipboard.readText()`，桌面端失败/为空时回退 Tauri 命令 `read_clipboard_text`，由 `arboard` 读取系统剪贴板），再用 `extractShareUrls` 从整段分享文案提取并去重 `http(s)` 链接，写回输入框并立即调用 `submitComposer(urlsText)`；手动提交也统一通过 `extractShareUrls` 提取链接，避免标题/口令文本被当作链接提交。
 - **局域网共享开关**：`DesktopState` 持有可选的 `lan_server: Mutex<Option<ServerHandle>>`；`get_network_share_state` / `enable_network_share` / `disable_network_share` 三个 Tauri 命令由设置页调用。开启时用同一 `AppService` 与共享设备存储 `ShareDeviceStore` 在 `0.0.0.0:9001` 启动第二套内嵌 Axum 服务（与回环 WebView 服务分离），返回 `{enabled, port, urls, localUrl}`；关闭调用 `ServerHandle::abort()` 立即中止任务并释放端口（不等待 SSE 长连接），不能用优雅 shutdown 否则端口会被挂起。切换共享目录时若共享开启，会先 abort 旧 LAN server，再用新 `AppService` 在同一端口重绑；重绑失败记录 warning 并保持关闭。首次开启可能触发 Windows 防火墙授权。独立 Web 服务端 `--port` 默认值也改为 **9001**（`MERIDIAN_PORT` 默认 9001，`scripts/demo.mjs` 与 Vite 开发代理同步）。
-- **设备令牌 / 二维码 / 记住设备**：`platform/share.rs` 的 `ShareDeviceStore` 在 `<data-dir>/share-devices.json` 持久化每台授权设备（独立 64 位令牌、名称、创建/最近使用时间）；首次打开若存在旧 `<data-dir>/desktop-share-token`，会迁移为「旧版共享设备（已迁移）」并移除旧文件。桌面端 Tauri 命令 `list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device` 供设置页「授权设备」管理；LAN 服务的 `AuthState.share_devices` 动态校验设备令牌，刷新/吊销立即生效且无需重启共享服务。`DevicesSection.tsx` 用 `qrcode.react` 渲染当前设备的 `http://<局域网 IP>:9001/?token=<device-token>&remember=1`（可切换多个地址）并提供复制配对链接/设备令牌、内联重命名、确认吊销与刷新令牌。前端 `runtime.ts` 的 `initRuntime` 在非桌面模式读取 `?token=&remember=`，按 `remember` 写入 localStorage 或 sessionStorage 后从地址栏移除；解锁页提供「记住此设备」勾选（默认勾选）。本机 WebView 回环 runtime 仍使用每次启动随机令牌。
+- **设备令牌 / 二维码 / 记住设备**：`platform/share.rs` 的 `ShareDeviceStore` 在 SQLite `share_devices` 表持久化每台授权设备（独立 64 位令牌、名称、创建/最近使用时间），内存缓存用于请求校验，增删改与节流的 `last_used_at` 都会同步落库；首次打开会迁移旧 `<data-dir>/share-devices.json`（每台设备）与旧 `<data-dir>/desktop-share-token`（迁移为「旧版共享设备（已迁移）」）并删除旧文件。桌面端 Tauri 命令 `list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device` 供设置页「授权设备」管理；LAN 服务的 `AuthState.share_devices` 动态校验设备令牌，刷新/吊销立即生效且无需重启共享服务。`DevicesSection.tsx` 用 `qrcode.react` 渲染当前设备的 `http://<局域网 IP>:9001/?token=<device-token>&remember=1`（可切换多个地址）并提供复制配对链接/设备令牌、内联重命名、确认吊销与刷新令牌。前端 `runtime.ts` 的 `initRuntime` 在非桌面模式读取 `?token=&remember=`，按 `remember` 写入 localStorage 或 sessionStorage 后从地址栏移除；解锁页提供「记住此设备」勾选（默认勾选）。本机 WebView 回环 runtime 仍使用每次启动随机令牌。
 - **前端入口与设置分区**：桌面侧栏 `Sidebar.tsx` 把设置与系统入口放在独立底部区域（滚动导航区之外），不随主导航滚动；`SettingsPage.tsx` 按 hash 渲染分组子菜单（通用：外观 / 下载默认值；共享与访问：共享空间 / 授权设备；媒体与工具：媒体工具），每次只显示一个分区。`WorkspaceSection.tsx` 保留「更改共享目录…」（仅在 `isDesktop()` 启用，`@tauri-apps/api/core` 动态 `import`；成功后比对新旧 `apiBase` 判断是否刷新）、服务地址、数据目录、网络共享开关与地址；令牌/二维码迁至 `DevicesSection.tsx`。下载默认值表单在桌面端直接调用 `pick_download_directory`。
 - **资料库分类**：`videos.media_kind`（`video | image | audio | other`）由 `modules/media/parse.rs::classify_media_kind` 根据 yt-dlp 元数据（视频/音频编码器、扩展名、`_type`）决定；`db.rs` 启动迁移新增列与索引并一次性回填旧行（`schema_meta.videos_media_kind_v1`），解析成功时同步写入 `upsert_video`。`/api/library` 支持 `category` 过滤并返回 `categories` 计数；`LibraryPage.tsx` 默认先展示分类卡片（全部/视频/图片/音频/其他），以 `?category=` 进入列表、可返回或切换分类。
 - **媒体工具检测与下载**：`AppInner.tools` 改为 `RwLock<ResolvedTools>`，`AppService::detect_tools` 重新解析并探测版本、更新 `tool_info` 后发布 `settings` 事件；`AppService::install_tool` 串行下载到 `<data-dir>/tools/bin`（`tools::install_managed_tool`：yt-dlp 直下；Windows ffmpeg/ffprobe 解压 BtbN zip；支持 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖），成功后立即刷新运行时工具，解析/下载 worker 无需重启即可使用；`resolve_tools` 探测顺序加入 `<data-dir>/tools/bin` 与 `<data-dir>/tools`。HTTP 路由 `POST /api/tools/detect`、`POST /api/tools/install` 由 `ToolsSection.tsx` 调用，展示手动检测、逐项/批量下载与更新后的路径/版本。

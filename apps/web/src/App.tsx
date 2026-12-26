@@ -155,6 +155,7 @@ function AuthScreen({
 
 function AppContent() {
   useThemeSync();
+  const [workspaceChanged, setWorkspaceChanged] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -167,12 +168,21 @@ function AppContent() {
 
   useEffect(() => {
     const onUnauthorized = () => setUnauthorized(true);
+    const invalidateWorkspace = () => setWorkspaceChanged(true);
+    window.addEventListener('meridian:workspace-changed', invalidateWorkspace);
     window.addEventListener('meridian:unauthorized', onUnauthorized);
-    return () => window.removeEventListener('meridian:unauthorized', onUnauthorized);
+    return () => {
+      window.removeEventListener('meridian:unauthorized', onUnauthorized);
+      window.removeEventListener('meridian:workspace-changed', invalidateWorkspace);
+    };
   }, []);
 
   const is401 =
     unauthorized || (systemQ.error instanceof ApiError && systemQ.error.status === 401);
+
+  if (workspaceChanged) {
+    return <BootError message="主机已切换工作区，已停止旧页面的操作。请重新加载后确认目录。" onRetry={() => window.location.reload()} />;
+  }
 
   if (systemQ.isPending) return <BootScreen />;
 

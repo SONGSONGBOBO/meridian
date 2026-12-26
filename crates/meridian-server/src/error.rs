@@ -5,8 +5,8 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use meridian_core::models::{AccessScope, ClientIdentity};
 use meridian_core::CoreError;
-use meridian_core::models::AccessScope;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::convert::Infallible;
@@ -86,6 +86,27 @@ where
                 .get::<AccessScope>()
                 .copied()
                 .unwrap_or(AccessScope::Remote),
+        ))
+    }
+}
+
+/// Authenticated caller identity injected by the auth middleware. Falls back
+/// to a conservative remote identity when invoked outside the middleware.
+pub(crate) struct ApiClient(pub(crate) ClientIdentity);
+
+impl<S> FromRequestParts<S> for ApiClient
+where
+    S: Send + Sync,
+{
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts
+                .extensions
+                .get::<ClientIdentity>()
+                .cloned()
+                .unwrap_or_default(),
         ))
     }
 }

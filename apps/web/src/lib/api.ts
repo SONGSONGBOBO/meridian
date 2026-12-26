@@ -1,16 +1,25 @@
 import { getRuntime } from './runtime';
 import type {
   CheckDuplicatesRequest,
+  ClipboardItem,
+  ClipboardList,
+  ClipboardSettingsPatch,
+  ClipboardState,
   DirListing,
   DownloadHistoryPage,
   DownloadList,
   DownloadTask,
   DuplicateReport,
   FileFacets,
+  FileDeleteResponse,
   FileListing,
   FileSort,
+  FileTextContent,
   FileTagsResponse,
+  FileWriteResponse,
+  LibraryItem,
   LibraryResponse,
+  LibraryScanResult,
   Overview,
   ParseHistoryPage,
   ParseItem,
@@ -58,15 +67,28 @@ export function apiUrl(path: string, params?: Record<string, QueryValue>): strin
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
+  rawBody?: Blob | ArrayBuffer;
   signal?: AbortSignal;
+}
+
+// Never silently rebind pending callbacks or a multi-file upload to a new root.
+let pinnedWorkspace: string | undefined;
+function workspaceChanged(): never {
+  window.dispatchEvent(new Event('meridian:workspace-changed'));
+  throw new ApiError('工作区已变更，请刷新后重新确认操作', 409, 'workspace_changed');
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const runtime = getRuntime();
   const headers = new Headers({ Accept: 'application/json' });
   if (runtime.token) headers.set('Authorization', `Bearer ${runtime.token}`);
-  let body: string | undefined;
-  if (options.body !== undefined) {
+  if (pinnedWorkspace && options.method && options.method !== 'GET') {
+    headers.set('X-Meridian-Workspace', pinnedWorkspace);
+  }
+  let body: BodyInit | undefined;
+  if (options.rawBody !== undefined) {
+    body = options.rawBody;
+  } else if (options.body !== undefined) {
     headers.set('Content-Type', 'application/json');
     body = JSON.stringify(options.body);
   }
@@ -94,6 +116,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       const text = await response.text().catch(() => '');
       payload = text ? { message: text } : null;
     }
+    if (payload?.code === 'workspace_changed') workspaceChanged();
     throw new ApiError(
       payload?.message ?? `请求失败（${response.status}）`,
       response.status,
@@ -125,7 +148,12 @@ export function errorMessage(error: unknown): string {
 }
 
 export const api = {
-  system: () => request<SystemInfo>('/api/system'),
+  system: async () => {
+    const system = await request<SystemInfo>('/api/system');
+    if (pinnedWorkspace && pinnedWorkspace !== system.workspaceId) workspaceChanged();
+    pinnedWorkspace = system.workspaceId;
+    return system;
+  },
   systemDirs: (path?: string) => request<DirListing>(`/api/system/dirs${toQuery({ path })}`),
   overview: () => request<Overview>('/api/overview'),
   eventsUrl(): string {
@@ -135,7 +163,7 @@ export const api = {
     return `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
   },
   files: {
-    list(params: { path?: string; sort?: FileSort | string; tag?: string; author?: string } = {}) {
+    list(params: { limit?: number; offset?: number; navigation?: boolean; path?: string; sort?: FileSort | string; tag?: string; author?: string } = {}) {
       return request<FileListing>(`/api/files${toQuery(params)}`);
     },
     search(params: { path?: string; q: string; limit?: number }) {
@@ -176,6 +204,38 @@ export const api = {
       return request<FileTagsResponse>('/api/files/tags/remove', {
         method: 'POST',
         body: { path, name },
+      });
+    },
+    mkdir(path: string, name: string) {
+      return request<FileWriteResponse>('/api/files/mkdir', {
+        method: 'POST',
+        body: { path, name },
+      });
+    },
+    upload(path: string, name: string, file: Blob, overwrite = false) {
+      return request<FileWriteResponse>(
+        `/api/files/upload${toQuery({ path, name, overwrite: overwrite ? '1' : undefined })}`,
+        { method: 'POST', rawBody: file },
+      );
+    },
+    rename(path: string, newName: string) {
+      return request<FileWriteResponse>('/api/files/rename', {
+        method: 'POST',
+        body: { path, newName },
+      });
+    },
+    remove(path: string) {
+      return request<FileDeleteResponse>(`/api/files${toQuery({ path })}`, {
+        method: 'DELETE',
+      });
+    },
+    readText(path: string) {
+      return request<FileTextContent>(`/api/files/text${toQuery({ path })}`);
+    },
+    writeText(path: string, content: string, expectedVersion?: string) {
+      return request<FileWriteResponse>('/api/files/text', {
+        method: 'POST',
+        body: { path, content, overwrite: expectedVersion !== undefined, expectedVersion },
       });
     },
   },
@@ -231,6 +291,7 @@ export const api = {
   library: {
     list(params: {
       q?: string;
+      overview?: boolean;
       uploader?: string;
       extractor?: string;
       category?: string;
@@ -238,6 +299,12 @@ export const api = {
       offset?: number;
     }) {
       return request<LibraryResponse>(`/api/library${toQuery(params)}`);
+    },
+    get(id: number) {
+      return request<LibraryItem>(`/api/library/${id}`);
+    },
+    scan() {
+      return request<LibraryScanResult>('/api/library/scan', { method: 'POST' });
     },
   },
   tools: {
@@ -248,5 +315,36 @@ export const api = {
   settings: {
     update: (patch: SettingsPatch) =>
       request<Settings>('/api/settings', { method: 'PATCH', body: patch }),
+  },
+  clipboard: {
+    list(params: { q?: string; limit?: number } = {}) {
+      return request<ClipboardList>(`/api/clipboard${toQuery(params)}`);
+    },
+    create(body: { text: string; shared?: boolean }) {
+      return request<ClipboardItem>('/api/clipboard', { method: 'POST', body });
+    },
+    update(id: string, body: { pinned?: boolean; shared?: boolean }) {
+      return request<ClipboardItem>(`/api/clipboard/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body,
+      });
+    },
+    remove(id: string) {
+      return request<void>(`/api/clipboard/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    },
+    clear() {
+      return request<{ removed: number }>('/api/clipboard', { method: 'DELETE' });
+    },
+    state() {
+      return request<ClipboardState>('/api/clipboard/settings');
+    },
+    updateSettings(patch: ClipboardSettingsPatch) {
+      return request<ClipboardState>('/api/clipboard/settings', {
+        method: 'PATCH',
+        body: patch,
+      });
+    },
   },
 };

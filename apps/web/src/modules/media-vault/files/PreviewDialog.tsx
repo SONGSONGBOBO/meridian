@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Info,
   Link2,
   RefreshCw,
   Tag,
@@ -38,6 +39,7 @@ interface PreviewDialogProps {
   onDownload: (entry: FileEntry) => void;
   onEditTags: (entry: FileEntry) => void;
   onCopyLink: (entry: FileEntry) => void;
+  onOpenDetails?: (entry: FileEntry) => void;
 }
 
 function PreviewError({
@@ -85,6 +87,7 @@ export function PreviewDialog({
   onDownload,
   onEditTags,
   onCopyLink,
+  onOpenDetails,
 }: PreviewDialogProps) {
   const queryClient = useQueryClient();
   const kind = entry?.kind ?? 'other';
@@ -377,18 +380,51 @@ export function PreviewDialog({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1 sm:ml-auto">
-            {index >= 0 && total > 0 ? (
-              <span className="mr-1 text-[11px] tabular-nums text-muted-foreground">
-                第 {index + 1} / {total} 项
-              </span>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:ml-auto">
+            <div className="mr-1 flex items-center gap-1.5" role="group" aria-label="切换预览项">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onPrev}
+                disabled={!canPrev}
+                aria-label="上一项（←）"
+                title="上一项（键盘 ←）"
+                className="h-9 border-border-strong bg-card px-3 text-xs font-medium shadow-xs"
+              >
+                <ChevronLeft size={18} strokeWidth={2.2} aria-hidden="true" />
+                上一项
+              </Button>
+              {index >= 0 && total > 0 ? (
+                <span className="min-w-[3.5rem] px-1 text-center text-[11px] tabular-nums text-muted-foreground">
+                  第 {index + 1} / {total} 项
+                </span>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={onNext}
+                disabled={!canNext}
+                aria-label="下一项（→）"
+                title="下一项（键盘 →）"
+                className="h-9 border-border-strong bg-card px-3 text-xs font-medium shadow-xs"
+              >
+                下一项
+                <ChevronRight size={18} strokeWidth={2.2} aria-hidden="true" />
+              </Button>
+            </div>
+            {onOpenDetails ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenDetails(entry)}
+                aria-label={entry.kind === 'video' ? '查看视频详情' : '查看文件详情'}
+                title={entry.kind === 'video' ? '查看视频详情' : '查看文件详情'}
+                className="h-8 border-border-strong bg-card px-2.5 text-xs font-medium shadow-xs"
+              >
+                <Info size={14} aria-hidden="true" />
+                {entry.kind === 'video' ? '视频详情' : '文件详情'}
+              </Button>
             ) : null}
-            <IconButton label="上一项（←）" size="sm" onClick={onPrev} disabled={!canPrev}>
-              <ChevronLeft size={16} aria-hidden="true" />
-            </IconButton>
-            <IconButton label="下一项（→）" size="sm" onClick={onNext} disabled={!canNext}>
-              <ChevronRight size={16} aria-hidden="true" />
-            </IconButton>
             <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
             <IconButton label="管理标签" size="sm" onClick={() => onEditTags(entry)}>
               <Tag size={15} aria-hidden="true" />

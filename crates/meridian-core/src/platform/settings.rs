@@ -18,23 +18,21 @@ pub(crate) fn display_path(path: &std::path::Path) -> String {
 
 impl AppService {
     pub async fn settings(&self) -> Result<Settings, CoreError> {
-        let max: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'max_concurrent_downloads'",
-        )
-        .fetch_optional(&self.inner.pool)
-        .await?;
-        let dir: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'default_download_dir'",
-        )
-        .fetch_optional(&self.inner.pool)
-        .await?;
+        let max: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'max_concurrent_downloads'")
+                .fetch_optional(&self.inner.pool)
+                .await?;
+        let dir: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'default_download_dir'")
+                .fetch_optional(&self.inner.pool)
+                .await?;
         let max_concurrent_downloads = max
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(self.inner.config.initial_max_downloads as u32)
             .clamp(1, 8);
         // An empty stored value is a valid setting: it means the shared root itself.
-        let default_download_dir = dir
-            .unwrap_or_else(|| self.inner.config.default_download_dir.clone());
+        let default_download_dir =
+            dir.unwrap_or_else(|| self.inner.config.default_download_dir.clone());
         Ok(Settings {
             max_concurrent_downloads,
             default_download_dir,
@@ -55,7 +53,25 @@ impl AppService {
         // read-merge-write so two concurrent partial PATCH requests cannot
         // overwrite each other with a stale snapshot.
         let _guard = self.inner.settings_lock.lock().await;
+        self.ensure_running()?;
+        let _mutations = if patch.remote_roots.is_some() {
+            Some(self.inner.file_mutations.lock().await)
+        } else {
+            None
+        };
+        let _scan = if patch.remote_roots.is_some() {
+            Some(self.inner.library_scan_lock.lock().await)
+        } else {
+            None
+        };
         let mut current = self.settings().await?;
+        if let Some((max, dir)) = patch.expected_defaults {
+            if max != current.max_concurrent_downloads || dir != current.default_download_dir {
+                return Err(CoreError::conflict(
+                    "默认值已被其他设备修改，请核对后重新保存",
+                ));
+            }
+        }
         if let Some(max) = patch.max_concurrent_downloads {
             if !(1..=8).contains(&max) {
                 return Err(CoreError::bad_request("同时下载数需在 1–8 之间"));
@@ -68,9 +84,7 @@ impl AppService {
         }
         let new_remote_roots = if let Some(inputs) = patch.remote_roots {
             if scope != AccessScope::Local {
-                return Err(CoreError::forbidden(
-                    "仅本机可配置远程可访问路径",
-                ));
+                return Err(CoreError::forbidden("仅本机可配置远程可访问路径"));
             }
             let roots = access::validate_remote_roots(
                 &inputs,
@@ -102,15 +116,43 @@ impl AppService {
             .await?;
         }
         if let Some(roots) = &new_remote_roots {
-            let serialized = serde_json::to_string(&access::shared_root_infos(roots))?;
-            sqlx::query(
-                "INSERT INTO settings(key, value, updated_at) VALUES('remote_roots', ?, ?) \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            )
-            .bind(serialized)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("DELETE FROM remote_roots")
+                .execute(&mut *tx)
+                .await?;
+            for root in roots {
+                let path = display_path(&root.path);
+                sqlx::query("INSERT OR IGNORE INTO root_bindings(id,path) VALUES(?,?)")
+                    .bind(&root.id)
+                    .bind(&path)
+                    .execute(&mut *tx)
+                    .await?;
+                let bound: String = sqlx::query_scalar("SELECT path FROM root_bindings WHERE id=?")
+                    .bind(&root.id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                if bound != path {
+                    return Err(CoreError::conflict(
+                        "共享路径 ID 已绑定其他目录，请重新添加",
+                    ));
+                }
+                sqlx::query(
+                    "INSERT INTO remote_roots(id, name, path, created_at, updated_at) \
+                     VALUES(?, ?, ?, ?, ?)",
+                )
+                .bind(&root.id)
+                .bind(&root.name)
+                .bind(display_path(&root.path))
+                .bind(now)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query("DELETE FROM library_files WHERE substr(path,1,6)='@root/' AND NOT EXISTS
+                (SELECT 1 FROM remote_roots r WHERE substr(library_files.path,1,7+length(r.id))='@root/'||r.id||'/')")
+                .execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM settings WHERE key = 'remote_roots'")
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         if let Some(roots) = new_remote_roots {
@@ -119,6 +161,9 @@ impl AppService {
                 .remote_roots
                 .write()
                 .unwrap_or_else(|error| error.into_inner()) = roots;
+            self.mark_library_scan_stale().await?;
+            self.publish("files");
+            self.publish("library");
         }
         self.inner.download_notify.notify_waiters();
         self.publish("settings");
@@ -154,6 +199,8 @@ impl AppService {
         let data_dir = std::fs::canonicalize(&self.inner.config.data_dir)
             .unwrap_or_else(|_| self.inner.config.data_dir.clone());
         Ok(SystemInfo {
+            workspace_id: self.workspace_id().to_owned(),
+            permissions: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),

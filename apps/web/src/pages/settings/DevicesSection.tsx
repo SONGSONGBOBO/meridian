@@ -132,6 +132,23 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
     }
   };
 
+  const updatePermission = async (device: ShareDevice, key: keyof ShareDevice['permissions'], enabled: boolean) => {
+    if (busyAction) return;
+    setBusyAction('permissions');
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const permissions = { ...device.permissions, [key]: enabled };
+      if (!permissions.write) permissions.delete = false;
+      const saved = await invoke<ShareDevice>('set_share_permissions', { id: device.id, permissions });
+      setDevices((current) => current.map((item) => item.id === saved.id ? saved : item));
+      toast.success('设备权限已更新');
+    } catch (error) {
+      toast.error('权限保存失败', { description: errorText(error) });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const saveRename = async (device: ShareDevice) => {
     const name = editingName.trim();
     if (!name) {
@@ -564,6 +581,19 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                       </StatusPill>
                     </div>
 
+                    <fieldset className="space-y-2 rounded-lg border border-border p-3 text-xs">
+                      <legend className="px-1 font-medium">设备权限</legend>
+                      <p className="text-muted-foreground">默认可浏览和读取共享文件。修改后立即生效。</p>
+                      {([['write', '创建、编辑和重命名文件'], ['delete', '删除文件和文件夹'],
+                        ['downloads', '管理解析、下载和历史'], ['clipboard', '读写共享剪贴板']] as const).map(([key, label]) => (
+                        <label key={key} className="flex items-center gap-2">
+                          <input type="checkbox" checked={selectedDevice.permissions[key]}
+                            disabled={!!busyAction || (key === 'delete' && !selectedDevice.permissions.write)}
+                            onChange={(e) => void updatePermission(selectedDevice, key, e.target.checked)} />
+                          {label}
+                        </label>
+                      ))}
+                    </fieldset>
                     {shareState?.enabled && activeShareUrl && pairingUrl ? (
                       <>
                         <div className="mx-auto w-fit rounded-lg border border-border bg-white p-2.5 shadow-xs">

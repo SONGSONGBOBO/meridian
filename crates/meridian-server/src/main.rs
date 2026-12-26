@@ -5,7 +5,11 @@ use meridian_server::{spawn_server, ServerOptions};
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
-#[command(name = "meridian-server", version, about = "Meridian — 文件、媒体与工具集成的本地工作台")]
+#[command(
+    name = "meridian-server",
+    version,
+    about = "Meridian — 文件、媒体与工具集成的本地工作台"
+)]
 struct Args {
     /// Directory exposed by the file browser (all access is confined to it).
     #[arg(long, env = "MERIDIAN_ROOT", default_value = ".")]

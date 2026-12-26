@@ -1,23 +1,33 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Copy, Download, RefreshCw, TriangleAlert, Wrench } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  FolderOpen,
+  Puzzle,
+  RefreshCw,
+  TriangleAlert,
+  Wrench,
+} from 'lucide-react';
 import type { SystemInfo, ToolInfo, ToolsInfo } from '../../lib/types';
 import { api, errorMessage } from '../../lib/api';
+import { isDesktop } from '../../lib/runtime';
 import { copyText } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { IconButton } from '../../components/ui/icon-button';
 import { StatusPill } from '../../components/ui/status-pill';
 
-type ToolKey = keyof SystemInfo['tools'];
+type ToolKey = 'ytDlp' | 'ffmpeg' | 'ffprobe' | 'lux' | 'youGet';
 type InstallTarget = 'yt-dlp' | 'ffmpeg';
 
 const TOOL_ROWS: {
   key: ToolKey;
   label: string;
   purpose: string;
-  installTarget: InstallTarget;
+  installTarget?: InstallTarget;
+  optional?: boolean;
 }[] = [
   { key: 'ytDlp', label: 'yt-dlp', purpose: '解析链接与下载视频流', installTarget: 'yt-dlp' },
   {
@@ -31,6 +41,18 @@ const TOOL_ROWS: {
     label: 'ffprobe',
     purpose: '读取媒体时长与编码信息（用于查重与校验）',
     installTarget: 'ffmpeg',
+  },
+  {
+    key: 'lux',
+    label: 'lux',
+    purpose: '可选备用解析引擎（部分国内 / 亚洲站点）',
+    optional: true,
+  },
+  {
+    key: 'youGet',
+    label: 'you-get',
+    purpose: '可选备用解析引擎（部分中文视频站点 / 网页）',
+    optional: true,
   },
 ];
 
@@ -46,6 +68,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
   const [tools, setTools] = useState<ToolsInfo>(system.tools);
   const [detecting, setDetecting] = useState(false);
   const [installing, setInstalling] = useState<InstallTarget | null>(null);
+  const desktop = isDesktop();
 
   useEffect(() => {
     setTools(system.tools);
@@ -64,20 +87,34 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
     try {
       const info = await api.tools.detect();
       applyTools(info);
-      const missing = TOOL_ROWS.filter((row) => !info[row.key].available).map(
-        (row) => row.label,
-      );
+      const missing = TOOL_ROWS.filter(
+        (row) => !row.optional && !info[row.key].available,
+      ).map((row) => row.label);
+      const versionSummary = TOOL_ROWS.map((row) => {
+        const tool = info[row.key] as ToolInfo;
+        return `${row.label} ${tool.available ? tool.version || '版本未知' : '未找到'}`;
+      }).join(' · ');
       if (missing.length === 0) {
-        toast.success('检测完成', { description: 'yt-dlp、ffmpeg 与 ffprobe 均已就绪。' });
+        toast.success('三方工具版本检测完成', { description: versionSummary });
       } else {
-        toast.info('检测完成', {
-          description: `仍缺少：${missing.join('、')}，可直接点击「下载缺失工具」。`,
+        toast.info('三方工具版本检测完成', {
+          description: `${versionSummary}；仍缺少：${missing.join('、')}，可直接点击「下载缺失工具」。`,
         });
       }
     } catch (error) {
-      toast.error('检测本机工具失败', { description: errorMessage(error) });
+      toast.error('检测三方工具版本失败', { description: errorMessage(error) });
     } finally {
       setDetecting(false);
+    }
+  };
+
+  const openPluginDir = async () => {
+    if (!desktop) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke<string>('open_plugin_dir');
+    } catch (error) {
+      toast.error('打开规则目录失败', { description: errorMessage(error) });
     }
   };
 
@@ -112,7 +149,9 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
     ...row,
     tool: tools[row.key] as ToolInfo,
   }));
-  const missing = rows.filter((item) => !item.tool.available).map((item) => item.label);
+  const missing = rows
+    .filter((item) => !item.optional && !item.tool.available)
+    .map((item) => item.label);
   const missingTargets: InstallTarget[] = [];
   if (!tools.ytDlp.available) missingTargets.push('yt-dlp');
   if (!tools.ffmpeg.available || !tools.ffprobe.available) missingTargets.push('ffmpeg');
@@ -149,7 +188,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground">媒体工具</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                启动时自动探测，也可手动重新扫描环境变量、PATH、资源目录与数据目录{' '}
+                启动时自动检测三方工具版本，也可点击「检测三方工具版本」重新扫描环境变量、PATH、资源目录与数据目录{' '}
                 <code className="font-mono">tools/bin</code>
                 ；缺失时可一键下载到数据目录并立即启用，无需重启服务。
               </p>
@@ -160,18 +199,18 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
               variant="secondary"
               size="sm"
               loading={detecting}
-              disabled={installing !== null}
+              disabled={!system.localAccess || installing !== null}
               onClick={() => void runDetect()}
             >
               {!detecting ? <RefreshCw size={13} aria-hidden="true" /> : null}
-              检测本机工具
+              检测三方工具版本
             </Button>
             {missingTargets.length > 0 ? (
               <Button
                 variant="primary"
                 size="sm"
                 loading={installing !== null}
-                disabled={detecting}
+                disabled={!system.localAccess || detecting}
                 onClick={() => void installMissing()}
               >
                 {installing === null ? <Download size={13} aria-hidden="true" /> : null}
@@ -183,18 +222,21 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
 
         <div className="divide-y divide-border">
           {rows.map((item) => {
-            const rowInstalling = installing === item.installTarget;
-            const showInstall = !item.tool.available;
+            const rowInstalling =
+              item.installTarget !== undefined && installing === item.installTarget;
+            const showInstall = !item.tool.available && item.installTarget !== undefined;
             const ffmpegAlsoMissing = !tools.ffmpeg.available;
             const ffprobeAlsoMissing = !tools.ffprobe.available;
             const installLabel =
-              item.installTarget === 'yt-dlp'
-                ? '下载 yt-dlp'
-                : item.key === 'ffmpeg'
-                  ? ffprobeAlsoMissing
-                    ? '下载 ffmpeg + ffprobe'
-                    : '下载 ffmpeg'
-                  : '下载 ffprobe';
+              item.installTarget === undefined
+                ? ''
+                : item.installTarget === 'yt-dlp'
+                  ? '下载 yt-dlp'
+                  : item.key === 'ffmpeg'
+                    ? ffprobeAlsoMissing
+                      ? '下载 ffmpeg + ffprobe'
+                      : '下载 ffmpeg'
+                    : '下载 ffprobe';
             const duplicateBundleAction =
               item.key === 'ffprobe' && !item.tool.available && ffmpegAlsoMissing;
             return (
@@ -206,8 +248,11 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                   <span className="font-mono text-xs font-medium text-foreground">
                     {item.label}
                   </span>
-                  <StatusPill tone={item.tool.available ? 'success' : 'warning'} dot>
-                    {item.tool.available ? '就绪' : '未找到'}
+                  <StatusPill
+                    tone={item.tool.available ? 'success' : item.optional ? 'neutral' : 'warning'}
+                    dot
+                  >
+                    {item.tool.available ? '就绪' : item.optional ? '可选' : '未找到'}
                   </StatusPill>
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
@@ -216,6 +261,10 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                     {item.tool.version ? (
                       <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] leading-none text-foreground">
                         {item.tool.version}
+                      </span>
+                    ) : item.tool.available ? (
+                      <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
+                        版本未知
                       </span>
                     ) : null}
                   </div>
@@ -238,8 +287,20 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                     </p>
                   ) : (
                     <p className="text-[11px] text-muted-foreground">
-                      未找到可执行文件；点击右侧按钮即可下载到{' '}
-                      <code className="font-mono">tools/bin</code>。
+                      {item.optional ? (
+                        <>
+                          可选备用引擎，未安装时不影响 yt-dlp 主流程；可通过{' '}
+                          <code className="font-mono">scoop install lux</code> /{' '}
+                          <code className="font-mono">brew install lux</code> 或{' '}
+                          <code className="font-mono">pip install you-get</code>{' '}
+                          安装，然后点击「检测三方工具版本」。
+                        </>
+                      ) : (
+                        <>
+                          未找到可执行文件；点击右侧按钮即可下载到{' '}
+                          <code className="font-mono">tools/bin</code>。
+                        </>
+                      )}
                     </p>
                   )}
                 </div>
@@ -249,8 +310,10 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                       variant="secondary"
                       size="sm"
                       loading={rowInstalling}
-                      disabled={(installing !== null && !rowInstalling) || detecting}
-                      onClick={() => void installOne(item.installTarget)}
+                      disabled={!system.localAccess || (installing !== null && !rowInstalling) || detecting}
+                      onClick={() => {
+                        if (item.installTarget) void installOne(item.installTarget);
+                      }}
                     >
                       {!rowInstalling ? <Download size={13} aria-hidden="true" /> : null}
                       {installLabel}
@@ -260,6 +323,66 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
               </div>
             );
           })}
+        </div>
+
+        <div className="border-t border-border px-4 py-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
+                <Puzzle size={15} aria-hidden="true" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-foreground">
+                  解析规则扩展（yt-dlp 插件）
+                </h3>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                  将插件包（<code className="font-mono">.zip</code> / <code className="font-mono">.whl</code>{' '}
+                  / <code className="font-mono">.egg</code>，根目录包含{' '}
+                  <code className="font-mono">yt_dlp_plugins</code>）直接放入规则目录，或将解压后的插件文件夹（其内部含{' '}
+                  <code className="font-mono">yt_dlp_plugins</code> 子目录）放入规则目录；不要直接把{' '}
+                  <code className="font-mono">yt_dlp_plugins</code> 放在规则目录根下。放入后点击「检测三方工具版本」即可加载更多站点解析规则；也可通过环境变量{' '}
+                  <code className="font-mono">MERIDIAN_YTDLP_PLUGIN_DIRS</code>{' '}
+                  追加目录。插件会以本机权限执行，请只安装可信来源。
+                </p>
+              </div>
+            </div>
+            {desktop ? (
+              <Button variant="secondary" size="sm" onClick={() => void openPluginDir()}>
+                <FolderOpen size={13} aria-hidden="true" />
+                打开规则目录
+              </Button>
+            ) : null}
+          </div>
+          <div className="mt-2 flex items-start gap-1.5">
+            <code className="min-w-0 flex-1 break-all rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground">
+              {tools.plugins?.dir || '—'}
+            </code>
+            {tools.plugins?.dir ? (
+              <IconButton
+                label="复制规则目录路径"
+                size="sm"
+                onClick={() => copyPath('规则目录', tools.plugins.dir)}
+              >
+                <Copy size={13} aria-hidden="true" />
+              </IconButton>
+            ) : null}
+          </div>
+          {tools.plugins?.plugins?.length ? (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {tools.plugins.plugins.map((name) => (
+                <span
+                  key={name}
+                  className="rounded-sm border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                >
+                  {name}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              尚未发现插件文件。另可选安装 lux / you-get 作为备用解析引擎，yt-dlp 解析失败时会自动回退尝试。
+            </p>
+          )}
         </div>
 
         {missing.length > 0 ? (
@@ -277,7 +400,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
               <code className="font-mono text-[11px]">MERIDIAN_FFMPEG_DOWNLOAD_URL</code>{' '}
               指定下载地址）。也可通过启动参数{' '}
               <code className="font-mono">--yt-dlp / --ffmpeg / --ffprobe</code>{' '}
-              或环境变量指定已有路径后点击「检测本机工具」。其中 ffprobe 随 ffmpeg 一起安装；
+              或环境变量指定已有路径后点击「检测三方工具版本」。其中 ffprobe 随 ffmpeg 一起安装；
               非 Windows 平台的 ffmpeg 请使用系统包管理器安装。
             </div>
           </div>
@@ -285,7 +408,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
           <div className="mx-4 mb-4 flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
             <Wrench size={14} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div>
-              三项外部工具均已就绪并可执行；若更换了工具路径，可点击「检测本机工具」立即刷新状态。
+              三项必需第三方工具均已就绪并可执行；若安装了 lux / you-get，会自动作为解析回退引擎。若更换了工具路径，可点击「检测三方工具版本」立即刷新状态。
             </div>
           </div>
         )}

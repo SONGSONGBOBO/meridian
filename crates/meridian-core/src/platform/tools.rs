@@ -1,10 +1,11 @@
 //! External tool discovery, invocation helpers and version probing.
 
 use crate::config::CoreConfig;
-use crate::models::{ToolInfo, ToolsInfo};
+use crate::models::{PluginInfo, ToolInfo, ToolsInfo};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,6 +19,8 @@ pub struct ResolvedTools {
     pub yt_dlp: Option<PathBuf>,
     pub ffmpeg: Option<PathBuf>,
     pub ffprobe: Option<PathBuf>,
+    pub lux: Option<PathBuf>,
+    pub you_get: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +153,80 @@ fn managed_tool_dirs(data_dir: &Path) -> Vec<PathBuf> {
     vec![data_dir.join("tools").join("bin"), data_dir.join("tools")]
 }
 
+/// Managed directory for community yt-dlp extractor plugins.
+pub fn yt_dlp_plugins_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("yt-dlp-plugins")
+}
+
+/// Plugin directories passed to yt-dlp. The managed directory is always
+/// included when present; extra directories can come from CoreConfig or
+/// `MERIDIAN_YTDLP_PLUGIN_DIRS` (platform path separator).
+pub fn yt_dlp_plugin_dirs(config: &CoreConfig) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let managed = yt_dlp_plugins_dir(&config.data_dir);
+    if managed.is_dir() {
+        dirs.push(managed);
+    }
+    let mut extras = config.yt_dlp_plugin_dirs.clone();
+    if let Ok(value) = std::env::var("MERIDIAN_YTDLP_PLUGIN_DIRS") {
+        extras.extend(std::env::split_paths(&value));
+    }
+    for dir in extras {
+        if dir.is_dir() && !dirs.iter().any(|existing| existing == &dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+fn collect_plugin_names(dir: &Path, out: &mut Vec<String>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let file_type = entry.file_type().ok();
+        if file_type.map(|t| t.is_file()).unwrap_or(false) {
+            let lower = name.to_ascii_lowercase();
+            if [".zip", ".whl", ".egg"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                out.push(name);
+            }
+        } else if file_type.map(|t| t.is_dir()).unwrap_or(false)
+            && path.join("yt_dlp_plugins").is_dir()
+        {
+            // yt-dlp expects a directory inside --plugin-dirs that itself
+            // contains the `yt_dlp_plugins` namespace package (or an archive
+            // such as .zip/.whl/.egg that contains it at its root).
+            out.push(name);
+        }
+    }
+}
+
+pub fn plugin_info(config: &CoreConfig) -> PluginInfo {
+    let dirs = yt_dlp_plugin_dirs(config);
+    let mut plugins = Vec::new();
+    for dir in &dirs {
+        collect_plugin_names(dir, &mut plugins);
+    }
+    plugins.sort_by_key(|name| name.to_ascii_lowercase());
+    plugins.dedup();
+    PluginInfo {
+        dir: crate::platform::settings::display_path(&yt_dlp_plugins_dir(&config.data_dir)),
+        dirs: dirs
+            .iter()
+            .map(|p| crate::platform::settings::display_path(p))
+            .collect(),
+        plugins,
+    }
+}
+
 fn tool_dirs(managed_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(value) = std::env::var("MERIDIAN_TOOL_DIR") {
@@ -245,6 +322,8 @@ pub async fn resolve_tools(config: &CoreConfig) -> ResolvedTools {
         yt_dlp: config.yt_dlp_path.clone().and_then(|p| existing_file(&p)),
         ffmpeg: config.ffmpeg_path.clone().and_then(|p| existing_file(&p)),
         ffprobe: config.ffprobe_path.clone().and_then(|p| existing_file(&p)),
+        lux: config.lux_path.clone().and_then(|p| existing_file(&p)),
+        you_get: config.you_get_path.clone().and_then(|p| existing_file(&p)),
     };
     if config.discover_tools {
         if tools.yt_dlp.is_none() {
@@ -260,13 +339,26 @@ pub async fn resolve_tools(config: &CoreConfig) -> ResolvedTools {
             tools.ffprobe = env_existing(&["MERIDIAN_FFPROBE", "FFPROBE_PATH"]).or_else(|| {
                 // ffprobe normally ships next to ffmpeg.
                 tools.ffmpeg.as_ref().and_then(|ffmpeg| {
-                    let name = ffmpeg.file_name()?.to_string_lossy().replace("ffmpeg", "ffprobe");
+                    let name = ffmpeg
+                        .file_name()?
+                        .to_string_lossy()
+                        .replace("ffmpeg", "ffprobe");
                     existing_file(&ffmpeg.with_file_name(name))
                 })
             });
         }
         if tools.ffprobe.is_none() {
-            tools.ffprobe = find_tool("ffprobe", &managed_dirs).or_else(|| find_winget_tool("ffprobe"));
+            tools.ffprobe =
+                find_tool("ffprobe", &managed_dirs).or_else(|| find_winget_tool("ffprobe"));
+        }
+        if tools.lux.is_none() {
+            tools.lux = env_existing(&["MERIDIAN_LUX", "LUX_PATH"])
+                .or_else(|| find_tool("lux", &managed_dirs));
+        }
+        if tools.you_get.is_none() {
+            tools.you_get = env_existing(&["MERIDIAN_YOU_GET", "YOU_GET_PATH"])
+                .or_else(|| find_tool("you-get", &managed_dirs))
+                .or_else(|| find_tool("you_get", &managed_dirs));
         }
     }
     tools
@@ -319,8 +411,7 @@ fn binary_file_name(tool: &str) -> String {
 
 fn write_executable_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("无法创建工具目录：{error}"))?;
+        std::fs::create_dir_all(parent).map_err(|error| format!("无法创建工具目录：{error}"))?;
     }
     let temp = target.with_file_name(format!(
         ".{}.{}.tmp",
@@ -387,7 +478,9 @@ fn ensure_not_html(bytes: &[u8], label: &str) -> Result<(), String> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]);
     let trimmed = head.trim_start().to_ascii_lowercase();
     if trimmed.starts_with("<!doctype") || trimmed.starts_with("<html") {
-        return Err(format!("下载到的 {label} 是网页而不是可执行文件，请检查网络或代理设置"));
+        return Err(format!(
+            "下载到的 {label} 是网页而不是可执行文件，请检查网络或代理设置"
+        ));
     }
     Ok(())
 }
@@ -435,10 +528,7 @@ fn extract_ffmpeg_from_zip(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
 /// Download and install a missing external tool into
 /// `<data-dir>/tools/bin`. `tool` accepts `yt-dlp`, `ffmpeg` or `ffprobe`
 /// (the latter two download the shared ffmpeg/ffprobe bundle).
-pub async fn install_managed_tool(
-    data_dir: &Path,
-    tool: &str,
-) -> Result<Vec<PathBuf>, String> {
+pub async fn install_managed_tool(data_dir: &Path, tool: &str) -> Result<Vec<PathBuf>, String> {
     let target = tool.trim().to_ascii_lowercase();
     let bin_dir = data_dir.join("tools").join("bin");
     match target.as_str() {
@@ -489,20 +579,55 @@ async fn command_version(path: &Path, args: &[&str]) -> Option<String> {
     let version = if first.starts_with("ffmpeg version ") || first.starts_with("ffprobe version ") {
         let token = first.split_whitespace().nth(2).unwrap_or(first);
         token.split('-').next().unwrap_or(token).to_string()
+    } else if let Some(index) = first.to_ascii_lowercase().find("version ") {
+        let rest = &first[index + "version ".len()..];
+        rest.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ';' || ch == ')')
+            .find(|token| !token.is_empty())
+            .unwrap_or(first)
+            .to_string()
     } else {
         first.to_string()
     };
     Some(version.chars().take(80).collect())
 }
 
-pub async fn tool_infos(tools: &ResolvedTools) -> ToolsInfo {
+pub async fn tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo {
     let yt = tools.yt_dlp.clone();
     let ff = tools.ffmpeg.clone();
     let fp = tools.ffprobe.clone();
-    let (yt_ver, ff_ver, fp_ver) = tokio::join!(
-        async { match &yt { Some(p) => command_version(p, &["--version"]).await, None => None } },
-        async { match &ff { Some(p) => command_version(p, &["-version"]).await, None => None } },
-        async { match &fp { Some(p) => command_version(p, &["-version"]).await, None => None } }
+    let lux = tools.lux.clone();
+    let you_get = tools.you_get.clone();
+    let (yt_ver, ff_ver, fp_ver, lux_ver, yg_ver) = tokio::join!(
+        async {
+            match &yt {
+                Some(p) => command_version(p, &["--version"]).await,
+                None => None,
+            }
+        },
+        async {
+            match &ff {
+                Some(p) => command_version(p, &["-version"]).await,
+                None => None,
+            }
+        },
+        async {
+            match &fp {
+                Some(p) => command_version(p, &["-version"]).await,
+                None => None,
+            }
+        },
+        async {
+            match &lux {
+                Some(p) => command_version(p, &["-v"]).await,
+                None => None,
+            }
+        },
+        async {
+            match &you_get {
+                Some(p) => command_version(p, &["--version"]).await,
+                None => None,
+            }
+        }
     );
     let info = |name: &str, path: &Option<PathBuf>, version: Option<String>| ToolInfo {
         name: name.to_string(),
@@ -514,12 +639,15 @@ pub async fn tool_infos(tools: &ResolvedTools) -> ToolsInfo {
         yt_dlp: info("yt-dlp", &tools.yt_dlp, yt_ver),
         ffmpeg: info("ffmpeg", &tools.ffmpeg, ff_ver),
         ffprobe: info("ffprobe", &tools.ffprobe, fp_ver),
+        lux: info("lux", &tools.lux, lux_ver),
+        you_get: info("you-get", &tools.you_get, yg_ver),
+        plugins: plugin_info(config),
     }
 }
 
 /// Fast tool info for startup: report availability from resolved paths while
 /// version probing runs in the background.
-pub fn quick_tool_infos(tools: &ResolvedTools) -> ToolsInfo {
+pub fn quick_tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo {
     let info = |name: &str, path: &Option<PathBuf>| ToolInfo {
         name: name.to_string(),
         available: path.is_some(),
@@ -530,6 +658,9 @@ pub fn quick_tool_infos(tools: &ResolvedTools) -> ToolsInfo {
         yt_dlp: info("yt-dlp", &tools.yt_dlp),
         ffmpeg: info("ffmpeg", &tools.ffmpeg),
         ffprobe: info("ffprobe", &tools.ffprobe),
+        lux: info("lux", &tools.lux),
+        you_get: info("you-get", &tools.you_get),
+        plugins: plugin_info(config),
     }
 }
 
@@ -540,7 +671,11 @@ pub fn apply_tool_env(cmd: &mut Command, extra: &HashMap<String, String>) {
 }
 
 fn last_error_line(stderr: &str, fallback: &str) -> String {
-    let text = if stderr.trim().is_empty() { fallback } else { stderr };
+    let text = if stderr.trim().is_empty() {
+        fallback
+    } else {
+        stderr
+    };
     let line = text
         .lines()
         .map(str::trim)
@@ -551,38 +686,35 @@ fn last_error_line(stderr: &str, fallback: &str) -> String {
     line.chars().take(600).collect()
 }
 
-/// Run `yt-dlp --dump-single-json` with a timeout and cooperative cancellation.
-pub async fn run_ytdlp_parse(
-    url: &str,
-    yt_dlp: &Path,
+/// Run an external command with a timeout and cooperative cancellation,
+/// returning captured stdout bytes when it exits successfully.
+async fn run_capture(
+    program: &Path,
+    args: Vec<OsString>,
     timeout: Duration,
     cancel: CancellationToken,
     extra_env: &HashMap<String, String>,
-) -> Result<Value, ToolRunError> {
-    let mut cmd = Command::new(yt_dlp);
-    cmd.args([
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        "--no-color",
-        "--skip-download",
-        "--socket-timeout",
-        "15",
-        "--extractor-retries",
-        "1",
-    ])
-    .arg(url)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    label: &str,
+) -> Result<Vec<u8>, ToolRunError> {
+    let mut cmd = Command::new(program);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     isolate_process_group(&mut cmd);
     apply_tool_env(&mut cmd, extra_env);
     let mut child = cmd
         .spawn()
-        .map_err(|e| ToolRunError::Failed(format!("无法启动 yt-dlp: {e}")))?;
-    let mut stdout = child.stdout.take().ok_or_else(|| ToolRunError::Failed("无法读取 yt-dlp 输出".into()))?;
-    let mut stderr = child.stderr.take().ok_or_else(|| ToolRunError::Failed("无法读取 yt-dlp 输出".into()))?;
+        .map_err(|e| ToolRunError::Failed(format!("无法启动 {label}: {e}")))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| ToolRunError::Failed(format!("无法读取 {label} 输出")))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| ToolRunError::Failed(format!("无法读取 {label} 输出")))?;
     let stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf).await;
@@ -607,7 +739,7 @@ pub async fn run_ytdlp_parse(
             let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
             return Err(ToolRunError::Timeout);
         }
-        result = child.wait() => result.map_err(|e| ToolRunError::Failed(format!("等待 yt-dlp 失败: {e}")))?,
+        result = child.wait() => result.map_err(|e| ToolRunError::Failed(format!("等待 {label} 失败: {e}")))?,
     };
     let out = tokio::time::timeout(Duration::from_secs(5), stdout_task)
         .await
@@ -622,22 +754,108 @@ pub async fn run_ytdlp_parse(
     if !status.success() {
         return Err(ToolRunError::Failed(last_error_line(
             &String::from_utf8_lossy(&err),
-            &format!("yt-dlp 退出码 {}", status.code().unwrap_or(-1)),
+            &format!("{label} 退出码 {}", status.code().unwrap_or(-1)),
         )));
     }
-    serde_json::from_slice::<Value>(&out).map_err(|e| {
-        ToolRunError::Failed(format!(
-            "yt-dlp 返回的数据无法解析: {e}{}",
-            {
-                let s = String::from_utf8_lossy(&err);
-                if s.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" · {}", s.trim().chars().take(200).collect::<String>())
-                }
+    Ok(out)
+}
+
+fn parse_json_output(bytes: &[u8], label: &str) -> Result<Value, ToolRunError> {
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(value);
+    }
+    // Some engines print informational lines before the JSON body.
+    let start = trimmed.find(['{', '[']);
+    let end = trimmed.rfind(['}', ']']);
+    if let (Some(start), Some(end)) = (start, end) {
+        if end > start {
+            if let Ok(value) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+                return Ok(value);
             }
-        ))
-    })
+        }
+    }
+    Err(ToolRunError::Failed(format!(
+        "{label} 返回的数据无法解析（非 JSON 输出）"
+    )))
+}
+
+/// Run `yt-dlp --dump-single-json` with a timeout and cooperative cancellation.
+pub async fn run_ytdlp_parse(
+    url: &str,
+    yt_dlp: &Path,
+    timeout: Duration,
+    cancel: CancellationToken,
+    extra_env: &HashMap<String, String>,
+    plugin_dirs: &[PathBuf],
+) -> Result<Value, ToolRunError> {
+    let mut args: Vec<OsString> = [
+        "--dump-single-json",
+        "--no-playlist",
+        "--no-warnings",
+        "--no-color",
+        "--skip-download",
+        "--socket-timeout",
+        "15",
+        "--extractor-retries",
+        "1",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    for dir in plugin_dirs {
+        args.push(OsString::from("--plugin-dirs"));
+        args.push(dir.as_os_str().to_os_string());
+    }
+    args.push(OsString::from(url));
+    let out = run_capture(yt_dlp, args, timeout, cancel, extra_env, "yt-dlp").await?;
+    parse_json_output(&out, "yt-dlp")
+}
+
+/// Lux (`lux -j URL`) prints a JSON array of extracted entries.
+pub async fn run_lux_parse(
+    url: &str,
+    lux: &Path,
+    timeout: Duration,
+    cancel: CancellationToken,
+    extra_env: &HashMap<String, String>,
+) -> Result<Value, ToolRunError> {
+    let args = vec![OsString::from("-j"), OsString::from(url)];
+    let out = run_capture(lux, args, timeout, cancel, extra_env, "lux").await?;
+    let value = parse_json_output(&out, "lux")?;
+    let item = match value {
+        Value::Array(mut list) => list
+            .drain(..)
+            .next()
+            .ok_or_else(|| ToolRunError::Failed("lux 未返回解析结果".to_string()))?,
+        other => other,
+    };
+    if let Some(err) = item.get("err").filter(|value| !value.is_null()) {
+        let message = err
+            .as_str()
+            .map(str::to_string)
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| format!("lux 解析失败：{err}"));
+        return Err(ToolRunError::Failed(message));
+    }
+    if item.get("streams").is_none() && item.get("title").is_none() {
+        return Err(ToolRunError::Failed("lux 未返回可用的媒体信息".to_string()));
+    }
+    Ok(item)
+}
+
+/// You-Get (`you-get --json URL`) prints extracted streams as JSON.
+pub async fn run_youget_parse(
+    url: &str,
+    you_get: &Path,
+    timeout: Duration,
+    cancel: CancellationToken,
+    extra_env: &HashMap<String, String>,
+) -> Result<Value, ToolRunError> {
+    let args = vec![OsString::from("--json"), OsString::from(url)];
+    let out = run_capture(you_get, args, timeout, cancel, extra_env, "you-get").await?;
+    parse_json_output(&out, "you-get")
 }
 
 #[derive(Deserialize)]
@@ -667,12 +885,19 @@ struct ProbeStream {
 pub async fn probe_media(path: &Path, ffprobe: Option<&Path>) -> Option<ProbeInfo> {
     let ffprobe = ffprobe?;
     let mut cmd = Command::new(ffprobe);
-    cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args([
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+    ])
+    .arg(path)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
     isolate_process_group(&mut cmd);
     let output = tokio::time::timeout(Duration::from_secs(8), cmd.output())
         .await
@@ -694,7 +919,9 @@ pub async fn probe_media(path: &Path, ffprobe: Option<&Path>) -> Option<ProbeInf
             .iter()
             .filter_map(|s| s.duration.as_deref().and_then(|d| d.parse::<f64>().ok()))
             .filter(|d| d.is_finite() && *d > 0.0)
-            .fold(None, |acc: Option<f64>, d| Some(acc.map_or(d, |a| a.max(d))));
+            .fold(None, |acc: Option<f64>, d| {
+                Some(acc.map_or(d, |a| a.max(d)))
+            });
     }
     let mut info = ProbeInfo {
         duration_secs,
@@ -865,7 +1092,16 @@ pub async fn normalize_fragmented_mp4(
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(path)
-        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .args([
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ])
         .arg(&output)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -890,7 +1126,9 @@ pub async fn normalize_fragmented_mp4(
         Ok(output) => output,
         Err(error) => {
             let _ = tokio::fs::remove_file(&output).await;
-            return Err(ToolRunError::Failed(format!("无法启动 ffmpeg 重封装：{error}")));
+            return Err(ToolRunError::Failed(format!(
+                "无法启动 ffmpeg 重封装：{error}"
+            )));
         }
     };
     if !output_result.status.success() {
@@ -914,9 +1152,7 @@ pub async fn normalize_fragmented_mp4(
     }
     if let Err(error) = tokio::fs::rename(path, &backup).await {
         let _ = tokio::fs::remove_file(&output).await;
-        return Err(ToolRunError::Failed(format!(
-            "无法替换原临时文件：{error}"
-        )));
+        return Err(ToolRunError::Failed(format!("无法替换原临时文件：{error}")));
     }
     match tokio::fs::rename(&output, path).await {
         Ok(()) => {
@@ -944,25 +1180,33 @@ pub async fn extract_video_frame(
     let mut last_error = "无法生成视频预览图".to_string();
     for seek in ["5", "1.5", "0"] {
         let mut cmd = Command::new(ffmpeg);
-        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss", seek, "-i"])
-            .arg(path)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=640:-2:flags=lanczos",
-                "-q:v",
-                "4",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-ss",
+            seek,
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:-2:flags=lanczos",
+            "-q:v",
+            "4",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
         isolate_process_group(&mut cmd);
         match tokio::time::timeout(timeout, cmd.output()).await {
             Ok(Ok(output)) if output.status.success() && !output.stdout.is_empty() => {
@@ -1109,7 +1353,9 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let Ok(status) = status else { return; };
+        let Ok(status) = status else {
+            return;
+        };
         if !status.success() {
             return;
         }

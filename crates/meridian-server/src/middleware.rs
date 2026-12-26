@@ -8,8 +8,8 @@ use axum::http::{HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use meridian_core::models::AccessScope;
-use meridian_core::platform::share::ShareDeviceStore;
+use meridian_core::models::{AccessScope, ClientIdentity};
+use meridian_core::platform::share::{DevicePermissions, ShareDeviceStore};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,19 +27,25 @@ impl AuthState {
         self.token.is_some() || self.share_devices.is_some()
     }
 
-    fn matches(&self, candidate: &str) -> bool {
+    /// Resolve a request token to an optional authorized device identity.
+    /// The fixed token yields `(None, "")`; device tokens yield their device
+    /// id and display name.
+    fn resolve(
+        &self,
+        candidate: &str,
+    ) -> Option<(Option<String>, String, Option<DevicePermissions>)> {
         let fixed = self
             .token
             .as_deref()
             .map(|expected| constant_time_eq(candidate, expected))
             .unwrap_or(false);
         if fixed {
-            return true;
+            return Some((None, String::new(), None));
         }
         self.share_devices
             .as_ref()
-            .map(|store| store.validate_token(candidate))
-            .unwrap_or(false)
+            .and_then(|store| store.validate_and_touch_device(candidate))
+            .map(|device| (Some(device.id), device.name, Some(device.permissions)))
     }
 }
 
@@ -56,49 +62,142 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-pub(crate) async fn require_token(
-    State(auth): State<AuthState>,
+fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/clipboard") {
+        return permissions.clipboard;
+    }
+    if matches!(*method, Method::GET | Method::HEAD) {
+        return true;
+    }
+    if path == "/api/files" && *method == Method::DELETE {
+        return permissions.write && permissions.delete;
+    }
+    if path.starts_with("/api/files/") || path == "/api/library/scan" {
+        return permissions.write;
+    }
+    if path.starts_with("/api/downloads")
+        || path.starts_with("/api/parse-items")
+        || path.starts_with("/api/history/")
+    {
+        return permissions.downloads;
+    }
+    false
+}
+
+/// Run *after* authentication. The client pins this ID when opening the UI.
+/// Rebinding the same LAN port to a different root invalidates old dialogs.
+pub(crate) async fn workspace_precondition(
+    State(service): State<meridian_core::AppService>,
     req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
+    let changes_disk = path == "/api/files"
+        || path.starts_with("/api/files/")
+        || path == "/api/library/scan"
+        || path == "/api/downloads/start"
+        || (path.starts_with("/api/downloads/") && path.ends_with("/retry"));
+    if changes_disk
+        && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+        && req
+            .headers()
+            .get("x-meridian-workspace")
+            .and_then(|h| h.to_str().ok())
+            != Some(service.workspace_id())
+    {
+        return (StatusCode::CONFLICT,Json(json!({"code":"workspace_changed","message":"工作区已变更，请刷新页面后重新确认操作","details":null}))).into_response();
+    }
+    next.run(req).await
+}
+
+fn forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"code":"forbidden","message":"该操作需要本机权限或单独的设备授权"})),
+    )
+        .into_response()
+}
+
+pub(crate) async fn require_token(
+    State(auth): State<AuthState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let local = req
+        .extensions()
+        .get::<AccessScope>()
+        .copied()
+        .map(|scope| scope == AccessScope::Local)
+        .unwrap_or(false);
+    let local_only = !local
+        && (path.starts_with("/api/tools/")
+            || (path == "/api/settings" && req.method() == Method::PATCH));
+    let default_name = if local { "本机" } else { "其他设备" };
     if path == "/api/health" || !auth.required() {
+        if local_only {
+            return forbidden();
+        }
+        req.extensions_mut().insert(ClientIdentity {
+            device_id: None,
+            name: default_name.to_string(),
+            local,
+        });
         return next.run(req).await;
     }
     let header_token = req
         .headers()
         .get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .or_else(|| {
-            req
-            .headers()
-            .get("x-meridian-token")
-            .and_then(|v| v.to_str().ok())
+            req.headers()
+                .get("x-meridian-token")
+                .and_then(|v| v.to_str().ok())
         });
-    let header_ok = header_token
-        .map(|token| auth.matches(token))
-        .unwrap_or(false);
+    let header_identity = header_token.and_then(|token| auth.resolve(token));
     // Query tokens are unavoidable for elements that cannot set headers
     // (`<video>`, `<img>`, EventSource), but they leak more readily into proxy
     // logs and browser history. Restrict them to read-only media/event GETs;
     // every API call and all mutations require a header token.
     let is_video_thumb = path.starts_with("/api/videos/") && path.ends_with("/thumb");
     let query_allowed = req.method() == Method::GET
-        && (matches!(
-            path,
-            "/api/files/raw" | "/api/files/thumb" | "/api/events"
-        ) || is_video_thumb);
-    let query_ok = query_allowed
-        && req
-            .uri()
-            .query()
-            .map(|query| {
-                url::form_urlencoded::parse(query.as_bytes())
-                    .any(|(key, value)| key == "token" && auth.matches(&value))
-            })
-            .unwrap_or(false);
-    if header_ok || query_ok {
+        && (matches!(path, "/api/files/raw" | "/api/files/thumb" | "/api/events")
+            || is_video_thumb);
+    let query_identity = if query_allowed {
+        req.uri().query().and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find_map(|(key, value)| (key == "token").then(|| auth.resolve(&value)).flatten())
+        })
+    } else {
+        None
+    };
+    if let Some((device_id, device_name, permissions)) = header_identity.or(query_identity) {
+        if local_only || permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
+            return forbidden();
+        }
+        if let Some(p) = permissions {
+            req.extensions_mut().insert(p);
+        }
+        let name = if device_name.trim().is_empty() {
+            if local {
+                "本机".to_string()
+            } else if device_id.is_some() {
+                "授权设备".to_string()
+            } else {
+                "固定令牌设备".to_string()
+            }
+        } else {
+            device_name
+        };
+        req.extensions_mut().insert(ClientIdentity {
+            device_id,
+            name,
+            local,
+        });
         next.run(req).await
     } else {
         (

@@ -281,10 +281,19 @@ export function ParseCard({
         extractor={info.extractor}
         className="w-full shrink-0 rounded-none border-0 border-b border-border sm:aspect-auto sm:h-auto sm:min-h-[128px] sm:w-44 sm:self-stretch sm:border-b-0 sm:border-r"
       >
-        <div className="absolute left-2 top-2">
+        <div className="absolute left-2 top-2 flex max-w-[calc(100%-1rem)] flex-wrap gap-1">
           <StatusPill tone="neutral" className="border-border bg-card/90">
             {info.extractor}
           </StatusPill>
+          {info.engine && info.engine !== 'yt-dlp' ? (
+            <StatusPill tone="info" className="border-border bg-card/90">
+              {info.engine === 'lux'
+                ? 'Lux 引擎'
+                : info.engine === 'you-get'
+                  ? 'You-Get 引擎'
+                  : info.engine}
+            </StatusPill>
+          ) : null}
         </div>
         {durationLabel ? (
           <span className="absolute bottom-2 right-2 rounded-sm border border-border bg-card/90 px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-foreground">

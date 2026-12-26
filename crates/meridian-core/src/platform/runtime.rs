@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct AppInner {
     pub(crate) config: CoreConfig,
     pub(crate) root: PathBuf,
+    pub(crate) workspace_id: String,
     /// Extra directories exposed to remote/LAN clients.
     pub(crate) remote_roots: std::sync::RwLock<Vec<RemoteRoot>>,
     pub(crate) pool: SqlitePool,
@@ -28,13 +29,18 @@ pub(crate) struct AppInner {
     pub(crate) parse_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub(crate) download_cancels: Mutex<HashMap<String, CancellationToken>>,
     pub(crate) shutdown: CancellationToken,
-    pub(crate) started: AtomicBool,
+    pub(crate) workers: Mutex<Option<crate::modules::media::lifecycle::Workers>>,
     /// Monotonic sequence for the parse queue (`parse_items.queue_seq`).
     pub(crate) queue_seq: AtomicI64,
     /// Monotonic sequence for the download queue (`download_jobs.queue_seq`).
     pub(crate) download_queue_seq: AtomicI64,
     pub(crate) enqueue_lock: Mutex<()>,
     pub(crate) start_lock: Mutex<()>,
+    pub(crate) clipboard_config: tokio::sync::RwLock<Option<crate::models::ClipboardSettings>>,
     pub(crate) settings_lock: Mutex<()>,
+    pub(crate) file_mutations: Mutex<()>,
+    pub(crate) uploads: tokio::sync::Semaphore,
+    pub(crate) library_dirty: AtomicBool,
+    pub(crate) library_scan_lock: Mutex<Option<crate::models::LibraryScanResult>>,
     pub(crate) probe_cache: ProbeCache,
 }

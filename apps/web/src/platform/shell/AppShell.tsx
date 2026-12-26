@@ -1,24 +1,26 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { toast } from 'sonner';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { SystemInfo } from '../../lib/types';
 import { usePreferences } from '../../lib/store';
 import { useServerEvents } from '../../hooks/useServerEvents';
-import { useThemeSync } from '../../hooks/useTheme';
 import { useDownloadDefaultsSync } from '../../modules/media-vault/hooks';
 import { findNavItem } from '../registry';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { MobileNav } from './MobileNav';
-import { CommandPalette } from './CommandPalette';
+const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })));
+const QuickClipboardDialog = lazy(() => import('../../modules/media-vault/clipboard/QuickClipboardDialog')
+  .then(m => ({ default: m.QuickClipboardDialog })));
 
 export function AppShell({ system }: { system: SystemInfo }) {
-  useThemeSync();
   useDownloadDefaultsSync(system);
   const sseStatus = useServerEvents(true);
   const location = useLocation();
   const [commandOpen, setCommandOpen] = useState(false);
+  const [clipboardOpen, setClipboardOpen] = useState(false);
   const collapsed = usePreferences((state) => state.sidebarCollapsed);
   const toggleSidebar = usePreferences((state) => state.toggleSidebar);
   const activeItem = findNavItem(location.pathname);
@@ -71,18 +73,25 @@ export function AppShell({ system }: { system: SystemInfo }) {
           collapsed={collapsed}
           onToggleSidebar={toggleSidebar}
           onOpenCommand={() => setCommandOpen(true)}
+          onOpenClipboard={() => system.permissions && !system.permissions.clipboard ? toast.error("当前设备没有剪贴板权限") : setClipboardOpen(true)}
           activeItem={activeItem}
           counts={counts}
           activeTaskCount={runningCount}
         />
         <main className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 sm:pb-6 lg:p-6">
-            <Outlet context={system} />
+            {system.permissions && ((location.pathname === '/clipboard' && !system.permissions.clipboard) ||
+              (location.pathname === '/downloads' && !system.permissions.downloads)) ? (
+              <p role="status" className="py-8 text-sm text-muted-foreground">当前设备没有此项权限。请在主机的授权设备设置中开启。</p>
+            ) : <Outlet context={system} />}
           </div>
         </main>
       </div>
       <MobileNav badge={badge} />
-      <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} system={system} />
+      <Suspense fallback={null}>
+        {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
+        {clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} />}
+      </Suspense>
     </div>
   );
 }

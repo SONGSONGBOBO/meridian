@@ -3,6 +3,7 @@
 pub mod db;
 pub mod events;
 pub mod legacy;
+pub mod local_db;
 pub mod runtime;
 pub mod settings;
 pub mod share;

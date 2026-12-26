@@ -113,6 +113,12 @@ export function parentRel(rel: string): string {
   return rel.slice(0, index);
 }
 
+export function joinLogicalPath(base: string, name: string): string {
+  if (!base) return name;
+  if (base.endsWith('/')) return `${base}${name}`;
+  return `${base}/${name}`;
+}
+
 export function baseName(rel: string): string {
   const index = rel.lastIndexOf('/');
   return index === -1 ? rel : rel.slice(index + 1);

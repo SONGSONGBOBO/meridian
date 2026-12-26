@@ -1,4 +1,5 @@
-//! Media library archive queries including linked local files.
+//! Media library archive queries including linked local files, plus directory
+//! scanning so files saved directly in shared roots also appear in the library.
 
 use crate::error::CoreError;
 use crate::models::*;
@@ -9,6 +10,76 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const LIBRARY_CHUNK_SIZE: usize = 100;
+const LOCAL_FILE_EXTRACTOR: &str = "本地文件";
+fn library_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<LibraryItem, sqlx::Error> {
+    Ok(LibraryItem {
+        id: row.try_get("id")?,
+        extractor: row.try_get("extractor")?,
+        source_id: row.try_get("source_id")?,
+        title: row.try_get("title")?,
+        uploader: row.try_get("uploader")?,
+        duration_secs: row.try_get("duration_secs")?,
+        upload_date: row.try_get("upload_date")?,
+        view_count: row.try_get("view_count")?,
+        description: row.try_get("description")?,
+        webpage_url: row.try_get("webpage_url")?,
+        thumbnail_url: row.try_get("thumbnail_url")?,
+        is_live: row.try_get::<i64, _>("is_live")? != 0,
+        formats_count: row.try_get::<i64, _>("formats_count")?.max(0) as u32,
+        parsed_count: row.try_get::<i64, _>("parsed_count")?.max(0) as u32,
+        first_seen_at: row.try_get("first_seen_at")?,
+        last_parsed_at: row.try_get("last_parsed_at")?,
+        local_files: Vec::new(),
+        category: row
+            .try_get::<String, _>("media_kind")
+            .unwrap_or_else(|_| "video".to_string()),
+        origin: "archive".to_string(),
+        file_rel: None,
+        file_size: None,
+        file_modified_at: None,
+    })
+}
+
+fn scanned_file_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<LibraryItem, sqlx::Error> {
+    let db_id: i64 = row.try_get("id")?;
+    let path: String = row.try_get("path")?;
+    let file_name: String = row.try_get("file_name")?;
+    let category: String = row.try_get("category")?;
+    let size: i64 = row.try_get("size")?;
+    let modified_at: i64 = row.try_get("modified_at")?;
+    let size = size.max(0) as u64;
+    Ok(LibraryItem {
+        // Negative IDs identify scanned directory entries without colliding
+        // with positive video archive IDs.
+        id: -db_id,
+        extractor: LOCAL_FILE_EXTRACTOR.to_string(),
+        source_id: path.clone(),
+        title: file_name.clone(),
+        uploader: None,
+        duration_secs: None,
+        upload_date: None,
+        view_count: None,
+        description: Some(format!("扫描自共享目录：/{path}")),
+        webpage_url: String::new(),
+        thumbnail_url: None,
+        is_live: false,
+        formats_count: 1,
+        parsed_count: 0,
+        first_seen_at: modified_at,
+        last_parsed_at: modified_at,
+        local_files: vec![LibraryLocalFile {
+            file_rel: path.clone(),
+            file_name,
+            exists: true,
+            size: Some(size),
+        }],
+        category,
+        origin: "file".to_string(),
+        file_rel: Some(path),
+        file_size: Some(size),
+        file_modified_at: Some(modified_at),
+    })
+}
 
 fn local_file_status(root: &Path, file_rel: &str) -> (bool, Option<u64>) {
     let Ok(norm) = normalize_rel(file_rel) else {
@@ -37,9 +108,8 @@ impl AppService {
     ) -> Result<HashMap<i64, Vec<LibraryLocalFile>>, sqlx::Error> {
         let mut links: Vec<(i64, String)> = Vec::new();
         for chunk in video_ids.chunks(LIBRARY_CHUNK_SIZE) {
-            let mut qb = QueryBuilder::new(
-                "SELECT video_id, file_rel FROM file_links WHERE video_id IN (",
-            );
+            let mut qb =
+                QueryBuilder::new("SELECT video_id, file_rel FROM file_links WHERE root_id=(SELECT id FROM active_root) AND video_id IN (");
             for index in 0..chunk.len() {
                 if index > 0 {
                     qb.push(",");
@@ -68,11 +138,7 @@ impl AppService {
                 .into_iter()
                 .map(|(video_id, file_rel)| {
                     let (exists, size) = local_file_status(&canonical_root, &file_rel);
-                    let file_name = file_rel
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&file_rel)
-                        .to_string();
+                    let file_name = file_rel.rsplit('/').next().unwrap_or(&file_rel).to_string();
                     (
                         video_id,
                         LibraryLocalFile {
@@ -109,6 +175,7 @@ impl AppService {
         limit: u32,
         offset: u32,
     ) -> Result<LibraryResponse, CoreError> {
+        let scan = self.ensure_library_scanned().await?;
         let q = q.unwrap_or("").trim();
         let uploader = uploader.unwrap_or("").trim();
         let extractor = extractor.unwrap_or("").trim().to_lowercase();
@@ -118,77 +185,60 @@ impl AppService {
         {
             return Err(CoreError::bad_request("无效的资料库分类"));
         }
-        let limit = limit.clamp(1, 100);
-        let escaped = q
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let pattern = format!("%{escaped}%");
-        let where_clause = "WHERE (?1 = '' OR title LIKE ?2 ESCAPE '\\' OR COALESCE(uploader, '') LIKE ?2 ESCAPE '\\' \
-             OR COALESCE(description, '') LIKE ?2 ESCAPE '\\') \
-             AND (?3 = '' OR uploader = ?3) AND (?4 = '' OR extractor = ?4) \
-             AND (?5 = '' OR media_kind = ?5)";
-        let count_sql = format!("SELECT COUNT(*) FROM videos {where_clause}");
-        let total: i64 = sqlx::query_scalar(&count_sql)
+        // Only page IDs and timestamps before touching any file on disk.
+        // Signed IDs keep the same tie break across both sources.
+        let limit = limit.min(100);
+        let mut snapshot = self.inner.pool.begin().await?;
+        let candidates="SELECT id,last_parsed_at AS ts FROM videos
+            WHERE (?1='' OR instr(lower(title),lower(?1))>0 OR instr(lower(uploader),lower(?1))>0 OR instr(lower(description),lower(?1))>0)
+            AND (?2='' OR uploader=?2) AND (?3='' OR extractor=?3) AND (?4='' OR media_kind=?4)
+            UNION ALL SELECT -id,modified_at FROM library_files WHERE root_id=(SELECT id FROM active_root)
+            AND ?2='' AND (?3='' OR ?3='本地文件') AND (?4='' OR category=?4)
+            AND (?5='' OR instr(search_text,?5)>0)";
+        let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({candidates})"))
             .bind(q)
-            .bind(&pattern)
             .bind(uploader)
             .bind(&extractor)
             .bind(&category)
-            .fetch_one(&self.inner.pool)
+            .bind(q.to_lowercase())
+            .fetch_one(&mut *snapshot)
             .await?;
-        let sql = format!(
-            "SELECT id, extractor, source_id, title, uploader, duration_secs, upload_date, view_count, \
-             description, webpage_url, thumbnail_url, is_live, formats_count, parsed_count, \
-             first_seen_at, last_parsed_at, media_kind FROM videos {where_clause} \
-             ORDER BY last_parsed_at DESC, id DESC LIMIT ?6 OFFSET ?7"
-        );
-        let rows = sqlx::query(&sql)
+        let mut items = Vec::new();
+        if limit > 0 && i64::from(offset) < total {
+            let ids: Vec<i64> = sqlx::query_scalar(&format!(
+                "SELECT id FROM ({candidates}) ORDER BY ts DESC,id DESC LIMIT ?6 OFFSET ?7"
+            ))
             .bind(q)
-            .bind(&pattern)
             .bind(uploader)
             .bind(&extractor)
             .bind(&category)
-            .bind(limit as i64)
-            .bind(offset as i64)
-            .fetch_all(&self.inner.pool)
+            .bind(q.to_lowercase())
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&mut *snapshot)
             .await?;
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            items.push(LibraryItem {
-                id: row.try_get("id")?,
-                extractor: row.try_get("extractor")?,
-                source_id: row.try_get("source_id")?,
-                title: row.try_get("title")?,
-                uploader: row.try_get("uploader")?,
-                duration_secs: row.try_get("duration_secs")?,
-                upload_date: row.try_get("upload_date")?,
-                view_count: row.try_get("view_count")?,
-                description: row.try_get("description")?,
-                webpage_url: row.try_get("webpage_url")?,
-                thumbnail_url: row.try_get("thumbnail_url")?,
-                is_live: row.try_get::<i64, _>("is_live")? != 0,
-                formats_count: row.try_get::<i64, _>("formats_count")?.max(0) as u32,
-                parsed_count: row.try_get::<i64, _>("parsed_count")?.max(0) as u32,
-                first_seen_at: row.try_get("first_seen_at")?,
-                last_parsed_at: row.try_get("last_parsed_at")?,
-                local_files: Vec::new(),
-                category: row
-                    .try_get::<String, _>("media_kind")
-                    .unwrap_or_else(|_| "video".to_string()),
-            });
-        }
-        let video_ids: Vec<i64> = items.iter().map(|item| item.id).collect();
-        let mut local_files = self.local_files_for(&video_ids).await?;
-        for item in &mut items {
-            item.local_files = local_files.remove(&item.id).unwrap_or_default();
+            let page = serde_json::to_string(&ids)?;
+            let rows=sqlx::query("SELECT id,extractor,source_id,title,uploader,duration_secs,upload_date,view_count,
+                    description,webpage_url,thumbnail_url,is_live,formats_count,parsed_count,first_seen_at,last_parsed_at,media_kind
+                    FROM videos WHERE id IN (SELECT value FROM json_each(?) WHERE value>0)")
+                .bind(&page).fetch_all(&mut *snapshot).await?;
+            for row in rows {
+                items.push(library_item_from_row(&row)?);
+            }
+            let rows=sqlx::query("SELECT id,path,file_name,category,file_kind,size,modified_at FROM library_files
+                WHERE root_id=(SELECT id FROM active_root) AND id IN (SELECT -value FROM json_each(?) WHERE value<0)")
+                .bind(&page).fetch_all(&mut *snapshot).await?;
+            for row in rows {
+                items.push(scanned_file_item_from_row(&row)?);
+            }
+            items.sort_by_key(|item| std::cmp::Reverse((item.last_parsed_at, item.id)));
         }
         let uploader_rows = sqlx::query(
             "SELECT uploader AS name, COUNT(*) AS count FROM videos \
              WHERE uploader IS NOT NULL AND TRIM(uploader) <> '' \
              GROUP BY uploader ORDER BY count DESC, uploader COLLATE NOCASE ASC LIMIT 50",
         )
-        .fetch_all(&self.inner.pool)
+        .fetch_all(&mut *snapshot)
         .await?;
         let mut uploaders = Vec::new();
         for row in uploader_rows {
@@ -201,7 +251,7 @@ impl AppService {
             "SELECT extractor AS name, COUNT(*) AS count FROM videos \
              GROUP BY extractor ORDER BY count DESC, extractor ASC LIMIT 50",
         )
-        .fetch_all(&self.inner.pool)
+        .fetch_all(&mut *snapshot)
         .await?;
         let mut extractors = Vec::new();
         for row in extractor_rows {
@@ -210,16 +260,38 @@ impl AppService {
                 count: row.try_get::<i64, _>("count")?.max(0) as u32,
             });
         }
+        let scanned_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM library_files WHERE root_id=(SELECT id FROM active_root)",
+        )
+        .fetch_one(&mut *snapshot)
+        .await?;
+        if scanned_count > 0 {
+            extractors.push(LibraryFacet {
+                name: LOCAL_FILE_EXTRACTOR.to_string(),
+                count: scanned_count.max(0) as u32,
+            });
+            extractors.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+        }
         let category_rows = sqlx::query(
             "SELECT COALESCE(media_kind, 'video') AS kind, COUNT(*) AS count FROM videos GROUP BY kind",
         )
-        .fetch_all(&self.inner.pool)
+        .fetch_all(&mut *snapshot)
         .await?;
         let mut category_counts: HashMap<String, u32> = HashMap::new();
         for row in category_rows {
             let kind: String = row.try_get("kind")?;
             let count = row.try_get::<i64, _>("count")?.max(0) as u32;
             category_counts.insert(kind, count);
+        }
+        let scanned_category_rows = sqlx::query(
+            "SELECT category AS kind, COUNT(*) AS count FROM library_files WHERE root_id=(SELECT id FROM active_root) GROUP BY category",
+        )
+        .fetch_all(&mut *snapshot)
+        .await?;
+        for row in scanned_category_rows {
+            let kind: String = row.try_get("kind")?;
+            let count = row.try_get::<i64, _>("count")?.max(0) as u32;
+            *category_counts.entry(kind).or_default() += count;
         }
         let categories = [
             ("video", "视频"),
@@ -234,14 +306,54 @@ impl AppService {
             count: category_counts.get(key).copied().unwrap_or(0),
         })
         .collect();
+        snapshot.commit().await?;
+        let video_ids: Vec<i64> = items.iter().filter(|i| i.id > 0).map(|i| i.id).collect();
+        let mut files = self.local_files_for(&video_ids).await?;
+        for item in items.iter_mut().filter(|i| i.id > 0) {
+            item.local_files = files.remove(&item.id).unwrap_or_default();
+        }
         Ok(LibraryResponse {
             items,
-            total: total.max(0) as u32,
+            total: total as u32,
             limit,
             offset,
             uploaders,
             extractors,
             categories,
+            scanned_files: scanned_count as u32,
+            last_scanned_at: Some(scan.scanned_at),
+            truncated: scan.truncated,
         })
+    }
+
+    pub async fn get_library_item(&self, id: i64) -> Result<LibraryItem, CoreError> {
+        if id < 0 {
+            self.ensure_library_scanned().await?;
+            let db_id = id
+                .checked_neg()
+                .ok_or_else(|| CoreError::not_found("资料档案不存在"))?;
+            let row = sqlx::query(
+                "SELECT id, path, file_name, category, file_kind, size, modified_at \
+                 FROM library_files WHERE root_id=(SELECT id FROM active_root) AND id = ?",
+            )
+            .bind(db_id)
+            .fetch_optional(&self.inner.pool)
+            .await?
+            .ok_or_else(|| CoreError::not_found("资料档案不存在"))?;
+            return Ok(scanned_file_item_from_row(&row)?);
+        }
+        let row = sqlx::query(
+            "SELECT id, extractor, source_id, title, uploader, duration_secs, upload_date, view_count, \
+             description, webpage_url, thumbnail_url, is_live, formats_count, parsed_count, \
+             first_seen_at, last_parsed_at, media_kind FROM videos WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.inner.pool)
+        .await?
+        .ok_or_else(|| CoreError::not_found("资料档案不存在"))?;
+        let mut item = library_item_from_row(&row)?;
+        let mut local_files = self.local_files_for(&[item.id]).await?;
+        item.local_files = local_files.remove(&item.id).unwrap_or_default();
+        Ok(item)
     }
 }

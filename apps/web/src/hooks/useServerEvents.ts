@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { invalidation } from './eventPolicy';
 
 export type ServerEventsStatus = 'connecting' | 'online' | 'offline';
 
@@ -23,6 +24,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
     let source: EventSource | null = null;
     let retryTimer: number | undefined;
     let stopped = false;
+    let connected = false;
     const timers = new Map<string, number>();
 
     const schedule = (bucket: string, keys: QueryKey[], delay: number) => {
@@ -32,7 +34,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
         bucket,
         window.setTimeout(() => {
           timers.delete(bucket);
-          for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+          for (const queryKey of keys) void queryClient.invalidateQueries(invalidation(bucket, queryKey));
         }, delay),
       );
     };
@@ -45,7 +47,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           break;
         case 'download':
           // Progress ticks arrive roughly every 450ms; keep this family cheap.
-          schedule('download', [['downloads'], ['overview']], 120);
+          schedule('download', [['downloads']], 120);
           break;
         case 'history':
           schedule('history', [['history'], ['overview']], 90);
@@ -59,7 +61,10 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           schedule('library', [['library'], ['files', 'facets'], ['overview']], 120);
           break;
         case 'settings':
-          schedule('settings', [['settings'], ['system'], ['overview']], 90);
+          schedule('settings', [['settings'], ['system'], ['overview'], ['files', 'list', '@locations']], 90);
+          break;
+        case 'clipboard':
+          schedule('clipboard', [['clipboard']], 120);
           break;
         default:
           schedule(
@@ -73,6 +78,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['files'],
               ['library'],
               ['system'],
+              ['clipboard'],
             ],
             120,
           );
@@ -83,7 +89,11 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
       if (stopped) return;
       setStatus('connecting');
       source = new EventSource(api.eventsUrl());
-      source.onopen = () => setStatus('online');
+      source.onopen = () => {
+        setStatus('online');
+        if (connected) handleKind('refresh');
+        connected = true;
+      };
       source.addEventListener('change', (event) => {
         try {
           const payload = JSON.parse((event as MessageEvent).data) as { kind?: string };

@@ -72,7 +72,7 @@ pub(crate) async fn tags_for_logical(
     let file_key_value = file_key(rel);
     let rows = sqlx::query(
         "SELECT t.name AS name, t.color AS color FROM file_tags ft \
-         JOIN tags t ON t.id = ft.tag_id WHERE ft.file_key = ? ORDER BY t.key COLLATE NOCASE ASC",
+         JOIN tags t ON t.id = ft.tag_id WHERE ft.root_id=(SELECT id FROM active_root) AND ft.file_key = ? ORDER BY t.key COLLATE NOCASE ASC",
     )
     .bind(&file_key_value)
     .fetch_all(pool)
@@ -90,12 +90,17 @@ pub(crate) async fn tags_for_logical(
     })
 }
 
-pub async fn get_file_tags(pool: &SqlitePool, root: &Path, rel: &str) -> Result<FileTagsResponse, CoreError> {
+pub async fn get_file_tags(
+    pool: &SqlitePool,
+    root: &Path,
+    rel: &str,
+) -> Result<FileTagsResponse, CoreError> {
     let root = root.to_path_buf();
     let rel_owned = rel.to_string();
-    let (norm, canonical) = tokio::task::spawn_blocking(move || resolve_existing(&root, &rel_owned))
-        .await
-        .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
+    let (norm, canonical) =
+        tokio::task::spawn_blocking(move || resolve_existing(&root, &rel_owned))
+            .await
+            .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
     if !canonical.is_file() {
         return Err(CoreError::bad_request("只能给普通文件添加标签"));
     }
@@ -110,9 +115,10 @@ pub async fn add_file_tag(
 ) -> Result<FileTagsResponse, CoreError> {
     let root_owned = root.to_path_buf();
     let rel_owned = rel.to_string();
-    let (norm, canonical) = tokio::task::spawn_blocking(move || resolve_existing(&root_owned, &rel_owned))
-        .await
-        .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
+    let (norm, canonical) =
+        tokio::task::spawn_blocking(move || resolve_existing(&root_owned, &rel_owned))
+            .await
+            .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
     if !canonical.is_file() {
         return Err(CoreError::bad_request("只能给普通文件添加标签"));
     }
@@ -139,7 +145,7 @@ pub(crate) async fn add_file_tag_for_logical(
         .await?;
     if let Some(tag_id) = existing_tag_id {
         let already: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM file_tags WHERE file_key = ? AND tag_id = ?)",
+            "SELECT EXISTS(SELECT 1 FROM file_tags WHERE root_id=(SELECT id FROM active_root) AND file_key = ? AND tag_id = ?)",
         )
         .bind(&fk)
         .bind(tag_id)
@@ -150,7 +156,7 @@ pub(crate) async fn add_file_tag_for_logical(
             return tags_for_logical(pool, rel).await;
         }
     }
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_tags WHERE file_key = ?")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM file_tags WHERE root_id=(SELECT id FROM active_root) AND file_key = ?")
         .bind(&fk)
         .fetch_one(&mut *tx)
         .await?;
@@ -179,7 +185,7 @@ pub(crate) async fn add_file_tag_for_logical(
             .await?
     };
     sqlx::query(
-        "INSERT OR IGNORE INTO file_tags(file_key, tag_id, file_rel, created_at) VALUES(?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO file_tags(root_id,file_key, tag_id, file_rel, created_at) VALUES((SELECT id FROM active_root),?, ?, ?, ?)",
     )
     .bind(&fk)
     .bind(tag_id)
@@ -199,9 +205,10 @@ pub async fn remove_file_tag(
 ) -> Result<FileTagsResponse, CoreError> {
     let root_owned = root.to_path_buf();
     let rel_owned = rel.to_string();
-    let (norm, canonical) = tokio::task::spawn_blocking(move || resolve_existing(&root_owned, &rel_owned))
-        .await
-        .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
+    let (norm, canonical) =
+        tokio::task::spawn_blocking(move || resolve_existing(&root_owned, &rel_owned))
+            .await
+            .map_err(|e| CoreError::bad_request(format!("读取文件失败: {e}")))??;
     if !canonical.is_file() {
         return Err(CoreError::bad_request("只能操作普通文件的标签"));
     }
@@ -221,7 +228,7 @@ pub(crate) async fn remove_file_tag_for_logical(
         .fetch_optional(&mut *tx)
         .await?;
     if let Some(tag_id) = tag_id {
-        sqlx::query("DELETE FROM file_tags WHERE file_key = ? AND tag_id = ?")
+        sqlx::query("DELETE FROM file_tags WHERE root_id=(SELECT id FROM active_root) AND file_key = ? AND tag_id = ?")
             .bind(&fk)
             .bind(tag_id)
             .execute(&mut *tx)

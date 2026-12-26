@@ -48,3 +48,9 @@ try {
 console.log(
   'ffmpeg / ffprobe：请通过系统包管理器安装（Windows 可用 winget install Gyan.FFmpeg；macOS 可用 brew install ffmpeg），服务会自动探测。'
 );
+console.log(
+  '可选备用解析引擎：Lux（scoop install lux / brew install lux）与 You-Get（pip install you-get）；安装后 yt-dlp 解析失败时会自动回退。'
+);
+console.log(
+  '解析规则扩展：把社区 yt-dlp 插件放入数据目录 yt-dlp-plugins（设置 → 媒体工具可打开），插件以本机权限执行，请只安装可信来源。'
+);

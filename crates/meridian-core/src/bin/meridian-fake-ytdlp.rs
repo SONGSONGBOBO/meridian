@@ -52,9 +52,17 @@ fn parse_info_for(url: &str) -> String {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    let id = if id.is_empty() { "demo".to_string() } else { id };
+    let id = if id.is_empty() {
+        "demo".to_string()
+    } else {
+        id
+    };
     let no_duration = url.contains("no-duration");
-    let duration = if no_duration { "null".to_string() } else { "95".to_string() };
+    let duration = if no_duration {
+        "null".to_string()
+    } else {
+        "95".to_string()
+    };
     format!(
         "{{\"id\":\"{id}\",\"title\":\"Demo clip {id}\",\"uploader\":\"Meridian Demo\",\"extractor_key\":\"Demo\",\"duration\":{duration},\"view_count\":128,\"webpage_url\":\"{url}\",\"description\":\"A deterministic sample video generated for Meridian tests.\",\"formats\":[{{\"format_id\":\"137\",\"ext\":\"mp4\",\"height\":1080,\"width\":1920,\"fps\":30,\"vcodec\":\"avc1.640028\",\"acodec\":\"none\",\"filesize\":104857600,\"tbr\":900}},{{\"format_id\":\"22\",\"ext\":\"mp4\",\"height\":720,\"width\":1280,\"fps\":30,\"vcodec\":\"avc1.64001F\",\"acodec\":\"mp4a.40.2\",\"filesize\":52428800,\"tbr\":600}},{{\"format_id\":\"18\",\"ext\":\"mp4\",\"height\":360,\"width\":640,\"vcodec\":\"avc1\",\"acodec\":\"mp4a\",\"filesize\":12000000}}]}}",
         url = json_escape(url)
@@ -76,11 +84,68 @@ fn dump_mode(args: &[String]) -> i32 {
         eprintln!("ERROR: [demo] This link cannot be parsed");
         return 1;
     }
+    if url.contains("ytdlp-fail") || url.contains("lux-ok") || url.contains("youget-ok") {
+        eprintln!("ERROR: [demo] yt-dlp does not support this URL");
+        return 1;
+    }
     if url.contains("playlist") {
-        println!("{{\"_type\":\"playlist\",\"id\":\"list\",\"title\":\"Playlist\",\"entries\":[]}}");
+        println!(
+            "{{\"_type\":\"playlist\",\"id\":\"list\",\"title\":\"Playlist\",\"entries\":[]}}"
+        );
         return 0;
     }
     println!("{}", parse_info_for(&url));
+    0
+}
+
+fn lux_mode(args: &[String]) -> i32 {
+    let url = last_url(args);
+    if url.contains("lux-fail") || url.contains("youget-ok") {
+        eprintln!("[lux] unsupported URL");
+        return 1;
+    }
+    println!(
+        "[{{\"url\":\"{url}\",\"site\":\"Demo Lux\",\"title\":\"Lux Demo Video\",\"type\":\"video\",\"streams\":{{\
+         \"80\":{{\"id\":\"80\",\"quality\":\"高清 1080P\",\"size\":1200000,\"ext\":\"mp4\",\"parts\":[{{\"url\":\"https://example.invalid/v1080.mp4\",\"size\":1200000,\"ext\":\"mp4\"}}]}},\
+         \"64\":{{\"id\":\"64\",\"quality\":\"高清 720P\",\"size\":800000,\"ext\":\"mp4\",\"parts\":[{{\"url\":\"https://example.invalid/v720.mp4\",\"size\":800000,\"ext\":\"mp4\"}}]}}}}}}]",
+        url = json_escape(&url)
+    );
+    0
+}
+
+fn youget_mode(args: &[String]) -> i32 {
+    let url = last_url(args);
+    if url.contains("youget-fail") {
+        eprintln!("[you-get] unsupported URL");
+        return 1;
+    }
+    println!(
+        "{{\"url\":\"{url}\",\"title\":\"YouGet Demo Video\",\"site\":\"Demo YouGet\",\"streams\":{{\
+         \"1080\":{{\"container\":\"mp4\",\"size\":900000,\"quality\":\"1080P\",\"src\":[\"https://example.invalid/yg1080.mp4\"]}},\
+         \"__default__\":{{\"container\":\"mp4\",\"size\":600000,\"quality\":\"默认\",\"src\":[\"https://example.invalid/yg.mp4\"]}}}}}}",
+        url = json_escape(&url)
+    );
+    0
+}
+
+fn engine_download_mode(args: &[String]) -> i32 {
+    let url = last_url(args);
+    if url.contains("fallback-fail") {
+        eprintln!("ERROR: [demo] Simulated fallback engine failure");
+        return 2;
+    }
+    let dir = arg_value(args, "-o")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = arg_value(args, "-O").unwrap_or_else(|| "video".to_string());
+    let _ = fs::create_dir_all(&dir);
+    let final_path = dir.join(format!("{name}.mp4"));
+    let content = format!("Meridian deterministic fallback media for {url}\n");
+    if let Err(error) = fs::write(&final_path, content.as_bytes()) {
+        eprintln!("ERROR: cannot write fallback output: {error}");
+        return 3;
+    }
+    thread::sleep(Duration::from_millis(60));
     0
 }
 
@@ -131,9 +196,7 @@ fn download_mode(args: &[String]) -> i32 {
         return 2;
     }
     let _ = fs::create_dir_all(&dir);
-    let filename = template
-        .replace("%(ext)s", &ext)
-        .replace("%%", "%");
+    let filename = template.replace("%(ext)s", &ext).replace("%%", "%");
     let final_path = dir.join(filename);
     let copied = env::var("FAKE_YTDLP_COPY_FILE")
         .ok()
@@ -158,6 +221,20 @@ fn download_mode(args: &[String]) -> i32 {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if !args
+        .iter()
+        .any(|a| a == "--version" || a == "-v" || a == "--grandchild")
+    {
+        if let Ok(path) = env::var("FAKE_YTDLP_ARGS_FILE") {
+            if !path.trim().is_empty() {
+                let _ = fs::write(path, args.join("\n"));
+            }
+        }
+    }
+    if args.iter().any(|a| a == "-v") {
+        println!("lux: version 0.21.0-fake");
+        return;
+    }
     if args.iter().any(|a| a == "--version") {
         println!("2026.12.13-fake");
         return;
@@ -179,8 +256,14 @@ fn main() {
     }
     let code = if args.iter().any(|a| a == "--dump-single-json") {
         dump_mode(&args)
-    } else {
+    } else if args.iter().any(|a| a == "--json") {
+        youget_mode(&args)
+    } else if args.iter().any(|a| a == "-j") {
+        lux_mode(&args)
+    } else if args.iter().any(|a| a == "-P") {
         download_mode(&args)
+    } else {
+        engine_download_mode(&args)
     };
     std::process::exit(code);
 }

@@ -136,9 +136,9 @@ impl AppService {
         if let Some(bytes) = read_cached(&cache_path).await {
             return Ok((bytes, "image/jpeg".to_string()));
         }
-        let ffmpeg = self
-            .ffmpeg()
-            .ok_or_else(|| CoreError::ToolUnavailable("未找到 ffmpeg，无法生成视频预览图".to_string()))?;
+        let ffmpeg = self.ffmpeg().ok_or_else(|| {
+            CoreError::ToolUnavailable("未找到 ffmpeg，无法生成视频预览图".to_string())
+        })?;
 
         let _permit = thumb_semaphore()
             .acquire()
@@ -166,17 +166,12 @@ impl AppService {
     /// Fetch (and cache) the source thumbnail for an archived video. The
     /// source site's Referer is attached because hotlink protection commonly
     /// rejects direct browser requests.
-    pub async fn video_thumbnail(
-        &self,
-        video_id: i64,
-    ) -> Result<(Vec<u8>, String), CoreError> {
-        let row = sqlx::query(
-            "SELECT thumbnail_url, webpage_url FROM videos WHERE id = ? LIMIT 1",
-        )
-        .bind(video_id)
-        .fetch_optional(&self.inner.pool)
-        .await?
-        .ok_or_else(|| CoreError::not_found("媒体档案不存在"))?;
+    pub async fn video_thumbnail(&self, video_id: i64) -> Result<(Vec<u8>, String), CoreError> {
+        let row = sqlx::query("SELECT thumbnail_url, webpage_url FROM videos WHERE id = ? LIMIT 1")
+            .bind(video_id)
+            .fetch_optional(&self.inner.pool)
+            .await?
+            .ok_or_else(|| CoreError::not_found("媒体档案不存在"))?;
         let thumbnail_url: Option<String> = row.try_get("thumbnail_url")?;
         let thumbnail_url = thumbnail_url
             .map(|value| value.trim().to_string())
@@ -209,7 +204,8 @@ impl AppService {
             .build()
             .map_err(|error| CoreError::bad_request(format!("无法创建封面下载客户端：{error}")))?;
         let referers = referer_candidates(&webpage_url, &thumbnail_url);
-        let mut attempts: Vec<Option<&str>> = referers.iter().map(|value| Some(value.as_str())).collect();
+        let mut attempts: Vec<Option<&str>> =
+            referers.iter().map(|value| Some(value.as_str())).collect();
         if attempts.is_empty() {
             attempts.push(None);
         }
@@ -268,7 +264,10 @@ mod tests {
 
     #[test]
     fn detects_common_image_formats() {
-        assert_eq!(detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(
+            detect_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
         assert_eq!(
             detect_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
             Some("image/png")

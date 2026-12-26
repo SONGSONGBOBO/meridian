@@ -84,9 +84,7 @@ pub fn auto_legacy_candidates() -> Vec<PathBuf> {
         }
     }
     let mut seen = std::collections::HashSet::new();
-    out.into_iter()
-        .filter(|p| seen.insert(p.clone()))
-        .collect()
+    out.into_iter().filter(|p| seen.insert(p.clone())).collect()
 }
 
 pub fn find_legacy_db(config: &CoreConfig) -> Option<PathBuf> {
@@ -127,7 +125,12 @@ pub fn pick_root_with_legacy_files(roots: &[PathBuf], rels: &[String]) -> Option
                 hits += 1;
             }
         }
-        if hits > 0 && best.as_ref().map(|(count, _)| hits > *count).unwrap_or(true) {
+        if hits > 0
+            && best
+                .as_ref()
+                .map(|(count, _)| hits > *count)
+                .unwrap_or(true)
+        {
             let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
             best = Some((hits, canonical));
         }
@@ -137,11 +140,12 @@ pub fn pick_root_with_legacy_files(roots: &[PathBuf], rels: &[String]) -> Option
 
 pub async fn detect_legacy_share_root(path: &Path) -> Option<PathBuf> {
     let old = open_legacy_read_only(path).await.ok()?;
-    let mut rels: Vec<String> =
-        sqlx::query_scalar("SELECT file_rel FROM file_links WHERE file_rel IS NOT NULL AND file_rel <> '' LIMIT 12")
-            .fetch_all(&old)
-            .await
-            .unwrap_or_default();
+    let mut rels: Vec<String> = sqlx::query_scalar(
+        "SELECT file_rel FROM file_links WHERE file_rel IS NOT NULL AND file_rel <> '' LIMIT 12",
+    )
+    .fetch_all(&old)
+    .await
+    .unwrap_or_default();
     if rels.is_empty() {
         rels = sqlx::query_scalar(
             "SELECT file_rel FROM download_history WHERE file_rel IS NOT NULL AND file_rel <> '' LIMIT 12",
@@ -297,10 +301,14 @@ async fn load_old_videos(old: &SqlitePool) -> Result<Vec<OldVideo>, CoreError> {
             source_id: clean_text(row.try_get("source_id")?),
             title: clean_text(row.try_get("title")?),
             uploader: clean_optional(row.try_get("uploader")?),
-            duration: row.try_get::<Option<f64>, _>("duration")?.filter(|v| v.is_finite() && *v > 0.0),
+            duration: row
+                .try_get::<Option<f64>, _>("duration")?
+                .filter(|v| v.is_finite() && *v > 0.0),
             description: clean_optional(row.try_get("description")?),
             upload_date: clean_optional(row.try_get("upload_date")?),
-            view_count: row.try_get::<Option<i64>, _>("view_count")?.filter(|v| *v >= 0),
+            view_count: row
+                .try_get::<Option<i64>, _>("view_count")?
+                .filter(|v| *v >= 0),
             webpage_url: clean_text(row.try_get("webpage_url")?),
             thumbnail: clean_optional(row.try_get("thumbnail")?),
             is_live: row.try_get::<Option<i64>, _>("is_live")?.unwrap_or(0) != 0,
@@ -309,8 +317,13 @@ async fn load_old_videos(old: &SqlitePool) -> Result<Vec<OldVideo>, CoreError> {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "{}".to_string()),
             first_seen_at: row.try_get::<Option<i64>, _>("first_seen_at")?.unwrap_or(0),
-            last_parsed_at: row.try_get::<Option<i64>, _>("last_parsed_at")?.unwrap_or(0),
-            parsed_count: row.try_get::<Option<i64>, _>("parsed_count")?.unwrap_or(1).max(1),
+            last_parsed_at: row
+                .try_get::<Option<i64>, _>("last_parsed_at")?
+                .unwrap_or(0),
+            parsed_count: row
+                .try_get::<Option<i64>, _>("parsed_count")?
+                .unwrap_or(1)
+                .max(1),
         });
     }
     Ok(out)
@@ -490,10 +503,7 @@ fn json_u64(value: Option<&Value>, key: &str) -> Option<u64> {
 }
 
 fn json_f64(value: Option<&Value>, key: &str) -> Option<f64> {
-    value?
-        .get(key)?
-        .as_f64()
-        .filter(|v| v.is_finite())
+    value?.get(key)?.as_f64().filter(|v| v.is_finite())
 }
 
 fn json_bool(value: Option<&Value>, key: &str) -> Option<bool> {
@@ -502,10 +512,7 @@ fn json_bool(value: Option<&Value>, key: &str) -> Option<bool> {
 
 fn legacy_format_options(raw: Option<&Value>) -> Vec<FormatOption> {
     let mut formats = Vec::new();
-    if let Some(list) = raw
-        .and_then(|v| v.get("formats"))
-        .and_then(Value::as_array)
-    {
+    if let Some(list) = raw.and_then(|v| v.get("formats")).and_then(Value::as_array) {
         for (index, item) in list.iter().enumerate() {
             let format_id = item
                 .get("format_id")
@@ -540,7 +547,12 @@ fn legacy_format_options(raw: Option<&Value>) -> Vec<FormatOption> {
                 .or_else(|| item.get("filesize_approx").and_then(Value::as_u64))
                 .filter(|size| *size > 0);
             let kind_old = item.get("kind").and_then(Value::as_str).unwrap_or("");
-            let kind = if kind_old == "audio" { "audio" } else { "video" }.to_string();
+            let kind = if kind_old == "audio" {
+                "audio"
+            } else {
+                "video"
+            }
+            .to_string();
             let key = format_id
                 .clone()
                 .unwrap_or_else(|| format!("legacy-format-{}", index + 1));
@@ -594,11 +606,7 @@ fn legacy_format_options(raw: Option<&Value>) -> Vec<FormatOption> {
     formats
 }
 
-fn convert_legacy_info(
-    raw: Option<&str>,
-    video: Option<&OldVideo>,
-    url: &str,
-) -> Option<String> {
+fn convert_legacy_info(raw: Option<&str>, video: Option<&OldVideo>, url: &str) -> Option<String> {
     let parsed = raw.and_then(|text| serde_json::from_str::<Value>(text).ok());
     if parsed.is_none() && video.is_none() {
         return None;
@@ -607,33 +615,40 @@ fn convert_legacy_info(
     let title = json_str(value, "title")
         .or_else(|| video.map(|v| v.title.clone()).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "未命名视频".to_string());
-    let uploader = json_str(value, "uploader")
-        .or_else(|| video.and_then(|v| v.uploader.clone()));
+    let uploader = json_str(value, "uploader").or_else(|| video.and_then(|v| v.uploader.clone()));
     let extractor = json_str(value, "extractor")
         .or_else(|| video.map(|v| v.extractor.clone()).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "unknown".to_string());
     let source_id = json_str(value, "id")
         .or_else(|| video.map(|v| v.source_id.clone()).filter(|s| !s.is_empty()))
         .unwrap_or_default();
-    let thumbnail_url = json_str(value, "thumbnail")
-        .or_else(|| video.and_then(|v| v.thumbnail.clone()));
+    let thumbnail_url =
+        json_str(value, "thumbnail").or_else(|| video.and_then(|v| v.thumbnail.clone()));
     let duration_secs = json_f64(value, "duration")
         .filter(|v| *v > 0.0)
         .or_else(|| video.and_then(|v| v.duration));
-    let upload_date = json_str(value, "upload_date")
-        .or_else(|| video.and_then(|v| v.upload_date.clone()));
-    let view_count = json_u64(value, "view_count")
-        .or_else(|| video.and_then(|v| v.view_count).filter(|v| *v > 0).map(|v| v as u64));
+    let upload_date =
+        json_str(value, "upload_date").or_else(|| video.and_then(|v| v.upload_date.clone()));
+    let view_count = json_u64(value, "view_count").or_else(|| {
+        video
+            .and_then(|v| v.view_count)
+            .filter(|v| *v > 0)
+            .map(|v| v as u64)
+    });
     let description = {
         let from_json = json_str(value, "description");
         let from_video = video.and_then(|v| v.description.clone());
         let chosen = from_json.or(from_video);
         chosen.map(|d| d.chars().take(1400).collect::<String>())
     };
-    let is_live = json_bool(value, "is_live")
-        .unwrap_or_else(|| video.map(|v| v.is_live).unwrap_or(false));
+    let is_live =
+        json_bool(value, "is_live").unwrap_or_else(|| video.map(|v| v.is_live).unwrap_or(false));
     let webpage_url = json_str(value, "webpage_url")
-        .or_else(|| video.map(|v| v.webpage_url.clone()).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            video
+                .map(|v| v.webpage_url.clone())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| url.to_string());
     let formats = legacy_format_options(value);
     let suggested_stem = build_output_stem(uploader.as_deref(), &title, &source_id);
@@ -651,6 +666,7 @@ fn convert_legacy_info(
         webpage_url,
         formats,
         suggested_stem,
+        engine: "yt-dlp".to_string(),
     };
     serde_json::to_string(&info).ok()
 }
@@ -716,7 +732,11 @@ async fn import_into_transaction(
         } else {
             let formats_count = serde_json::from_str::<Value>(&video.metadata_json)
                 .ok()
-                .and_then(|v| v.get("formats").and_then(Value::as_array).map(|a| a.len() as i64))
+                .and_then(|v| {
+                    v.get("formats")
+                        .and_then(Value::as_array)
+                        .map(|a| a.len() as i64)
+                })
                 .unwrap_or(0);
             let webpage_url = if video.webpage_url.is_empty() {
                 String::new()
@@ -731,7 +751,11 @@ async fn import_into_transaction(
             )
             .bind(&extractor)
             .bind(&source_id)
-            .bind(if video.title.is_empty() { "未命名视频" } else { &video.title })
+            .bind(if video.title.is_empty() {
+                "未命名视频"
+            } else {
+                &video.title
+            })
             .bind(video.uploader.as_deref())
             .bind(video.duration)
             .bind(video.upload_date.as_deref())
@@ -774,15 +798,14 @@ async fn import_into_transaction(
                 .clone()
                 .filter(|c| !c.trim().is_empty())
                 .unwrap_or_else(|| tag_color(&key).to_string());
-            let inserted = sqlx::query(
-                "INSERT INTO tags(name, key, color, created_at) VALUES (?, ?, ?, ?)",
-            )
-            .bind(&display)
-            .bind(&key)
-            .bind(&color)
-            .bind(tag.created_at.unwrap_or_else(now_ms))
-            .execute(&mut **tx)
-            .await?;
+            let inserted =
+                sqlx::query("INSERT INTO tags(name, key, color, created_at) VALUES (?, ?, ?, ?)")
+                    .bind(&display)
+                    .bind(&key)
+                    .bind(&color)
+                    .bind(tag.created_at.unwrap_or_else(now_ms))
+                    .execute(&mut **tx)
+                    .await?;
             summary.tags += 1;
             inserted.last_insert_rowid()
         };
@@ -792,10 +815,11 @@ async fn import_into_transaction(
     }
 
     let mut source_by_parse: HashMap<String, String> = HashMap::new();
-    let mut max_queue_seq: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM parse_items")
-        .fetch_one(&mut **tx)
-        .await
-        .unwrap_or(0);
+    let mut max_queue_seq: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM parse_items")
+            .fetch_one(&mut **tx)
+            .await
+            .unwrap_or(0);
 
     for parse in parses {
         if parse.id.is_empty() {
@@ -875,7 +899,11 @@ async fn import_into_transaction(
         let source_id = video
             .map(|v| v.source_id.clone())
             .filter(|s| !s.is_empty())
-            .or_else(|| item.parse_id.as_deref().and_then(|id| source_by_parse.get(id).cloned()))
+            .or_else(|| {
+                item.parse_id
+                    .as_deref()
+                    .and_then(|id| source_by_parse.get(id).cloned())
+            })
             .or_else(|| {
                 source_from_filenames(&[
                     item.file_name.as_deref(),
@@ -914,9 +942,7 @@ async fn import_into_transaction(
             .as_deref()
             .and_then(file_stem_of)
             .or_else(|| file_rel.as_deref().and_then(file_stem_of))
-            .unwrap_or_else(|| {
-                build_output_stem(uploader_for_stem.as_deref(), &title, &source_id)
-            });
+            .unwrap_or_else(|| build_output_stem(uploader_for_stem.as_deref(), &title, &source_id));
         let status = match item.status.as_str() {
             "done" | "error" | "canceled" => item.status.as_str(),
             _ => "error",
@@ -925,10 +951,7 @@ async fn import_into_transaction(
             .finished_at
             .or(item.archived_at)
             .unwrap_or(if created_at > 0 { created_at } else { now_ms() });
-        let archived_at = item
-            .archived_at
-            .or(item.finished_at)
-            .unwrap_or(updated_at);
+        let archived_at = item.archived_at.or(item.finished_at).unwrap_or(updated_at);
         let download_dir = item.dir.clone().unwrap_or_default();
         let page_url = video
             .map(|v| v.webpage_url.clone())
@@ -992,8 +1015,8 @@ async fn import_into_transaction(
         };
         let file_key = link.file_key.replace('\\', "/").to_lowercase();
         let result = sqlx::query(
-            "INSERT OR IGNORE INTO file_links(file_key, video_id, file_rel, created_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO file_links(root_id,file_key, video_id, file_rel, created_at) \
+             VALUES ((SELECT id FROM active_root),?, ?, ?, ?)",
         )
         .bind(&file_key)
         .bind(video_id)
@@ -1013,8 +1036,8 @@ async fn import_into_transaction(
         };
         let file_key = link.file_key.replace('\\', "/").to_lowercase();
         let result = sqlx::query(
-            "INSERT OR IGNORE INTO file_tags(file_key, tag_id, file_rel, created_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO file_tags(root_id,file_key, tag_id, file_rel, created_at) \
+             VALUES ((SELECT id FROM active_root),?, ?, ?, ?)",
         )
         .bind(&file_key)
         .bind(tag_id)
@@ -1110,11 +1133,10 @@ pub async fn maybe_auto_import_legacy(
     pool: &SqlitePool,
     config: &CoreConfig,
 ) -> Result<Option<LegacyImportSummary>, CoreError> {
-    let done: Option<String> =
-        sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
-            .bind(LEGACY_IMPORT_MARKER)
-            .fetch_optional(pool)
-            .await?;
+    let done: Option<String> = sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
+        .bind(LEGACY_IMPORT_MARKER)
+        .fetch_optional(pool)
+        .await?;
     if done.is_some() {
         return Ok(None);
     }
@@ -1247,7 +1269,10 @@ mod tests {
         config.auto_import_legacy = true;
         config.legacy_db_path = Some(legacy.clone());
         let pool = db::connect(&config).await.unwrap();
-        let first = maybe_auto_import_legacy(&pool, &config).await.unwrap().unwrap();
+        let first = maybe_auto_import_legacy(&pool, &config)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(first.videos, 1);
         assert_eq!(first.parse_items, 1);
         assert_eq!(first.download_history, 1);
@@ -1256,14 +1281,16 @@ mod tests {
         assert_eq!(first.file_tags, 1);
 
         let second = maybe_auto_import_legacy(&pool, &config).await.unwrap();
-        assert!(second.is_none(), "marker prevents re-importing cleared rows");
+        assert!(
+            second.is_none(),
+            "marker prevents re-importing cleared rows"
+        );
 
-        let info_json: String = sqlx::query_scalar(
-            "SELECT info_json FROM parse_items WHERE id = 'p-old'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let info_json: String =
+            sqlx::query_scalar("SELECT info_json FROM parse_items WHERE id = 'p-old'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         let info: ParsedInfo = serde_json::from_str(&info_json).unwrap();
         assert_eq!(info.title, "Legacy title");
         assert_eq!(info.source_id, "abc123");
@@ -1279,10 +1306,11 @@ mod tests {
         .unwrap();
         assert_eq!(linked_name, "Legacy title");
 
-        let status: String = sqlx::query_scalar("SELECT status FROM parse_items WHERE id = 'p-old'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM parse_items WHERE id = 'p-old'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(status, "ready");
 
         pool.close().await;
@@ -1303,11 +1331,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found, std::fs::canonicalize(&root_a).unwrap());
-        assert!(pick_root_with_legacy_files(
-            &[root_b],
-            &["software/videos/file.mp4".to_string()]
-        )
-        .is_none());
+        assert!(
+            pick_root_with_legacy_files(&[root_b], &["software/videos/file.mp4".to_string()])
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&temp);
     }
 }

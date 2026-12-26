@@ -1,0 +1,34 @@
+name: Quality
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: pnpm install --frozen-lockfile
+      - name: Prepare desktop test resource
+        shell: bash
+        run: |
+          cargo build --locked -p meridian-core --bin meridian-fake-ytdlp
+          suffix=""
+          if [ "$RUNNER_OS" = "Windows" ]; then suffix=".exe"; fi
+          mkdir -p resources/bin
+          cp "target/debug/meridian-fake-ytdlp$suffix" "resources/bin/yt-dlp$suffix"
+      - run: pnpm test:all
+      - name: Check release asset embedding
+        run: cargo build --locked --release -p meridian-server

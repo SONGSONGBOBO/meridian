@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { api, errorMessage } from '../../../lib/api';
 import { useOutletContext } from 'react-router-dom';
 import { FolderOpen } from 'lucide-react';
 import { toast } from 'sonner';
@@ -36,11 +38,7 @@ interface PickedDownloadDir {
   changedRoot: boolean;
 }
 
-/**
- * Shared download-defaults form used by the downloads popover and the settings
- * page. It only binds to the preference store; persistence to the server is
- * handled by the single `useDownloadDefaultsSync` hook mounted in the shell.
- */
+/** Device preferences are independent of explicitly saved server defaults. */
 export function DownloadDefaultsForm({
   idPrefix = 'download-defaults',
   onRequestDirectoryPicker,
@@ -53,6 +51,8 @@ export function DownloadDefaultsForm({
   const setDownloadDir = usePreferences((state) => state.setDownloadDir);
   const setMaxConcurrent = usePreferences((state) => state.setMaxConcurrent);
   const setFragmentThreads = usePreferences((state) => state.setFragmentThreads);
+  const [saving, setSaving] = useState(false);
+  const queryClient = useQueryClient();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [picking, setPicking] = useState(false);
   const desktop = isDesktop();
@@ -60,6 +60,24 @@ export function DownloadDefaultsForm({
   const normalized = normalizeDownloadDir(downloadDir);
   const dirError = validateDownloadDir(downloadDir);
   const rootName = system?.shareRootName || '共享根目录';
+
+  const saveDefaults = async () => {
+    if (!system?.localAccess || dirError || saving) return;
+    setSaving(true);
+    try {
+      await api.settings.update({
+        maxConcurrentDownloads: maxConcurrent,
+        defaultDownloadDir: normalized,
+        expectedDefaults: [system.maxConcurrentDownloads, system.defaultDownloadDir],
+      });
+      toast.success('服务端下载默认值已更新');
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ['system'] });
+      setSaving(false);
+    }
+  };
 
   const openPicker = async () => {
     if (desktop) {
@@ -157,6 +175,7 @@ export function DownloadDefaultsForm({
             <Label htmlFor={`${idPrefix}-concurrent`}>同时下载数</Label>
             <Select
               id={`${idPrefix}-concurrent`}
+              disabled={!system?.localAccess}
               value={String(maxConcurrent)}
               onValueChange={(value) => setMaxConcurrent(Number(value))}
               options={CONCURRENT_OPTIONS}
@@ -164,7 +183,7 @@ export function DownloadDefaultsForm({
               className="w-full"
             />
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              同时进行的任务上限（1–8）。
+              当前服务端上限为 {system?.maxConcurrentDownloads}，由主机保存后生效。
             </p>
           </div>
           <div className="space-y-1.5">
@@ -182,6 +201,12 @@ export function DownloadDefaultsForm({
             </p>
           </div>
         </div>
+        {system?.localAccess && (
+          <Button size="sm" variant="outline" onClick={() => void saveDefaults()}
+            loading={saving} disabled={!!dirError || (normalized === system.defaultDownloadDir && maxConcurrent === system.maxConcurrentDownloads)}>
+            保存目录和并发数为服务端默认值
+          </Button>
+        )}
       </div>
 
       {!onRequestDirectoryPicker ? (

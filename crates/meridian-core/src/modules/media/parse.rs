@@ -117,7 +117,13 @@ fn as_f64(v: Option<&Value>) -> Option<f64> {
 }
 
 fn as_u64(v: Option<&Value>) -> Option<u64> {
-    as_f64(v).and_then(|n| if n.is_finite() && n >= 0.0 { Some(n as u64) } else { None })
+    as_f64(v).and_then(|n| {
+        if n.is_finite() && n >= 0.0 {
+            Some(n as u64)
+        } else {
+            None
+        }
+    })
 }
 
 fn as_bool(v: Option<&Value>) -> bool {
@@ -250,9 +256,18 @@ fn push_candidate_formats(raw: &Value, formats: &mut Vec<FormatOption>) {
     candidates.sort_by(|a, b| {
         b.height
             .cmp(&a.height)
-            .then_with(|| b.fps.unwrap_or(0.0).partial_cmp(&a.fps.unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.fps
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.fps.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| b.has_audio.cmp(&a.has_audio))
-            .then_with(|| b.tbr.partial_cmp(&a.tbr).unwrap_or(std::cmp::Ordering::Equal))
+            .then_with(|| {
+                b.tbr
+                    .partial_cmp(&a.tbr)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| b.filesize.unwrap_or(0).cmp(&a.filesize.unwrap_or(0)))
     });
     let mut seen = std::collections::HashSet::new();
@@ -419,11 +434,9 @@ pub fn parse_info_from_raw(raw: &Value, fallback_url: &str) -> Result<ParsedInfo
     let view_count = as_u64(raw.get("view_count"));
     let description = as_string(raw.get("description")).map(|d| truncate_chars(&d, 1400));
     let thumbnail_url = as_string(raw.get("thumbnail")).or_else(|| {
-        raw.get("thumbnails").and_then(Value::as_array).and_then(|list| {
-            list.iter()
-                .rev()
-                .find_map(|t| as_string(t.get("url")))
-        })
+        raw.get("thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().rev().find_map(|t| as_string(t.get("url"))))
     });
     let is_live = as_bool(raw.get("is_live"))
         || matches!(
@@ -487,11 +500,431 @@ pub fn parse_info_from_raw(raw: &Value, fallback_url: &str) -> Result<ParsedInfo
         webpage_url,
         formats,
         suggested_stem,
+        engine: "yt-dlp".to_string(),
     })
 }
 
-pub fn choose_format<'a>(info: &'a ParsedInfo, key: Option<&str>) -> Result<&'a FormatOption, CoreError> {
-    let wanted = key.filter(|k| !k.trim().is_empty()).unwrap_or(FORMAT_BEST_MP4);
+fn host_from_url(raw_url: &str) -> String {
+    url::Url::parse(raw_url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_else(|| "web".to_string())
+}
+
+fn text_looks_like_id(segment: &str) -> bool {
+    let len = segment.chars().count();
+    (4..=64).contains(&len)
+        && (segment.starts_with("BV")
+            || (len >= 8
+                && segment
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
+}
+
+/// Deterministic source id for engines that do not provide one (Lux / You-Get).
+pub fn derive_source_id(raw_url: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(raw_url) {
+        for key in [
+            "v", "id", "bvid", "aid", "aweme_id", "modal_id", "vid", "item_id", "video_id",
+            "vid_id",
+        ] {
+            if let Some((_, value)) = parsed
+                .query_pairs()
+                .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            {
+                let value = value.trim();
+                if !value.is_empty() && value.chars().count() <= 80 {
+                    return value.chars().take(64).collect();
+                }
+            }
+        }
+        if let Some(mut segments) = parsed.path_segments() {
+            if let Some(last) = segments.rfind(|part| !part.is_empty()) {
+                let stem = last.split('.').next().unwrap_or(last);
+                if text_looks_like_id(stem) {
+                    return stem.chars().take(64).collect();
+                }
+            }
+        }
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in raw_url.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("url-{hash:016x}")
+}
+
+fn parse_height_from_text(text: &str) -> Option<u32> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        if !chars[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len() && chars[index].is_ascii_digit() {
+            index += 1;
+        }
+        let number: String = chars[start..index].iter().collect();
+        let mut probe = index;
+        while probe < chars.len() && chars[probe].is_whitespace() {
+            probe += 1;
+        }
+        if probe < chars.len() && matches!(chars[probe], 'p' | 'P') {
+            if let Ok(height) = number.parse::<u32>() {
+                if (144..=8640).contains(&height) {
+                    return Some(height);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_ext(raw: Option<String>, fallback: &str) -> String {
+    let mut ext = raw
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if let Some(last) = ext.rsplit('/').next() {
+        ext = last.to_string();
+    }
+    ext.retain(|ch| ch.is_ascii_alphanumeric());
+    if ext.is_empty() || ext.len() > 8 {
+        fallback.to_string()
+    } else {
+        ext
+    }
+}
+
+fn safe_format_key(id: &str, index: usize) -> String {
+    let cleaned: String = id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(24)
+        .collect();
+    if cleaned.is_empty() {
+        format!("stream-{index}")
+    } else {
+        cleaned
+    }
+}
+
+struct ExtractedStream {
+    id: String,
+    label: String,
+    ext: String,
+    kind: String,
+    height: Option<u32>,
+    filesize: Option<u64>,
+    selector: String,
+    needs_merge: bool,
+}
+
+fn build_engine_formats(
+    prefix: &str,
+    engine_label: &str,
+    mut streams: Vec<ExtractedStream>,
+) -> Vec<FormatOption> {
+    streams.sort_by(|a, b| {
+        b.height
+            .unwrap_or(0)
+            .cmp(&a.height.unwrap_or(0))
+            .then_with(|| b.filesize.unwrap_or(0).cmp(&a.filesize.unwrap_or(0)))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    let mut formats = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for stream in streams {
+        let dedupe = (
+            stream.height,
+            stream.ext.clone(),
+            stream.kind.clone(),
+            stream.label.to_lowercase(),
+        );
+        if !seen.insert(dedupe) {
+            continue;
+        }
+        let suffix = if stream.id.is_empty() {
+            "default".to_string()
+        } else {
+            safe_format_key(&stream.id, formats.len())
+        };
+        let key = format!("{prefix}-{suffix}");
+        if formats.iter().any(|f: &FormatOption| f.key == key) {
+            continue;
+        }
+        let label_mid = stream.label.trim();
+        let label = if label_mid.is_empty() {
+            format!("{} · {}", engine_label, stream.ext.to_uppercase())
+        } else if label_mid
+            .to_lowercase()
+            .contains(&stream.ext.to_lowercase())
+        {
+            label_mid.to_string()
+        } else {
+            format!("{} · {}", label_mid, stream.ext.to_uppercase())
+        };
+        let mut detail = vec![format!("{engine_label} 引擎")];
+        if stream.needs_merge {
+            detail.push("多段自动合并".to_string());
+        }
+        if let Some(size) = stream.filesize {
+            detail.push(format!("约 {}", human_size(size)));
+        }
+        let ext = Some(stream.ext.clone());
+        formats.push(FormatOption {
+            key,
+            label,
+            detail: detail.join(" · "),
+            selector: stream.selector,
+            merge_ext: ext.clone(),
+            ext,
+            kind: stream.kind,
+            height: stream.height,
+            fps: None,
+            filesize: stream.filesize,
+            needs_merge: stream.needs_merge,
+        });
+        if formats.len() >= 8 {
+            break;
+        }
+    }
+    formats
+}
+
+/// Normalize Lux's `-j` JSON output (streams -> parts/urls).
+pub fn parse_lux_info(raw: &Value, fallback_url: &str) -> Result<ParsedInfo, String> {
+    let raw_type = as_string(raw.get("type"))
+        .unwrap_or_else(|| "video".to_string())
+        .to_lowercase();
+    if raw_type == "image" {
+        return Err("Lux 图片/图集链接暂不支持进入单文件下载队列".to_string());
+    }
+    let title = as_string(raw.get("title")).unwrap_or_else(|| "未命名视频".to_string());
+    let webpage_url = as_string(raw.get("url")).unwrap_or_else(|| fallback_url.to_string());
+    let source_id = derive_source_id(&webpage_url);
+    let host = host_from_url(fallback_url);
+    let mut streams = Vec::new();
+    if let Some(map) = raw.get("streams").and_then(Value::as_object) {
+        for (map_id, stream) in map {
+            if !stream.is_object() {
+                continue;
+            }
+            let id = as_string(stream.get("id"))
+                .or_else(|| (!map_id.trim().is_empty()).then(|| map_id.clone()))
+                .unwrap_or_default();
+            if id.is_empty() {
+                continue;
+            }
+            let quality = as_string(stream.get("quality")).unwrap_or_else(|| id.clone());
+            let parts = stream
+                .get("parts")
+                .or_else(|| stream.get("urls"))
+                .and_then(Value::as_array);
+            let parts_len = parts.map(Vec::len).unwrap_or(0);
+            let mut size = as_u64(stream.get("size"));
+            let mut part_size_sum = 0u64;
+            let mut part_ext = None;
+            let mut has_size = false;
+            if let Some(parts) = parts {
+                for part in parts {
+                    if let Some(part_ext_value) = as_string(part.get("ext")) {
+                        if part_ext.is_none() {
+                            part_ext = Some(part_ext_value);
+                        }
+                    }
+                    if let Some(part_size) = as_u64(part.get("size")) {
+                        part_size_sum = part_size_sum.saturating_add(part_size);
+                        has_size = true;
+                    }
+                }
+            }
+            if size.is_none() && has_size {
+                size = Some(part_size_sum);
+            }
+            let ext = normalize_ext(
+                as_string(stream.get("ext")).or(part_ext),
+                if raw_type == "audio" { "m4a" } else { "mp4" },
+            );
+            if IMAGE_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            let kind = if raw_type == "audio" || AUDIO_EXTS.contains(&ext.as_str()) {
+                "audio".to_string()
+            } else {
+                "video".to_string()
+            };
+            let height = parse_height_from_text(&quality);
+            let needs_merge =
+                parts_len > 1 || as_bool(stream.get("need_mux")) || as_bool(stream.get("NeedMux"));
+            streams.push(ExtractedStream {
+                id: id.clone(),
+                label: quality,
+                ext,
+                kind,
+                height,
+                filesize: size,
+                selector: id,
+                needs_merge,
+            });
+        }
+    }
+    let formats = build_engine_formats("lux", "Lux", streams);
+    if formats.is_empty() {
+        return Err("Lux 未返回可用的视频/音频流".to_string());
+    }
+    let thumbnail_url = as_string(raw.get("thumbnail")).or_else(|| {
+        raw.get("thumbnails")
+            .and_then(Value::as_array)
+            .and_then(|list| list.last())
+            .and_then(|item| as_string(item.get("url")))
+    });
+    let duration = as_f64(raw.get("duration")).filter(|d| d.is_finite() && *d > 0.0);
+    Ok(ParsedInfo {
+        title: title.clone(),
+        uploader: as_string(raw.get("uploader")),
+        extractor: format!("lux:{host}"),
+        source_id: source_id.clone(),
+        thumbnail_url,
+        duration_secs: duration,
+        upload_date: as_string(raw.get("upload_date")),
+        view_count: as_u64(raw.get("view_count")),
+        description: as_string(raw.get("description")).map(|text| truncate_chars(&text, 1400)),
+        is_live: false,
+        webpage_url,
+        formats,
+        suggested_stem: build_output_stem(None, &title, &source_id),
+        engine: "lux".to_string(),
+    })
+}
+
+/// Normalize You-Get's `--json` output (streams map/array with src/container/size).
+pub fn parse_youget_info(raw: &Value, fallback_url: &str) -> Result<ParsedInfo, String> {
+    let title = as_string(raw.get("title")).unwrap_or_else(|| "未命名视频".to_string());
+    let webpage_url = as_string(raw.get("url")).unwrap_or_else(|| fallback_url.to_string());
+    let source_id = derive_source_id(&webpage_url);
+    let host = host_from_url(fallback_url);
+    let mut streams = Vec::new();
+    let mut push_stream = |id_hint: &str, stream: &Value| {
+        if !stream.is_object() {
+            return;
+        }
+        let ext = normalize_ext(
+            as_string(stream.get("container")).or_else(|| as_string(stream.get("ext"))),
+            "mp4",
+        );
+        if IMAGE_EXTS.contains(&ext.as_str()) || ext == "m3u8" || ext == "mpd" {
+            return;
+        }
+        let quality = as_string(stream.get("quality"))
+            .or_else(|| as_string(stream.get("video_profile")))
+            .filter(|value| !value.trim().is_empty() && !value.starts_with("__"))
+            .unwrap_or_else(|| "最佳画质".to_string());
+        let mut needs_merge = false;
+        let src = stream.get("src").or_else(|| stream.get("urls"));
+        if let Some(Value::Array(parts)) = src {
+            if parts.iter().any(|part| part.is_array()) {
+                needs_merge = true;
+            }
+        }
+        let kind = if AUDIO_EXTS.contains(&ext.as_str()) {
+            "audio".to_string()
+        } else {
+            "video".to_string()
+        };
+        let id = id_hint.trim();
+        let is_default = id.is_empty() || id == "__default__";
+        let selector = if is_default {
+            String::new()
+        } else {
+            id.to_string()
+        };
+        streams.push(ExtractedStream {
+            id: if is_default {
+                "default".to_string()
+            } else {
+                id.to_string()
+            },
+            label: quality.clone(),
+            ext,
+            kind,
+            height: parse_height_from_text(&quality),
+            filesize: as_u64(stream.get("size")),
+            selector,
+            needs_merge,
+        });
+    };
+    match raw.get("streams") {
+        Some(Value::Object(map)) => {
+            for (id, stream) in map {
+                push_stream(id, stream);
+            }
+        }
+        Some(Value::Array(list)) => {
+            for (index, stream) in list.iter().enumerate() {
+                let id = as_string(stream.get("id"))
+                    .or_else(|| as_string(stream.get("format_id")))
+                    .unwrap_or_else(|| index.to_string());
+                push_stream(&id, stream);
+            }
+        }
+        _ => {}
+    }
+    let formats = build_engine_formats("you-get", "You-Get", streams);
+    if formats.is_empty() {
+        return Err("You-Get 未返回可用的视频/音频流".to_string());
+    }
+    Ok(ParsedInfo {
+        title: title.clone(),
+        uploader: None,
+        extractor: format!("you-get:{host}"),
+        source_id: source_id.clone(),
+        thumbnail_url: as_string(raw.get("thumbnail")),
+        duration_secs: as_f64(raw.get("duration")).filter(|d| d.is_finite() && *d > 0.0),
+        upload_date: None,
+        view_count: None,
+        description: None,
+        is_live: false,
+        webpage_url,
+        formats,
+        suggested_stem: build_output_stem(None, &title, &source_id),
+        engine: "you-get".to_string(),
+    })
+}
+
+/// Media category for fallback-engine results (which use non-yt-dlp JSON).
+pub fn classify_fallback_kind(engine: &str, raw: &Value, info: &ParsedInfo) -> &'static str {
+    if engine == "lux" {
+        return match as_string(raw.get("type")).as_deref() {
+            Some("image") => "image",
+            Some("audio") => "audio",
+            _ => "video",
+        };
+    }
+    if !info.formats.is_empty() && info.formats.iter().all(|format| format.kind == "audio") {
+        "audio"
+    } else {
+        "video"
+    }
+}
+
+pub fn choose_format<'a>(
+    info: &'a ParsedInfo,
+    key: Option<&str>,
+) -> Result<&'a FormatOption, CoreError> {
+    let wanted = key
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(FORMAT_BEST_MP4);
     info.formats
         .iter()
         .find(|f| f.key == wanted)
@@ -581,5 +1014,112 @@ mod tests {
         });
         assert_eq!(classify_media_kind(&other), "other");
         assert_eq!(classify_media_kind(&json!({})), "video");
+    }
+
+    #[test]
+    fn lux_json_builds_engine_formats_and_kind() {
+        let raw = json!({
+            "url": "https://www.bilibili.com/video/BV1demo1234",
+            "site": "哔哩哔哩 bilibili.com",
+            "title": "Lux Demo",
+            "type": "video",
+            "streams": {
+                "64": {
+                    "id": "64",
+                    "quality": "高清 720P",
+                    "size": 800000,
+                    "ext": "mp4",
+                    "parts": [{"url": "https://example.invalid/720.mp4", "size": 800000, "ext": "mp4"}]
+                },
+                "80": {
+                    "id": "80",
+                    "quality": "高清 1080P",
+                    "ext": "mp4",
+                    "parts": [
+                        {"url": "https://example.invalid/1080-1.mp4", "size": 600000, "ext": "mp4"},
+                        {"url": "https://example.invalid/1080-2.mp4", "size": 600000, "ext": "mp4"}
+                    ]
+                }
+            }
+        });
+        let info = parse_lux_info(&raw, "https://www.bilibili.com/video/BV1demo1234").unwrap();
+        assert_eq!(info.engine, "lux");
+        assert_eq!(info.source_id, "BV1demo1234");
+        assert_eq!(info.extractor, "lux:www.bilibili.com");
+        assert_eq!(info.formats.len(), 2);
+        assert_eq!(info.formats[0].selector, "80");
+        assert_eq!(info.formats[0].height, Some(1080));
+        assert_eq!(info.formats[0].filesize, Some(1200000));
+        assert!(info.formats[0].needs_merge);
+        assert_eq!(classify_fallback_kind("lux", &raw, &info), "video");
+        assert_eq!(
+            classify_fallback_kind("lux", &json!({"type": "audio"}), &info),
+            "audio"
+        );
+        assert!(parse_lux_info(
+            &json!({"type": "image", "title": "pics", "streams": {}}),
+            "https://example.com/photos"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn youget_json_builds_engine_formats_with_default_and_stream_ids() {
+        let raw = json!({
+            "url": "https://v.qq.com/x/page/demo123456.html",
+            "title": "YouGet Demo",
+            "site": "腾讯视频",
+            "streams": {
+                "__default__": {
+                    "container": "mp4",
+                    "size": 600000,
+                    "src": ["https://example.invalid/default.mp4"],
+                    "video_profile": "__default__"
+                },
+                "1080": {
+                    "container": "mp4",
+                    "size": 900000,
+                    "quality": "1080P",
+                    "src": ["https://example.invalid/1080.mp4"]
+                }
+            }
+        });
+        let info = parse_youget_info(&raw, "https://v.qq.com/x/page/demo123456.html").unwrap();
+        assert_eq!(info.engine, "you-get");
+        assert_eq!(info.formats.len(), 2);
+        assert_eq!(info.formats[0].selector, "1080");
+        assert_eq!(info.formats[0].height, Some(1080));
+        let default = info
+            .formats
+            .iter()
+            .find(|format| format.key == "you-get-default")
+            .unwrap();
+        assert_eq!(default.selector, "");
+        assert_eq!(classify_fallback_kind("you-get", &raw, &info), "video");
+        let audio_only = json!({
+            "title": "Audio",
+            "streams": {"__default__": {"container": "mp3", "src": "https://example.invalid/a.mp3"}}
+        });
+        let audio_info = parse_youget_info(&audio_only, "https://example.com/a").unwrap();
+        assert_eq!(
+            classify_fallback_kind("you-get", &audio_only, &audio_info),
+            "audio"
+        );
+    }
+
+    #[test]
+    fn derives_stable_source_ids_for_fallback_engines() {
+        assert_eq!(
+            derive_source_id("https://www.youtube.com/watch?v=abc123XYZ_-"),
+            "abc123XYZ_-"
+        );
+        assert_eq!(
+            derive_source_id("https://www.bilibili.com/video/BV1xx411c7mD"),
+            "BV1xx411c7mD"
+        );
+        let first = derive_source_id("https://example.com/share/xyz");
+        let second = derive_source_id("https://example.com/share/xyz");
+        assert_eq!(first, second);
+        assert!(first.starts_with("url-"));
     }
 }

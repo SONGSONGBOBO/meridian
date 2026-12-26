@@ -14,6 +14,8 @@ pub(crate) struct LibraryQuery {
     #[serde(default)]
     q: Option<String>,
     #[serde(default)]
+    overview: bool,
+    #[serde(default)]
     uploader: Option<String>,
     #[serde(default)]
     extractor: Option<String>,
@@ -37,11 +39,30 @@ pub(crate) async fn list_library(
                 query.uploader.as_deref(),
                 query.extractor.as_deref(),
                 query.category.as_deref(),
-                query.limit.unwrap_or(24),
+                if query.overview {
+                    0
+                } else {
+                    query.limit.unwrap_or(24).max(1)
+                },
                 query.offset.unwrap_or(0),
             )
             .await?,
     ))
+}
+
+pub(crate) async fn scan_library(State(state): State<AppState>) -> ApiResult<LibraryScanResult> {
+    Ok(Json(state.service.scan_library().await?))
+}
+
+pub(crate) async fn get_library(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<LibraryItem> {
+    let video_id = id
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| ApiError(CoreError::bad_request("无效的资料档案 ID")))?;
+    Ok(Json(state.service.get_library_item(video_id).await?))
 }
 
 pub(crate) async fn video_thumbnail(

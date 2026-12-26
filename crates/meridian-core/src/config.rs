@@ -25,6 +25,13 @@ pub struct CoreConfig {
     pub yt_dlp_path: Option<PathBuf>,
     pub ffmpeg_path: Option<PathBuf>,
     pub ffprobe_path: Option<PathBuf>,
+    /// Optional fallback parsing/download engines. When absent they are
+    /// discovered from PATH / managed tool directories just like yt-dlp.
+    pub lux_path: Option<PathBuf>,
+    pub you_get_path: Option<PathBuf>,
+    /// Additional yt-dlp plugin directories (community extractor rules).
+    /// `<data-dir>/yt-dlp-plugins` is always included when it exists.
+    pub yt_dlp_plugin_dirs: Vec<PathBuf>,
     /// Explicit legacy `lan-files` SQLite database to import once.
     pub legacy_db_path: Option<PathBuf>,
     /// When true, look for a legacy `lan-files` database in well-known user
@@ -48,6 +55,9 @@ impl CoreConfig {
             yt_dlp_path: None,
             ffmpeg_path: None,
             ffprobe_path: None,
+            lux_path: None,
+            you_get_path: None,
+            yt_dlp_plugin_dirs: Vec::new(),
             legacy_db_path: None,
             auto_import_legacy: false,
         }

@@ -33,11 +33,124 @@ pub struct SharedRootInput {
     pub path: String,
 }
 
+/// Authenticated caller identity injected by the HTTP middleware.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientIdentity {
+    pub device_id: Option<String>,
+    pub name: String,
+    pub local: bool,
+}
+
+impl Default for ClientIdentity {
+    fn default() -> Self {
+        Self {
+            device_id: None,
+            name: "其他设备".to_string(),
+            local: false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard history and cross-device sharing
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItem {
+    pub id: String,
+    /// text | link
+    pub kind: String,
+    pub text: String,
+    pub content_hash: String,
+    pub source_device_id: Option<String>,
+    pub source_name: String,
+    /// Whether other authorized devices may read this item.
+    pub shared: bool,
+    pub pinned: bool,
+    pub created_at: Millis,
+    pub updated_at: Millis,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardSettings {
+    pub sharing_enabled: bool,
+    pub auto_capture: bool,
+    pub max_items: u32,
+    /// 0 means never expire automatically.
+    pub retention_days: u32,
+}
+
+impl Default for ClipboardSettings {
+    fn default() -> Self {
+        Self {
+            sharing_enabled: false,
+            auto_capture: true,
+            max_items: 200,
+            retention_days: 30,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardList {
+    pub items: Vec<ClipboardItem>,
+    pub total: u32,
+    pub settings: ClipboardSettings,
+    pub local_access: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardState {
+    pub settings: ClipboardSettings,
+    pub local_access: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardCreateRequest {
+    pub text: String,
+    #[serde(default)]
+    pub shared: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardUpdateRequest {
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub shared: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardSettingsPatch {
+    #[serde(default)]
+    pub sharing_enabled: Option<bool>,
+    #[serde(default)]
+    pub auto_capture: Option<bool>,
+    #[serde(default)]
+    pub max_items: Option<u32>,
+    #[serde(default)]
+    pub retention_days: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardClearResponse {
+    pub removed: u32,
+}
+
 pub fn now_ms() -> Millis {
     chrono::Utc::now().timestamp_millis()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInfo {
     pub name: String,
@@ -46,12 +159,29 @@ pub struct ToolInfo {
     pub version: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    /// Managed yt-dlp plugin directory inside the data directory.
+    pub dir: String,
+    /// All plugin directories currently passed to yt-dlp.
+    pub dirs: Vec<String>,
+    /// Discovered plugin files / packages (display names).
+    pub plugins: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolsInfo {
     pub yt_dlp: ToolInfo,
     pub ffmpeg: ToolInfo,
     pub ffprobe: ToolInfo,
+    #[serde(default)]
+    pub lux: ToolInfo,
+    #[serde(default)]
+    pub you_get: ToolInfo,
+    #[serde(default)]
+    pub plugins: PluginInfo,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,6 +196,9 @@ pub struct ServerMeta {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
+    pub workspace_id: String,
+    #[serde(default)]
+    pub permissions: Option<crate::platform::share::DevicePermissions>,
     pub version: String,
     pub os: String,
     pub arch: String,
@@ -131,6 +264,9 @@ pub struct Breadcrumb {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileListing {
+    pub matched: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_paths: Option<Vec<String>>,
     pub path: String,
     pub parent: Option<String>,
     pub breadcrumbs: Vec<Breadcrumb>,
@@ -139,6 +275,62 @@ pub struct FileListing {
     pub filtered: bool,
     pub sort: String,
     pub root_name: String,
+    /// Whether mutating operations are allowed for this directory (inside a
+    /// managed shared root). Local absolute browsing outside shared roots is
+    /// readable but not writable.
+    #[serde(default)]
+    pub writable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMkdirRequest {
+    #[serde(default)]
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRenameRequest {
+    pub path: String,
+    pub new_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTextWriteRequest {
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub expected_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTextContent {
+    pub version: String,
+    pub path: String,
+    pub content: String,
+    pub size: u64,
+    pub modified_at: Millis,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWriteResponse {
+    pub path: String,
+    pub size: u64,
+    pub modified_at: Millis,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDeleteResponse {
+    pub path: String,
+    pub removed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -238,6 +430,13 @@ pub struct ParsedInfo {
     pub formats: Vec<FormatOption>,
     /// Suggested output stem without extension: "Author - Title [id]".
     pub suggested_stem: String,
+    /// Parsing/download engine: yt-dlp | lux | you-get.
+    #[serde(default = "default_engine")]
+    pub engine: String,
+}
+
+pub fn default_engine() -> String {
+    "yt-dlp".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -322,6 +521,8 @@ pub struct DownloadTask {
     pub format_label: String,
     pub format_selector: String,
     pub merge_ext: Option<String>,
+    #[serde(default = "default_engine")]
+    pub engine: String,
     pub download_dir: String,
     /// jobs: queued | downloading | processing | verifying
     /// history: done | error | canceled
@@ -449,6 +650,20 @@ pub struct LibraryItem {
     pub local_files: Vec<LibraryLocalFile>,
     /// video | image | audio | other
     pub category: String,
+    /// archive (parsed/downloaded metadata) or file (scanned directory file)
+    #[serde(default = "default_library_origin")]
+    pub origin: String,
+    /// Logical file path for scanned directory entries.
+    #[serde(default)]
+    pub file_rel: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+    #[serde(default)]
+    pub file_modified_at: Option<Millis>,
+}
+
+fn default_library_origin() -> String {
+    "archive".to_string()
 }
 
 /// A local file linked to a library archive row through `file_links`.
@@ -486,6 +701,22 @@ pub struct LibraryResponse {
     pub uploaders: Vec<LibraryFacet>,
     pub extractors: Vec<LibraryFacet>,
     pub categories: Vec<LibraryCategoryFacet>,
+    #[serde(default)]
+    pub scanned_files: u32,
+    #[serde(default)]
+    pub last_scanned_at: Option<Millis>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScanResult {
+    pub roots: u32,
+    pub files: u32,
+    pub media_files: u32,
+    pub truncated: bool,
+    pub scanned_at: Millis,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -499,6 +730,8 @@ pub struct Settings {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
+    #[serde(default)]
+    pub expected_defaults: Option<(u32, String)>,
     pub max_concurrent_downloads: Option<u32>,
     pub default_download_dir: Option<String>,
     pub remote_roots: Option<Vec<SharedRootInput>>,

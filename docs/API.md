@@ -1,12 +1,12 @@
 # Meridian HTTP API
 
-所有 JSON 字段在 HTTP 层使用 **camelCase**。除 `GET /api/health` 与静态前端外，当服务设置 `--token` 时其余 API 需要（桌面端局域网共享服务按已授权设备令牌动态校验，一设备一令牌，见「授权设备」）：
+所有 JSON 字段在 HTTP 层使用 **camelCase**。除 `GET /api/health` 与静态前端外，当服务设置 `--token` 时其余 API 需要（桌面端局域网共享服务按已授权设备令牌动态校验，一设备一令牌，设备/令牌/最近使用时间保存在 SQLite `share_devices` 表，见「授权设备」）：
 
 - `Authorization: Bearer <token>`
 - `X-Meridian-Token: <token>`
 - 仅 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb` 与 `GET /api/events` 额外接受 `?token=<token>`（用于 `<img>/<video>/<iframe>` 与 `EventSource`）；列表、设置和其它所有写请求**不接受**查询令牌，必须使用上方请求头。
 
-**文件系统访问作用域**：文件接口根据连接来源自动区分作用域。来自本机回环地址（`127.0.0.1` / `::1`）的请求为 `local`：既可以继续使用旧的主共享根相对路径（保持标签与文件关联兼容），也可以使用本机绝对路径（Windows `C:/...`、`\\server\share\...`；Unix `/...`）或 `@locations` 访问整台机器的任意路径。来自其他网络地址的请求为 `remote`：拒绝所有本机绝对路径（403），只允许主共享根相对路径、`@locations`（仅列出主共享目录与配置的远程可访问路径）以及 `@root/<id>/<相对路径>`（设置中配置的额外共享路径）；每条路径都会 canonicalize 并校验位于对应根目录内，拒绝 `..` 与符号链接逃逸。嵌入/测试可通过 `ServerOptions.access_mode` 强制 `local` / `remote`。
+**文件系统访问作用域**：文件接口根据连接来源自动区分作用域。来自本机回环地址（`127.0.0.1` / `::1`）的请求为 `local`：既可以继续使用旧的主共享根相对路径（保持标签与文件关联兼容），也可以使用本机绝对路径（Windows `C:/...`、`\\server\share\...`；Unix `/...`）或 `@locations` 访问整台机器的任意路径。来自其他网络地址的请求为 `remote`：拒绝所有本机绝对路径（403），只允许主共享根相对路径、`@locations`（仅列出主共享目录与配置的远程可访问路径）以及 `@root/<id>/<相对路径>`（设置中配置的额外共享路径）；每条路径都会 canonicalize 并校验位于对应根目录内，拒绝 `..` 与符号链接逃逸。嵌入/测试可通过 `ServerOptions.access_mode` 强制 `local` / `remote`。**写操作（增删改）在 local 与 remote 下都只允许发生在主共享根目录与设置中配置的共享路径内**，本机浏览共享根之外保持只读；禁止重命名 / 删除共享根目录本身。
 
 错误统一返回（包括 Axum 提取器失败，如缺少 `q`、查询参数类型不合法或畸形 JSON 请求体）：
 
@@ -27,33 +27,56 @@
 
 错误信封包含 `code`、`message`、`details` 三个字段（`details` 通常为 `null`，仅 `duplicate_detected` 时为最新 `DuplicateReport`）。未设置 `--token` 时仅允许绑定回环地址；非回环绑定无令牌会在启动时被拒绝。数据目录必须位于共享根目录之外。
 
+## 工作区与设备权限
+
+**写入前置条件** 先从 `GET /api/system` 取得 `workspaceId`。对 `/api/files` 及其子路由的写操作、手动扫描、开始下载及重试下载，请加请求头 `X-Meridian-Workspace`，值为打开页面时取得的标识。标识缺失或工作区已变更时返回 409 和 `workspace_changed`。主机重启或切换目录后需重新获取列表并由用户确认操作，不应自动重试旧写入。桌面 LAN 监听器的回环连接也按远程范围处理。
+
+主共享目录下的 `@root` 与 `@locations` 保留给虚拟位置，禁止用它们创建或替换普通条目。原有同名目录通过本机绝对路径读取。
+
+
+设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理与 PATCH 设置要求本机访问。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
+
+`GET /api/files` 支持 `limit`（1–500）与 `offset`。省略 limit 保持全量兼容。返回 total 为原目录数，matched 为筛选后条目数。请求 `navigation=true` 才附加同一排序和筛选下的 previewPaths。资料库 `overview=true` 只返回总数和分类等统计，不展开本地文件。
+
 ## 系统与设置
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查（无需令牌）：`{status,name,version}` |
-| GET | `/api/system` | 版本、OS / 架构、主共享根 / 数据目录、解析并发、默认下载设置、工具状态 `{ytDlp,ffmpeg,ffprobe}`、额外远程可访问路径 `remoteRoots:[{id,name,path}]`、当前请求是否本机 `localAccess`、服务端 `{host,port,lanUrls,tokenRequired}` |
-| POST | `/api/tools/detect` | 重新扫描工具路径（显式配置、环境变量、`<data-dir>/tools/bin`、资源目录、PATH、WinGet）并探测版本；返回最新 `ToolsInfo` 并立即更新运行时（后续解析/下载使用新工具）。需要请求头令牌。 |
+| GET | `/api/system` | 版本、OS / 架构、主共享根 / 数据目录、解析并发、默认下载设置、工具状态 `{ytDlp,ffmpeg,ffprobe,lux,youGet,plugins:{dir,dirs,plugins}}`、额外远程可访问路径 `remoteRoots:[{id,name,path}]`、当前请求是否本机 `localAccess`、服务端 `{host,port,lanUrls,tokenRequired}` |
+| POST | `/api/tools/detect` | 重新扫描工具路径（显式配置、环境变量、`<data-dir>/tools/bin`、资源目录、PATH、WinGet）并探测 yt-dlp / ffmpeg / ffprobe / lux / you-get 版本与插件目录；返回最新 `ToolsInfo` 并立即更新运行时（后续解析/下载使用新工具）。需要请求头令牌。 |
 | POST | `/api/tools/install` | body `{tool}`，`tool` ∈ `yt-dlp` / `ffmpeg`（也接受 `ytdlp` / `ffprobe` / `ffmpeg+ffprobe`，后三者下载 ffmpeg+ffprobe 压缩包）；下载并安装到 `<data-dir>/tools/bin`，立即启用并返回更新后的 `ToolsInfo`。可用 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖下载地址。需要请求头令牌。 |
+
+`ToolInfo`：`{name,available,path,version}`。`lux` / `you-get` 是可选备用解析引擎，不会由 `/api/tools/install` 自动下载：需通过系统包管理器/Python 安装，或用 `MERIDIAN_LUX` / `MERIDIAN_YOU_GET`（以及 `LUX_PATH` / `YOU_GET_PATH`）指定路径；它们可用后自动参与解析回退。
+
+`plugins`：`{dir,dirs,plugins}`。`dir` 为受控目录 `<data-dir>/yt-dlp-plugins`；`dirs` 为当前传给 yt-dlp 的全部插件目录（含 `MERIDIAN_YTDLP_PLUGIN_DIRS`）；`plugins` 为发现的插件包名称列表（规则目录下的 `.zip` / `.whl` / `.egg` 包，或包含 `yt_dlp_plugins` 子目录的插件文件夹；不要把 `yt_dlp_plugins` 直接放在规则目录根下）。解析与下载调用 yt-dlp 时都会追加 `--plugin-dirs <dir>`；插件会以本机权限执行，请只安装可信来源。
 | GET | `/api/overview` | 总览聚合：`share`、`counts`、`completedDownloads`、`completedBytes`、`recentDownloads`、`recentReady`、`weekly`（近 7 天 done/failed/canceled） |
 | GET | `/api/settings` | `{maxConcurrentDownloads, defaultDownloadDir, remoteRoots:[{id,name,path}]}` |
-| PATCH | `/api/settings` | 部分更新上述字段；同时下载数 1–8；`defaultDownloadDir` 为共享根内相对路径（正斜杠存储），`""` 表示共享根目录本身；不限制目录层级（总长度 ≤4096、单段 ≤255；仍拒绝 `..`、绝对路径、盘符/冒号、控制字符、Windows 保留名与结尾点/空格）。`remoteRoots` 仅本机（`local`）请求可修改（远程请求 403），数组元素 `{id?,name?,path}`，`path` 必须为已存在的绝对目录，每项 canonicalize 后不得与主共享根重复、不得包含或位于 `<data-dir>` 内；修改后立即对新的 LAN / 远程请求生效并持久化到 SQLite `settings` 表 |
-| GET | `/api/events` | SSE；事件 `change`，`data: {kind, at}`，kind ∈ `parse, download, history, files, library, settings, refresh`；15 秒 keep-alive |
+| PATCH | `/api/settings` | 部分更新上述字段；同时下载数 1–8；`defaultDownloadDir` 为共享根内相对路径（正斜杠存储），`""` 表示共享根目录本身；不限制目录层级（总长度 ≤4096、单段 ≤255；仍拒绝 `..`、绝对路径、盘符/冒号、控制字符、Windows 保留名与结尾点/空格）。`remoteRoots` 仅本机（`local`）请求可修改（远程请求 403），数组元素 `{id?,name?,path}`，`path` 必须为已存在的绝对目录，每项 canonicalize 后不得与主共享根重复、不得包含或位于 `<data-dir>` 内；修改后立即对新的 LAN / 远程请求生效并持久化到 SQLite `remote_roots` 表（不再以 JSON 值存入 settings；旧 `settings.remote_roots` JSON 在启动时一次性迁移并删除） |
+| GET | `/api/events` | SSE；事件 `change`，`data: {kind, at}`，kind ∈ `parse, download, history, files, library, settings, clipboard, refresh`；15 秒 keep-alive |
 | GET | `/api/system/dirs?path=` | 专用目录浏览（供目录选择器）：支持与文件浏览相同的逻辑路径（主共享根相对路径、`@locations`、`@root/<id>/...`，本机还可传绝对路径）；只返回子目录；返回 `{path,parent,breadcrumbs,entries:[{name,path,modifiedAt}],total,rootName}`，按名称自然排序；不含文件 |
 
 ## 文件
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/files?path=&sort=&tag=&author=` | 列目录；`path` 支持主共享根相对路径（默认 `""`）、`@locations`（位置页）、`@root/<id>/...`（额外共享路径），本机 `local` 请求还支持绝对路径；`sort` ∈ `name-asc, name-desc, mtime-desc, mtime-asc, size-desc, size-asc, type-asc, type-desc`（默认 `name-asc`，非法回退）；`tag` / `author` 同时给出取交集，只筛当前目录顶层文件并隐藏目录；返回 `{path,parent,breadcrumbs,entries,total,filtered,sort,rootName}` |
+| GET | `/api/files?path=&sort=&tag=&author=` | 列目录；`path` 支持主共享根相对路径（默认 `""`）、`@locations`（位置页）、`@root/<id>/...`（额外共享路径），本机 `local` 请求还支持绝对路径；`sort` ∈ `name-asc, name-desc, mtime-desc, mtime-asc, size-desc, size-asc, type-asc, type-desc`（默认 `name-asc`，非法回退）；`tag` / `author` 同时给出取交集，只筛当前目录顶层文件并隐藏目录；返回 `{path,parent,breadcrumbs,entries,total,filtered,sort,rootName,writable}`，`writable` 表示当前目录是否位于可写共享路径内 |
 | GET | `/api/files/search?path=&q=&limit=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）递归搜索文件名（忽略大小写）；`limit` 1–300 默认 100；深度 8；返回 `{query,path,items,total,truncated}` |
 | GET | `/api/files/facets` | `{tags:[{name,color,count}], authors:[{name,count}]}`（全库计数，供筛选下拉） |
 | GET | `/api/files/raw?path=&download=1` | 文件流。预览类型默认 `inline`；任何类型 `download=1` 强制附件。支持单区间 `Range`。文本类永远 `text/plain; charset=utf-8`；含 `Content-Disposition`（UTF-8 filename*）、`Accept-Ranges`、`ETag` 无。 |
 | GET | `/api/files/thumb?path=` | 本地视频封面 JPEG：`ffmpeg` 依次尝试约 5s、1.5s、首帧（跳过黑屏/播放按钮片头与极短视频）并缩放至 640 宽，按路径+大小+修改时间缓存到 `<data-dir>/thumb-cache/`；非视频/越界路径分别 400/403，加载失败/未找到 ffmpeg 返回错误（图片元素自动降级图标）。接受查询令牌。 |
 | POST | `/api/files/tags/add` | body `{path,name}`；返回该文件最新 `{path,tags}` |
 | POST | `/api/files/tags/remove` | 同上；移除最后一个引用后清理标签字典 |
+| POST | `/api/files/mkdir` | body `{path,name}`；在 `path` 目录下创建文件夹 `name`（`path` 默认共享根）；返回 `{path,size,modifiedAt}`；同名冲突 409；`name` 不允许包含路径分隔符或 Windows 非法字符，目标必须位于可写共享路径内 |
+| POST | `/api/files/upload?path=&name=&overwrite=1` | 原始字节请求体上传文件到 `path` 目录，`name` 为单级文件名；默认不覆盖（同名 409），`overwrite=1` 允许覆盖普通文件；单文件上限 256 MB；返回 `{path,size,modifiedAt}`；通过临时文件写入后重命名，拒绝覆盖符号链接 / 文件夹 |
+| GET | `/api/files/text?path=` | 读取可编辑文本文件（UTF-8，≤2 MB）；返回 `{path,content,size,modifiedAt,version}`；非文本类型 / 非 UTF-8 / 超过 2 MB 返回 400，越界 403 |
+| POST | `/api/files/text` | body `{path,content,overwrite?,expectedVersion?}`；新建或保存文本文件（扩展名需为文本类型，UTF-8 ≤2 MB）；新建冲突返回 409，覆盖需带读取时的 version 作为 expectedVersion，缺失或过期返回 409；返回 `{path,size,modifiedAt}` |
+| POST | `/api/files/rename` | body `{path,newName}`；在所在目录内重命名文件/文件夹（不支持跨目录移动）；目标已存在 409；文件及目录子树重命名会同步 `file_tags`/`file_links` 的 key 与相对路径；共享根目录本身不可重命名；返回 `{path,size,modifiedAt}` |
+| DELETE | `/api/files?path=` | 删除文件或递归删除文件夹（共享根目录本身返回 403）；返回 `{path,removed:true}`；同时清理文件和子目录的标签 / 资料库关联并标记资料库目录索引待重扫 |
 
 `FileEntry`：`{name,path,isDir,size,modifiedAt,kind,extension,tags:[TagRef],video: VideoBrief|null}`；`kind` ∈ `folder,image,video,audio,pdf,text,archive,other`。`path` 为该条目在当前逻辑命名空间下的规范路径（主共享根相对路径 / `@root/<id>/...` / 本机绝对路径 / `@locations` 子项），统一使用正斜杠；标签按该逻辑路径的稳定 key 存储（本机绝对路径使用 `abs:` 前缀，旧相对路径 key 保持不变）。
+
+写操作限制：`mkdir` / `upload` / `text` / `rename` / `delete` 都必须使用请求头令牌（不接受 query token）；只能作用于主共享根或 `@root/<id>` 配置路径内，越界返回 403；`rename` / `delete` 的目标经 canonicalize 校验，禁止删除或重命名共享根目录；所有写操作成功后发布 SSE `files` 与 `library` 事件，并将 `settings.library_last_scan_at` 标记失效。
 
 ## 解析队列
 
@@ -68,9 +91,11 @@
 
 `ParseItem`：`{id,url,status,error,videoId,queueSeq,position,createdAt,startedAt,finishedAt,updatedAt,info}`。`info` 为 `ParsedInfo | null`。
 
-`ParsedInfo`：`{title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,uploadDate,viewCount,description,isLive,webpageUrl,formats:[FormatOption],suggestedStem}`。
+`ParsedInfo`：`{title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,uploadDate,viewCount,description,isLive,webpageUrl,formats:[FormatOption],suggestedStem,engine}`。`engine` ∈ `yt-dlp` / `lux` / `you-get`（缺省 `yt-dlp`，旧数据反序列化保持兼容）。
 
-`FormatOption`：`{key,label,detail,selector,mergeExt,ext,kind,height,fps,filesize,needsMerge}`。默认三个预设：`best-mp4`、`best`、`best-audio`，加最多 4 个来源候选格式（`format-N`）。
+`FormatOption`：`{key,label,detail,selector,mergeExt,ext,kind,height,fps,filesize,needsMerge}`。yt-dlp 结果默认三个预设：`best-mp4`、`best`、`best-audio`，加最多 4 个来源候选格式（`format-N`）；Lux / You-Get 结果为规范化后的最多 8 个流格式（`lux-*` / `you-get-*`，`selector` 为对应引擎的流 ID，You-Get 默认流为空字符串）。
+
+**解析回退顺序**：先调用 yt-dlp（带 `--plugin-dirs`）；若失败或未安装，依次尝试已配置/已发现的 `lux -j URL` 与 `you-get --json URL`。若所有可用引擎都失败，错误信息保留主引擎错误（单引擎时原样返回，多个引擎时按 `引擎: 错误` 拼接）。解析超时与取消同样作用于备用引擎进程树。
 
 ## 下载与查重
 
@@ -82,13 +107,31 @@
 | POST | `/api/downloads/{id}/cancel` | 取消 queued / downloading / processing / verifying；返回状态为 canceled 的 `DownloadTask` 或 409（已结束）。终止整个 yt-dlp 子进程树；已取消状态不会被稍后到达的 done/error 归档覆盖 |
 | POST | `/api/downloads/{id}/retry` | `{id}` 是历史下载记录 id；仅 error/canceled 可重试。body `{downloadDir?,fragmentThreads?,duplicateToken?}`；目录规则同上（`""` 为根）；新任务排到下载队尾；返回新 `DownloadTask`；可能 409 duplicate_detected；不改动旧历史记录 |
 
-下载先写到保存目录下的任务私有暂存名 `.meridian-tmp-{jobId}.%(ext)s`，校验判定后移到最终名。最终名按 `作者 - 标题 [来源ID].扩展名` 计算；若同名文件已存在（例如保留的坏成品或确认重复后的旧文件），旧文件保持不变，新文件依次使用 ` (2)`、` (3)` 等后缀。取消或失败会清理本任务暂存文件；完整性失败的成品会以最终名保留供排查并记入历史 `error`。
+下载按解析结果的 `engine` 分派：yt-dlp 写到保存目录下的任务私有暂存名 `.meridian-tmp-{jobId}.%(ext)s`；Lux / You-Get 下载到保存目录下的任务私有临时目录 `.meridian-tmp-{jobId}.dir/`（`lux -o ... -O ... -f <selector>` / `you-get -o ... -O ... --no-caption -F <selector>`），完成后取产物并走统一的重封装、校验与重命名流程。最终名按 `作者 - 标题 [来源ID].扩展名` 计算；若同名文件已存在（例如保留的坏成品或确认重复后的旧文件），旧文件保持不变，新文件依次使用 ` (2)`、` (3)` 等后缀。取消或失败会清理本任务暂存文件/目录（并终止对应引擎进程树）；完整性失败的成品会以最终名保留供排查并记入历史 `error`。备用引擎通常会自行调用 ffmpeg 合并多段/音视频，Meridian 会把已解析到的 ffmpeg 所在目录前置到子进程 PATH。
 
 `DuplicateReport`：`{items:[DuplicateItem],token,highestConfidence,checkedFiles,probeAvailable}`。
 
 `DuplicateItem`：`{kind:"file"|"queue",confidence:"high"|"medium"|"low",reasonCode,reason,fileName,path,jobId,title,sizeBytes,durationSecs,expectedDurationSecs,width,height,videoCodec,audioCodec,modifiedAt}`。
 
-`DownloadTask`：`{id,parseId,videoId,url,title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,formatKey,formatLabel,formatSelector,mergeExt,downloadDir,status,error,downloadedBytes,totalBytes,speedBps,etaSecs,fragmentThreads,outputStem,pageUrl,fileName,fileRel,fileSize,createdAt,startedAt,updatedAt,finishedAt,archivedAt}`。当前任务 status ∈ `queued,downloading,processing,verifying`；历史 ∈ `done,error,canceled`。
+`DownloadTask`：`{id,parseId,videoId,url,title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,formatKey,formatLabel,formatSelector,mergeExt,engine,downloadDir,status,error,downloadedBytes,totalBytes,speedBps,etaSecs,fragmentThreads,outputStem,pageUrl,fileName,fileRel,fileSize,createdAt,startedAt,updatedAt,finishedAt,archivedAt}`。`engine` ∈ `yt-dlp` / `lux` / `you-get`（缺省 `yt-dlp`）；当前任务 status ∈ `queued,downloading,processing,verifying`；历史 ∈ `done,error,canceled`。
+
+## 剪贴板
+
+剪贴板历史保存在 SQLite `clipboard_items`，默认 200 条 / 保留 30 天（可配置）；单条文本上限 64 KB，换行标准化为 `\n`，相同来源、相同可见范围内去重。显式共享可提升本机私有条目，私有采集不会重新公开同文内容，置顶不占用普通历史配额。自动采集与手动提交默认只保存在本机（`shared=false`），其他授权设备只能看到 `shared=true` 的条目；主机开启共享前远程请求读写均返回 403（列表返回空并带 `sharingEnabled=false`）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/clipboard?q=&limit=` | 返回 `{items,total,settings,localAccess}`。本机请求返回全部历史（支持 `q` 子串搜索、`limit` 1–500 默认 200）；远程请求仅返回 `shared=true` 条目，未开启共享时返回空列表与 `localAccess:false` |
+| POST | `/api/clipboard` | body `{text, shared?}`；创建或去重复用条目并发布 SSE `clipboard` 事件。远程请求需主机开启共享且 `shared` 强制为 `true`；来源设备由鉴权令牌决定（设备令牌为设备名，固定令牌为「固定令牌设备」/「本机」） |
+| PATCH | `/api/clipboard/{id}` | body `{pinned?, shared?}`；仅本机请求可用（远程 403），用于置顶或切换共享状态；返回更新后的 `ClipboardItem` |
+| DELETE | `/api/clipboard/{id}` | 仅本机请求可用；删除条目，返回 204；不存在 404 |
+| DELETE | `/api/clipboard` | 仅本机请求可用；清空全部剪贴板历史；返回 `{removed}` |
+| GET | `/api/clipboard/settings` | 返回 `{settings:{sharingEnabled,autoCapture,maxItems,retentionDays},localAccess}` |
+| PATCH | `/api/clipboard/settings` | 仅本机请求可用（远程 403）；部分更新上述设置；`maxItems` 20–2000，`retentionDays` 0–3650（0 表示不自动清理）；收紧策略后立即裁剪历史 |
+
+`ClipboardItem`：`{id,kind,text,contentHash,sourceDeviceId,sourceName,shared,pinned,createdAt,updatedAt}`；`kind` ∈ `text` / `link`（含 `http://` 或 `https://`）。
+
+所有剪贴板接口都需要请求头令牌（`Authorization: Bearer` 或 `X-Meridian-Token`），**不接受**查询参数 token；SSE 事件 `change` 的 `kind` 新增 `clipboard`（仅通知变更，正文通过 `GET /api/clipboard` 获取）。桌面端后台自动采集直接写入本机历史（`sourceName="本机"`），并受 `autoCapture` 设置控制。
 
 ## 历史与资料库
 
@@ -101,11 +144,15 @@
 | DELETE | `/api/history/downloads/{id}` | 删除一条历史下载；204 |
 | DELETE | `/api/history/downloads` | 清空历史下载；`{removed}` |
 | GET | `/api/library?q=&uploader=&extractor=&category=&limit=24&offset=0` | 媒体档案检索；`q` 匹配标题 / 作者 / 简介；`category` ∈ `video,image,audio,other`（非法 400），按解析元数据分类；`limit` 1–100；返回 `{items,total,limit,offset,uploaders,extractors,categories:[{key,label,count}]}`；每条 `item.category` 为分类键。桌面端授权设备管理通过本机 Tauri 命令（`list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device`）操作，不暴露为 HTTP 管理接口。 |
+| POST | `/api/library/scan` | 立即递归扫描主共享根与已配置共享路径并刷新 `library_files` 索引；返回 `{roots,files,mediaFiles,truncated,scannedAt}`；上限 5000 文件 / 50000 访问项 / 深度 16，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library` 事件 |
+| GET | `/api/library/{id}` | 获取单个资料条目 `LibraryItem`。正 ID 为解析档案（含关联本地文件 `localFiles`）；负 ID 为目录扫描出的文件条目（`origin="file"`，`fileRel` 等字段）；`id` 不存在返回 404，非数字返回 400 |
 | GET | `/api/videos/{id}/thumb` | 返回档案来源封面图片（JPEG/PNG/WebP/GIF）。服务端按 `webpage_url` 来源域与来源站点（如 `www.pornhub.com`）带 `Referer` 抓取，规避 CDN 防盗链并在 `<data-dir>/thumb-cache/` 缓存；无封面/档案不存在返回 404。接受查询令牌。 |
 
 `ParseHistoryItem`：`{id,url,videoId,queueSeq,createdAt,startedAt,finishedAt,updatedAt,archivedAt,downloadJobId,downloadStatus,downloadError,info}`。`downloadStatus` 优先来自 `download_history`，否则来自仍在运行的 `download_jobs`（镜像当前阶段）；两者都不存在时为 `null`。
 
-`LibraryItem`：`{id,extractor,sourceId,title,uploader,durationSecs,uploadDate,viewCount,description,webpageUrl,thumbnailUrl,isLive,formatsCount,parsedCount,firstSeenAt,lastParsedAt,localFiles}`。`localFiles` 由 `file_links` 关联当前视频档案的本地文件，并在每次查询时检查磁盘：`[{fileRel,fileName,exists,size}]`，按 `fileRel` 排序；`size` 在文件不存在/不可读时为 `null`，越出共享根或无法解析的 `fileRel` 一律视为不存在（忽略错误，不泄露根外信息）。
+`LibraryItem`：`{id,extractor,sourceId,title,uploader,durationSecs,uploadDate,viewCount,description,webpageUrl,thumbnailUrl,isLive,formatsCount,parsedCount,firstSeenAt,lastParsedAt,localFiles,category,origin,fileRel,fileSize,fileModifiedAt}`。`origin` ∈ `archive` / `file`；目录扫描条目使用负 `id`、`extractor="本地文件"`，`localFiles` 含对应磁盘文件。`localFiles` 由 `file_links` 关联当前视频档案的本地文件，并在每次查询时检查磁盘：`[{fileRel,fileName,exists,size}]`，按 `fileRel` 排序；`size` 在文件不存在/不可读时为 `null`，越出共享根或无法解析的 `fileRel` 一律视为不存在（忽略错误，不泄露根外信息）。
+
+`GET /api/library` 响应新增 `scannedFiles`（`library_files` 当前索引总数，含被过滤器隐藏的条目）与 `lastScannedAt`（毫秒时间戳或 `null`）；truncated 表示本次扫描不完整。首次查询及扫描超过 90 秒后的查询会刷新，文件写操作后索引失效并在下次列表请求时重扫。`categories[].count` 与 `total` 同时包含解析档案与目录扫描文件；`extractors` 含 `本地文件` 来源（有扫描文件时）。`q` 对扫描文件匹配文件名与逻辑路径。
 
 清空 / 移除历史不会删除磁盘文件、`videos` 档案、`file_links` 或标签。
 

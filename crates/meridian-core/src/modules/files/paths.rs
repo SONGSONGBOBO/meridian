@@ -34,7 +34,7 @@ pub fn normalize_rel(input: &str) -> Result<String, CoreError> {
         if part.contains(':') {
             return Err(CoreError::forbidden("路径包含非法字符 :"));
         }
-        if part.len() > 255 {
+        if part.chars().count() > 255 {
             return Err(CoreError::bad_request("路径中的名称过长"));
         }
         parts.push(part);
@@ -47,6 +47,9 @@ pub fn normalize_rel(input: &str) -> Result<String, CoreError> {
 /// Applied to download directories on every platform so a shared workspace can
 /// move between Windows, macOS and Linux without producing inaccessible paths.
 pub fn validate_directory_component(part: &str) -> Result<(), CoreError> {
+    if super::access::reserved(part) {
+        return Err(CoreError::bad_request("名称保留给共享位置"));
+    }
     if part.is_empty() {
         return Err(CoreError::bad_request("目录名不能为空"));
     }
@@ -75,6 +78,26 @@ pub fn validate_directory_component(part: &str) -> Result<(), CoreError> {
         )));
     }
     Ok(())
+}
+
+/// Validate a single file or folder name for create/rename/upload operations.
+pub fn validate_entry_name(name: &str) -> Result<(), CoreError> {
+    if name.is_empty() {
+        return Err(CoreError::bad_request("名称不能为空"));
+    }
+    if name == "." || name == ".." {
+        return Err(CoreError::bad_request("名称不能为 . 或 .."));
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Err(CoreError::bad_request("名称不能包含路径分隔符"));
+    }
+    if name.chars().count() > 255 {
+        return Err(CoreError::bad_request("名称过长（最多 255 个字符）"));
+    }
+    if name.starts_with(".meridian-upload-") || name.starts_with(".meridian-tmp-") {
+        return Err(CoreError::bad_request("文件名使用了内部暂存前缀"));
+    }
+    validate_directory_component(name)
 }
 
 pub fn parent_rel(rel: &str) -> Option<String> {
@@ -107,8 +130,7 @@ pub fn file_key(rel: &str) -> String {
     if is_abs {
         return format!("abs:{}", forward.trim_end_matches('/').to_lowercase());
     }
-    normalize_rel(rel)
-        .unwrap_or_else(|_| forward.trim_matches('/').to_lowercase())
+    normalize_rel(rel).unwrap_or_else(|_| forward.trim_matches('/').to_lowercase())
 }
 
 pub fn file_kind_from_name(name: &str) -> String {
@@ -119,21 +141,29 @@ pub fn file_kind_from_name(name: &str) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
     let kind = match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "avif" | "ico" | "tif" | "tiff" => "image",
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "avif" | "ico" | "tif" | "tiff" => {
+            "image"
+        }
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "flv" | "wmv" | "ts" | "m2ts" | "mpg"
         | "mpeg" | "3gp" | "ogv" => "video",
         "mp3" | "m4a" | "aac" | "flac" | "wav" | "ogg" | "opus" | "wma" | "aiff" | "aif" => "audio",
         "pdf" => "pdf",
         "txt" | "md" | "markdown" | "json" | "jsonc" | "yaml" | "yml" | "toml" | "xml" | "csv"
-        | "tsv" | "log" | "ini" | "conf" | "cfg" | "rs" | "tsx" | "js" | "jsx" | "mjs"
-        | "cjs" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp" | "cs" | "sh" | "bash" | "zsh"
+        | "tsv" | "log" | "ini" | "conf" | "cfg" | "rs" | "tsx" | "js" | "jsx" | "mjs" | "cjs"
+        | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp" | "cs" | "sh" | "bash" | "zsh"
         | "ps1" | "bat" | "cmd" | "sql" | "html" | "htm" | "css" | "scss" | "sass" | "less"
         | "vue" | "svelte" | "env" | "gitignore" | "editorconfig" | "lock" => "text",
         "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "iso" | "dmg" => "archive",
         _ => {
             if matches!(
                 lower.as_str(),
-                "readme" | "license" | "licence" | "notice" | "changelog" | "makefile" | "dockerfile"
+                "readme"
+                    | "license"
+                    | "licence"
+                    | "notice"
+                    | "changelog"
+                    | "makefile"
+                    | "dockerfile"
             ) {
                 "text"
             } else {
@@ -253,7 +283,9 @@ pub fn ensure_directory(root: &Path, rel: &str) -> Result<String, CoreError> {
                     }
                     current = canonical;
                 } else {
-                    return Err(CoreError::bad_request("保存路径中存在同名文件，无法创建目录"));
+                    return Err(CoreError::bad_request(
+                        "保存路径中存在同名文件，无法创建目录",
+                    ));
                 }
             }
             Err(_) => {
@@ -332,7 +364,15 @@ mod tests {
         assert_eq!(normalize_rel("").unwrap(), "");
         assert_eq!(normalize_rel("./a/./b").unwrap(), "a/b");
         assert!(normalize_rel("///").is_err());
-        for bad in ["..", "../x", "a/../../x", "/etc/passwd", "C:\\Windows", "a/b:c", "a\0b"] {
+        for bad in [
+            "..",
+            "../x",
+            "a/../../x",
+            "/etc/passwd",
+            "C:\\Windows",
+            "a/b:c",
+            "a\0b",
+        ] {
             assert!(normalize_rel(bad).is_err(), "expected rejection: {bad}");
         }
     }
@@ -343,7 +383,10 @@ mod tests {
         assert_eq!(file_kind_from_name("photo.jpg"), "image");
         assert_eq!(file_kind_from_name("README"), "text");
         assert_eq!(file_kind_from_name("index.html"), "text");
-        assert_eq!(content_type_for("text", "index.html"), "text/plain; charset=utf-8");
+        assert_eq!(
+            content_type_for("text", "index.html"),
+            "text/plain; charset=utf-8"
+        );
         assert_eq!(file_kind_from_name("logo.svg"), "other");
         assert_eq!(file_kind_from_name("setup.exe"), "other");
     }
@@ -353,8 +396,13 @@ mod tests {
         for good in ["Downloads", "a b", "电影", "dot.name", "COM10"] {
             assert!(validate_directory_component(good).is_ok(), "{good}");
         }
-        for bad in ["CON", "nul", "COM1", "lpt9.txt", "name.", "name ", "a:b", "a?b", "a\0b"] {
-            assert!(validate_directory_component(bad).is_err(), "expected rejection: {bad}");
+        for bad in [
+            "CON", "nul", "COM1", "lpt9.txt", "name.", "name ", "a:b", "a?b", "a\0b",
+        ] {
+            assert!(
+                validate_directory_component(bad).is_err(),
+                "expected rejection: {bad}"
+            );
         }
     }
 
@@ -364,7 +412,10 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         assert_eq!(ensure_directory(&root, "").unwrap(), "");
         assert!(ensure_directory(&root, "/").is_err());
-        let deep = (0..12).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/");
+        let deep = (0..12)
+            .map(|i| format!("d{i}"))
+            .collect::<Vec<_>>()
+            .join("/");
         assert_eq!(ensure_directory(&root, &deep).unwrap(), deep);
         assert!(root.join(&deep).is_dir());
         assert_eq!(existing_directory(&root, "").unwrap().unwrap().0, "");
@@ -379,7 +430,10 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         let file = nested.join("c.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert_eq!(rel_from_final_path(&root, &file).as_deref(), Some("a/b/c.txt"));
+        assert_eq!(
+            rel_from_final_path(&root, &file).as_deref(),
+            Some("a/b/c.txt")
+        );
         let outside_dir = tempfile::tempdir().unwrap();
         let outside = outside_dir.path().join("out.txt");
         std::fs::write(&outside, b"x").unwrap();

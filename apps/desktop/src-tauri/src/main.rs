@@ -4,18 +4,17 @@
 //! API used by the web build. The embedded server only listens on loopback and
 //! always requires a random per-launch token.
 
-use meridian_core::{AppService, CoreConfig};
 use meridian_core::platform::legacy;
+use meridian_core::platform::local_db::{load_desktop_root, save_desktop_root};
 use meridian_core::platform::share::{ShareDevice, ShareDeviceStore};
+use meridian_core::{AppService, CoreConfig};
 use meridian_server::{spawn_server, ServerHandle, ServerOptions};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Manager, State};
 
-const CONFIG_FILE_NAME: &str = "desktop-config.json";
 const SWITCH_DIALOG_TITLE: &str = "选择共享目录";
 const DEFAULT_SHARE_PORT: u16 = 9001;
 /// Returned as the command error when the user dismisses the folder picker
@@ -32,12 +31,6 @@ struct RuntimeInfo {
     platform: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct DesktopConfigFile {
-    root_dir: String,
-}
-
 struct DesktopState {
     runtime: RwLock<RuntimeInfo>,
     server: Mutex<Option<ServerHandle>>,
@@ -45,7 +38,6 @@ struct DesktopState {
     service: Mutex<Option<AppService>>,
     current_root: Mutex<PathBuf>,
     data_dir: PathBuf,
-    config_path: PathBuf,
     token: String,
     /// Per-device LAN authorization tokens; one independently revocable token
     /// per authorized device.
@@ -77,6 +69,15 @@ impl DesktopState {
         &self,
         picked: Option<PathBuf>,
     ) -> Result<RuntimeInfo, String> {
+        self.apply_shared_root_switch_with(picked, save_desktop_root)
+            .await
+    }
+
+    async fn apply_shared_root_switch_with(
+        &self,
+        picked: Option<PathBuf>,
+        persist_root: impl Fn(&Path, &Path) -> Result<(), String>,
+    ) -> Result<RuntimeInfo, String> {
         let picked = picked.ok_or_else(|| SWITCH_CANCELLED.to_string())?;
         let new_root = match validate_switch_root(&picked, &self.current_root(), &self.data_dir)? {
             SwitchTarget::Unchanged => return Ok(self.current_runtime()),
@@ -92,11 +93,6 @@ impl DesktopState {
         let new_service = AppService::new(config)
             .await
             .map_err(|error| format!("无法使用所选共享目录：{error}"))?;
-        if let Err(error) = new_service.start_background().await {
-            new_service.shutdown().await;
-            return Err(format!("无法启动后台任务：{error}"));
-        }
-
         let new_server = match spawn_server(
             new_service.clone(),
             ServerOptions::embedded(self.token.clone()),
@@ -111,7 +107,16 @@ impl DesktopState {
         };
 
         // Persist before swapping so a write failure leaves the current runtime untouched.
-        if let Err(error) = write_desktop_config(&self.config_path, &new_root) {
+        let previous = self
+            .service
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| "原工作区服务已停止".to_string())?;
+        if let Err(error) = previous
+            .handoff_idle(&new_service, || persist_root(&self.data_dir, &new_root))
+            .await
+        {
             new_server.shutdown().await;
             new_service.shutdown().await;
             return Err(error);
@@ -268,6 +273,7 @@ async fn spawn_lan_server(
     for attempt in 0..6u32 {
         let mut options = ServerOptions::embedded("");
         options.token = None;
+        options.access_mode = Some(meridian_core::models::AccessScope::Remote);
         options.share_devices = Some(share_devices.clone());
         options.host = "0.0.0.0".to_string();
         options.port = port;
@@ -379,8 +385,7 @@ async fn pick_download_directory(
     if !canonical.is_dir() {
         return Err(format!("所选路径不是文件夹：{}", canonical.display()));
     }
-    let current = fs::canonicalize(state.current_root())
-        .unwrap_or_else(|_| state.current_root());
+    let current = fs::canonicalize(state.current_root()).unwrap_or_else(|_| state.current_root());
     if let Some(relative) = relative_path_within(&current, &canonical) {
         return Ok(PickedDownloadDir {
             mode: "relative".to_string(),
@@ -390,9 +395,7 @@ async fn pick_download_directory(
         });
     }
     let root_text = plain_path_text(&canonical);
-    state
-        .apply_shared_root_switch(Some(canonical))
-        .await?;
+    state.apply_shared_root_switch(Some(canonical)).await?;
     Ok(PickedDownloadDir {
         mode: "root".to_string(),
         relative: Some(String::new()),
@@ -419,6 +422,36 @@ async fn pick_remote_root_folder(
     Ok(plain_path_text(&canonical))
 }
 
+/// Create and open the managed yt-dlp plugin directory in the OS file manager.
+#[tauri::command]
+async fn open_plugin_dir(state: State<'_, DesktopState>) -> Result<String, String> {
+    let dir = state.data_dir.join("yt-dlp-plugins");
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("无法创建规则目录 {}：{error}", dir.display()))?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| format!("无法打开规则目录：{error}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| format!("无法打开规则目录：{error}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| format!("无法打开规则目录：{error}"))?;
+    }
+    Ok(dir.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 fn get_network_share_state(state: State<'_, DesktopState>) -> NetworkShareState {
     state.network_share_state()
@@ -435,6 +468,24 @@ fn create_share_device(
     name: Option<String>,
 ) -> Result<ShareDevice, String> {
     state.share_devices.create(name.as_deref())
+}
+
+#[tauri::command]
+fn set_share_permissions(
+    state: State<'_, DesktopState>,
+    id: String,
+    permissions: meridian_core::platform::share::DevicePermissions,
+) -> Result<ShareDevice, String> {
+    let device = state.share_devices.set_permissions(&id, permissions)?;
+    if let Some(service) = state
+        .service
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        service.publish("settings");
+    }
+    Ok(device)
 }
 
 #[tauri::command]
@@ -474,6 +525,16 @@ fn read_clipboard_text() -> Result<String, String> {
     Ok(text)
 }
 
+/// Write plain text to the system clipboard (used by clipboard history quick
+/// copy actions when the WebView Clipboard API is unavailable).
+#[tauri::command]
+fn write_clipboard_text(text: String) -> Result<(), String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|error| format!("无法访问系统剪贴板：{error}"))?;
+    clipboard
+        .set_text(text)
+        .map_err(|error| format!("无法写入系统剪贴板：{error}"))
+}
 
 #[tauri::command]
 async fn enable_network_share(state: State<'_, DesktopState>) -> Result<NetworkShareState, String> {
@@ -482,7 +543,9 @@ async fn enable_network_share(state: State<'_, DesktopState>) -> Result<NetworkS
 }
 
 #[tauri::command]
-async fn disable_network_share(state: State<'_, DesktopState>) -> Result<NetworkShareState, String> {
+async fn disable_network_share(
+    state: State<'_, DesktopState>,
+) -> Result<NetworkShareState, String> {
     let _switch_guard = state.switch_lock.lock().await;
     state.disable_network_share().await
 }
@@ -493,7 +556,7 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-/// Strip the Windows verbatim prefix (`\\?\`) for readable config files / logs.
+/// Strip the Windows verbatim prefix (`\\?\`) for readable paths / logs.
 fn plain_path_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
@@ -503,29 +566,6 @@ fn plain_path_text(path: &Path) -> String {
     } else {
         text.to_string()
     }
-}
-
-fn parse_config_json(text: &str) -> Result<PathBuf, String> {
-    let config: DesktopConfigFile =
-        serde_json::from_str(text).map_err(|error| format!("无法解析桌面端配置：{error}"))?;
-    if config.root_dir.trim().is_empty() {
-        return Err("桌面端配置缺少 rootDir".to_string());
-    }
-    Ok(PathBuf::from(config.root_dir))
-}
-
-fn load_saved_root(config_path: &Path) -> Result<Option<PathBuf>, String> {
-    let text = match fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(format!(
-                "无法读取桌面端配置 {}：{error}",
-                config_path.display()
-            ))
-        }
-    };
-    parse_config_json(&text).map(Some)
 }
 
 fn validate_existing_share_root(path: &Path) -> Result<PathBuf, String> {
@@ -596,47 +636,6 @@ fn resolve_startup_root(
         source: RootSource::Default,
         warnings,
     }
-}
-
-fn write_desktop_config(config_path: &Path, root: &Path) -> Result<(), String> {
-    let parent = config_path
-        .parent()
-        .ok_or_else(|| format!("无效的配置文件路径：{}", config_path.display()))?;
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
-    let payload = serde_json::to_string_pretty(&DesktopConfigFile {
-        root_dir: plain_path_text(root),
-    })
-    .map_err(|error| format!("无法序列化桌面端配置：{error}"))?;
-    let payload = format!("{payload}\n");
-
-    // Write to a sibling temp file, fsync, then rename so a crash never leaves a
-    // half-written config behind on either Windows or Unix.
-    let temp_path = parent.join(format!(
-        ".{CONFIG_FILE_NAME}.tmp-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let write_result = (|| -> Result<(), String> {
-        let mut file = fs::File::create(&temp_path)
-            .map_err(|error| format!("无法写入桌面端配置 {}：{error}", temp_path.display()))?;
-        file.write_all(payload.as_bytes())
-            .map_err(|error| format!("无法写入桌面端配置 {}：{error}", temp_path.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("无法同步桌面端配置 {}：{error}", temp_path.display()))?;
-        Ok(())
-    })();
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&temp_path, config_path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!(
-            "无法保存桌面端配置 {}：{error}",
-            config_path.display()
-        ));
-    }
-    Ok(())
 }
 
 fn validate_switch_root(
@@ -713,10 +712,8 @@ fn main() {
             fs::create_dir_all(&data_dir).map_err(|error| {
                 format!("无法创建数据目录 {}：{error}", data_dir.display())
             })?;
-            let config_path = data_dir.join(CONFIG_FILE_NAME);
-
             let env_root = env_path("MERIDIAN_ROOT");
-            let saved_root = load_saved_root(&config_path);
+            let saved_root = load_desktop_root(&data_dir);
             let mut default_root = document_default.clone();
             let mut legacy_root_detected = false;
             if env_root.is_none() && matches!(&saved_root, Ok(None)) {
@@ -797,7 +794,7 @@ fn main() {
                 platform: std::env::consts::OS.to_string(),
             };
             if legacy_root_detected && startup.source == RootSource::Default {
-                if let Err(error) = write_desktop_config(&config_path, service.root()) {
+                if let Err(error) = save_desktop_root(&data_dir, service.root()) {
                     eprintln!("[meridian-desktop] warning: {error}");
                 }
             }
@@ -808,12 +805,53 @@ fn main() {
                 service: Mutex::new(Some(service)),
                 current_root: Mutex::new(effective_root),
                 data_dir,
-                config_path,
                 token,
                 share_devices,
                 discover_tools: true,
                 auto_import_legacy: true,
                 switch_lock: tokio::sync::Mutex::new(()),
+            });
+
+            // Local clipboard history watcher. Captured entries are local-only
+            // by default; sharing with remote devices is an explicit action.
+            let watcher_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use std::hash::{Hash, Hasher};
+                let mut last_hash: Option<u64> = None;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                    let service = {
+                        let state = watcher_app.state::<DesktopState>();
+                        let guard = state
+                            .service
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        guard.clone()
+                    };
+                    let Some(service) = service else {
+                        continue;
+                    };
+                    if !service.clipboard_auto_capture_enabled().await {
+                        continue;
+                    }
+                    let text = tauri::async_runtime::spawn_blocking(|| {
+                        read_clipboard_text().ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let Some(text) = text else {
+                        continue;
+                    };
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    text.hash(&mut hasher);
+                    let hash = hasher.finish();
+                    if last_hash == Some(hash) {
+                        continue;
+                    }
+                    last_hash = Some(hash);
+                    let _ = service.capture_clipboard_local(&text).await;
+                }
             });
 
             #[cfg(target_os = "macos")]
@@ -827,15 +865,18 @@ fn main() {
             choose_shared_root,
             pick_download_directory,
             pick_remote_root_folder,
+            open_plugin_dir,
             get_network_share_state,
             list_share_devices,
             create_share_device,
             rename_share_device,
+            set_share_permissions,
             rotate_share_device_token,
             revoke_share_device,
             enable_network_share,
             disable_network_share,
-            read_clipboard_text
+            read_clipboard_text,
+            write_clipboard_text
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Meridian desktop application");
@@ -873,12 +914,19 @@ mod tests {
     }
 
     #[test]
-    fn parse_config_json_accepts_root_dir_and_rejects_bad_payloads() {
-        let parsed = parse_config_json(r#"{ "rootDir": "D:\\Share" }"#).unwrap();
-        assert_eq!(parsed, PathBuf::from(r"D:\Share"));
-        assert!(parse_config_json(r#"{ "rootDir": "   " }"#).is_err());
-        assert!(parse_config_json(r#"{ "other": "x" }"#).is_err());
-        assert!(parse_config_json("not json").is_err());
+    fn legacy_desktop_config_json_is_migrated_to_sqlite_and_removed() {
+        let temp = TempDir::new("legacy-config");
+        let share = temp.path.join("legacy-share");
+        fs::create_dir_all(&share).unwrap();
+        fs::write(
+            temp.path.join("desktop-config.json"),
+            serde_json::json!({ "rootDir": share.to_string_lossy() }).to_string(),
+        )
+        .unwrap();
+        let loaded = load_desktop_root(&temp.path).unwrap().unwrap();
+        assert_eq!(loaded, PathBuf::from(plain_path_text(&share)));
+        assert!(!temp.path.join("desktop-config.json").exists());
+        assert!(temp.path.join("meridian.sqlite").is_file());
     }
 
     #[test]
@@ -942,29 +990,30 @@ mod tests {
     }
 
     #[test]
-    fn saved_root_roundtrip_uses_atomic_overwrite() {
+    fn saved_root_roundtrip_uses_sqlite_without_json_files() {
         let temp = TempDir::new("config");
-        let config_path = temp.path.join(CONFIG_FILE_NAME);
-        assert_eq!(load_saved_root(&config_path).unwrap(), None);
+        assert_eq!(load_desktop_root(&temp.path).unwrap(), None);
 
         let first = temp.path.join("share-a");
         let second = temp.path.join("share-b");
         fs::create_dir_all(&first).unwrap();
         fs::create_dir_all(&second).unwrap();
 
-        write_desktop_config(&config_path, &first).unwrap();
-        assert_eq!(load_saved_root(&config_path).unwrap(), Some(first.clone()));
+        save_desktop_root(&temp.path, &first).unwrap();
+        assert_eq!(
+            load_desktop_root(&temp.path).unwrap(),
+            Some(PathBuf::from(plain_path_text(&first)))
+        );
 
-        // Overwriting an existing config must succeed on Windows and Unix.
-        write_desktop_config(&config_path, &second).unwrap();
-        assert_eq!(load_saved_root(&config_path).unwrap(), Some(second.clone()));
+        // Overwriting the saved root must upsert the SQLite setting.
+        save_desktop_root(&temp.path, &second).unwrap();
+        assert_eq!(
+            load_desktop_root(&temp.path).unwrap(),
+            Some(PathBuf::from(plain_path_text(&second)))
+        );
 
-        let leftovers: Vec<_> = fs::read_dir(&temp.path)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
-            .collect();
-        assert!(leftovers.is_empty());
+        assert!(!temp.path.join("desktop-config.json").exists());
+        assert!(temp.path.join("meridian.sqlite").is_file());
     }
 
     #[test]
@@ -1061,7 +1110,6 @@ mod tests {
             service: Mutex::new(Some(service)),
             current_root: Mutex::new(effective_root),
             data_dir: fs::canonicalize(data_dir).unwrap(),
-            config_path: data_dir.join(CONFIG_FILE_NAME),
             token,
             share_devices,
             discover_tools: false,
@@ -1113,9 +1161,8 @@ mod tests {
         let auth = token
             .map(|token| format!("Authorization: Bearer {token}\r\n"))
             .unwrap_or_default();
-        let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{auth}\r\n"
-        );
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{auth}\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
@@ -1168,11 +1215,11 @@ mod tests {
             canonical_new.as_path()
         );
 
-        let saved = load_saved_root(&state.config_path).unwrap().unwrap();
+        let saved = load_desktop_root(&state.data_dir).unwrap().unwrap();
         assert_eq!(validate_existing_share_root(&saved).unwrap(), canonical_new);
         let restarted = resolve_startup_root(
             None,
-            load_saved_root(&state.config_path),
+            load_desktop_root(&state.data_dir),
             PathBuf::from("default-root"),
             |saved| validate_saved_root(saved, &data),
         );
@@ -1210,7 +1257,7 @@ mod tests {
             .unwrap();
         assert_eq!(same.api_base, old_base);
         assert_eq!(state.current_root(), canonical_old);
-        assert!(load_saved_root(&state.config_path).unwrap().is_none());
+        assert!(load_desktop_root(&state.data_dir).unwrap().is_none());
 
         let error = state
             .apply_shared_root_switch(Some(container.clone()))
@@ -1249,20 +1296,15 @@ mod tests {
         let state = build_test_state(&old_root, &data).await;
         let old_base = state.current_runtime().api_base;
         let canonical_old = fs::canonicalize(&old_root).unwrap();
-        let blocked = temp.path.join("blocked");
-        fs::write(&blocked, "not a directory").unwrap();
         // Any new service/server created during the attempt is cleaned up before
         // returning; the old service must keep serving and state must stay intact.
-        let state = DesktopState {
-            config_path: blocked.join(CONFIG_FILE_NAME),
-            ..state
-        };
-
         let error = state
-            .apply_shared_root_switch(Some(new_root))
+            .apply_shared_root_switch_with(Some(new_root), |_, _| {
+                Err("模拟数据库写入失败".to_string())
+            })
             .await
             .unwrap_err();
-        assert!(error.contains("无法创建配置目录"), "{error}");
+        assert!(error.contains("模拟数据库写入失败"), "{error}");
         assert_eq!(state.current_runtime().api_base, old_base);
         assert_eq!(state.current_root(), canonical_old);
         assert_eq!(
@@ -1270,9 +1312,7 @@ mod tests {
             canonical_old.as_path()
         );
         assert!(get_health(&old_base).await.contains("200 OK"));
-        assert!(load_saved_root(&data.join(CONFIG_FILE_NAME))
-            .unwrap()
-            .is_none());
+        assert!(load_desktop_root(&data).unwrap().is_none());
         shutdown_test_state(&state).await;
     }
 
@@ -1319,12 +1359,12 @@ mod tests {
         assert!(enabled.port > 0);
         let local_url = enabled.local_url.clone().expect("local url");
         assert!(get_health(&local_url).await.contains("200 OK"));
-        assert!(get_status(&local_url, "/api/overview", None).await.contains("401"));
-        assert!(
-            get_status(&local_url, "/api/overview", Some(&device.token))
-                .await
-                .contains("200")
-        );
+        assert!(get_status(&local_url, "/api/overview", None)
+            .await
+            .contains("401"));
+        assert!(get_status(&local_url, "/api/overview", Some(&device.token))
+            .await
+            .contains("200"));
 
         // Rotating one device token invalidates the previous token immediately.
         let rotated = state.share_devices.rotate_token(&device.id).unwrap();

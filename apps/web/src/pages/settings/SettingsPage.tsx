@@ -9,6 +9,7 @@ import { DownloadDefaultsSection } from './DownloadDefaultsSection';
 import { WorkspaceSection } from './WorkspaceSection';
 import { DevicesSection } from './DevicesSection';
 import { ToolsSection } from './ToolsSection';
+import { ClipboardSection } from './ClipboardSection';
 
 export default function SettingsPage() {
   const system = useOutletContext<SystemInfo>();
@@ -37,7 +38,7 @@ export default function SettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="设置与系统"
-        description="按分类管理外观、下载默认值、共享空间、设备授权与媒体工具。"
+        description="按分类管理外观、下载默认值、共享空间、设备授权、剪贴板与媒体工具。"
       />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
         <nav aria-label="设置分区" className="min-w-0 lg:sticky lg:top-0 lg:self-start">
@@ -85,6 +86,7 @@ export default function SettingsPage() {
           {active === 'download-defaults' ? <DownloadDefaultsSection /> : null}
           {active === 'workspace' ? <WorkspaceSection system={system} /> : null}
           {active === 'devices' ? <DevicesSection system={system} /> : null}
+          {active === 'clipboard' ? (system.permissions?.clipboard === false ? <p>当前设备没有剪贴板权限。</p> : <ClipboardSection system={system} />) : null}
           {active === 'tools' ? <ToolsSection system={system} /> : null}
           <p className="text-[11px] text-muted-foreground">
             Meridian v{system.version} · {system.os} / {system.arch} · Apache-2.0

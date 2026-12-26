@@ -44,6 +44,7 @@ function GridCard({
   return (
     <div
       role="listitem"
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 180px" }}
       className="group flex min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-xs transition-colors hover:border-border-strong"
     >
       <button

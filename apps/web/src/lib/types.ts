@@ -16,10 +16,19 @@ export interface ToolInfo {
   version: string | null;
 }
 
+export interface PluginInfo {
+  dir: string;
+  dirs: string[];
+  plugins: string[];
+}
+
 export interface ToolsInfo {
   ytDlp: ToolInfo;
   ffmpeg: ToolInfo;
   ffprobe: ToolInfo;
+  lux: ToolInfo;
+  youGet: ToolInfo;
+  plugins: PluginInfo;
 }
 
 export interface ServerMeta {
@@ -30,6 +39,8 @@ export interface ServerMeta {
 }
 
 export interface SystemInfo {
+  workspaceId: string;
+  permissions?: DevicePermissions | null;
   version: string;
   os: string;
   arch: string;
@@ -91,6 +102,8 @@ export interface Breadcrumb {
 }
 
 export interface FileListing {
+  matched: number;
+  previewPaths?: string[];
   path: string;
   parent: string | null;
   breadcrumbs: Breadcrumb[];
@@ -99,6 +112,26 @@ export interface FileListing {
   filtered: boolean;
   sort: string;
   rootName: string;
+  writable: boolean;
+}
+
+export interface FileWriteResponse {
+  path: string;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface FileTextContent {
+  version: string;
+  path: string;
+  content: string;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface FileDeleteResponse {
+  path: string;
+  removed: boolean;
 }
 
 export interface DirEntry {
@@ -173,6 +206,7 @@ export interface ParsedInfo {
   webpageUrl: string;
   formats: FormatOption[];
   suggestedStem: string;
+  engine?: string;
 }
 
 export interface ParseItem {
@@ -238,6 +272,7 @@ export interface DownloadTask {
   formatLabel: string;
   formatSelector: string;
   mergeExt: string | null;
+  engine?: string;
   downloadDir: string;
   status: 'queued' | 'downloading' | 'processing' | 'verifying' | 'done' | 'error' | 'canceled' | string;
   error: string | null;
@@ -333,6 +368,10 @@ export interface LibraryItem {
   lastParsedAt: number;
   localFiles: LibraryLocalFile[];
   category: string;
+  origin: 'archive' | 'file' | string;
+  fileRel: string | null;
+  fileSize: number | null;
+  fileModifiedAt: number | null;
 }
 
 export interface LibraryLocalFile {
@@ -354,6 +393,7 @@ export interface LibraryFacet {
 }
 
 export interface LibraryResponse {
+  truncated: boolean;
   items: LibraryItem[];
   total: number;
   limit: number;
@@ -361,9 +401,27 @@ export interface LibraryResponse {
   uploaders: LibraryFacet[];
   extractors: LibraryFacet[];
   categories: LibraryCategoryFacet[];
+  scannedFiles: number;
+  lastScannedAt: number | null;
+}
+
+export interface LibraryScanResult {
+  roots: number;
+  files: number;
+  mediaFiles: number;
+  truncated: boolean;
+  scannedAt: number;
+}
+
+export interface DevicePermissions {
+  write: boolean;
+  delete: boolean;
+  downloads: boolean;
+  clipboard: boolean;
 }
 
 export interface ShareDevice {
+  permissions: DevicePermissions;
   id: string;
   name: string;
   token: string;
@@ -385,9 +443,49 @@ export interface Settings {
 }
 
 export interface SettingsPatch {
+  expectedDefaults?: [number, string];
   maxConcurrentDownloads?: number;
   defaultDownloadDir?: string;
   remoteRoots?: SharedRootInput[];
+}
+
+export interface ClipboardItem {
+  id: string;
+  kind: 'text' | 'link' | string;
+  text: string;
+  contentHash: string;
+  sourceDeviceId: string | null;
+  sourceName: string;
+  shared: boolean;
+  pinned: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ClipboardSettings {
+  sharingEnabled: boolean;
+  autoCapture: boolean;
+  maxItems: number;
+  retentionDays: number;
+}
+
+export interface ClipboardList {
+  items: ClipboardItem[];
+  total: number;
+  settings: ClipboardSettings;
+  localAccess: boolean;
+}
+
+export interface ClipboardState {
+  settings: ClipboardSettings;
+  localAccess: boolean;
+}
+
+export interface ClipboardSettingsPatch {
+  sharingEnabled?: boolean;
+  autoCapture?: boolean;
+  maxItems?: number;
+  retentionDays?: number;
 }
 
 export interface OverviewCounts {

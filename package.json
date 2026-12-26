@@ -16,7 +16,9 @@
     "test:core": "cargo test -p meridian-core",
     "test:server": "cargo test -p meridian-server",
     "test:rust": "cargo test --workspace --exclude meridian-desktop",
-    "test:web": "pnpm --dir apps/web typecheck",
+    "test:web": "pnpm typecheck:web && node --test apps/web/tests/*.test.mjs",
+    "test:all": "pnpm test:web && pnpm build:web && cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace",
+    "bench:server": "node scripts/benchmark.mjs",
     "test": "pnpm test:web && pnpm test:rust",
     "setup:tools": "node scripts/setup-tools.mjs",
     "demo": "node scripts/demo.mjs"

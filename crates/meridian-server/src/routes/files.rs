@@ -11,18 +11,23 @@ use axum::http::header::{
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
+use futures_util::TryStreamExt;
 use meridian_core::models::*;
-use meridian_core::modules::files::paths::{
-    content_type_for, file_kind_from_name, is_previewable,
-};
+use meridian_core::modules::files::paths::{content_type_for, file_kind_from_name, is_previewable};
 use meridian_core::CoreError;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
+use tokio_util::io::StreamReader;
 
 #[derive(Deserialize)]
 pub(crate) struct FilesQuery {
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    navigation: bool,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
@@ -60,6 +65,25 @@ pub(crate) struct ThumbQuery {
     path: String,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct FileDeleteQuery {
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FileTextQuery {
+    path: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UploadQuery {
+    #[serde(default)]
+    path: Option<String>,
+    name: String,
+    #[serde(default)]
+    overwrite: Option<String>,
+}
+
 pub(crate) fn image_response(bytes: Vec<u8>, content_type: &str) -> Response {
     Response::builder()
         .status(StatusCode::OK)
@@ -78,12 +102,17 @@ pub(crate) async fn list_files(
 ) -> ApiResult<FileListing> {
     let listing = state
         .service
-        .list_files_scoped(
+        .list_files_page(
             scope,
             &query.path.unwrap_or_default(),
             query.sort.as_deref(),
             query.tag.as_deref(),
             query.author.as_deref(),
+            meridian_core::modules::files::listing::FilePage {
+                limit: query.limit,
+                offset: query.offset,
+                navigation: query.navigation,
+            },
         )
         .await?;
     Ok(Json(listing))
@@ -106,8 +135,11 @@ pub(crate) async fn search_files(
     Ok(Json(result))
 }
 
-pub(crate) async fn file_facets(State(state): State<AppState>) -> ApiResult<FileFacets> {
-    Ok(Json(state.service.file_facets().await?))
+pub(crate) async fn file_facets(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+) -> ApiResult<FileFacets> {
+    Ok(Json(state.service.file_facets_scoped(scope).await?))
 }
 
 pub(crate) async fn add_file_tag(
@@ -132,6 +164,93 @@ pub(crate) async fn remove_file_tag(
         state
             .service
             .remove_file_tag_scoped(scope, &body.path, &body.name)
+            .await?,
+    ))
+}
+
+pub(crate) async fn create_folder(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiJson(body): ApiJson<FileMkdirRequest>,
+) -> ApiResult<FileWriteResponse> {
+    Ok(Json(
+        state
+            .service
+            .create_folder_scoped(scope, &body.path, &body.name)
+            .await?,
+    ))
+}
+
+pub(crate) async fn upload_file(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiQuery(query): ApiQuery<UploadQuery>,
+    body: Body,
+) -> ApiResult<FileWriteResponse> {
+    let overwrite = query
+        .overwrite
+        .as_deref()
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    Ok(Json(
+        state
+            .service
+            .upload_stream_scoped(
+                scope,
+                &query.path.unwrap_or_default(),
+                &query.name,
+                overwrite,
+                StreamReader::new(body.into_data_stream().map_err(std::io::Error::other)),
+            )
+            .await?,
+    ))
+}
+
+pub(crate) async fn read_text_file(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiQuery(query): ApiQuery<FileTextQuery>,
+) -> ApiResult<FileTextContent> {
+    Ok(Json(
+        state
+            .service
+            .read_text_file_scoped(scope, &query.path)
+            .await?,
+    ))
+}
+
+pub(crate) async fn write_text_file(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiJson(body): ApiJson<FileTextWriteRequest>,
+) -> ApiResult<FileWriteResponse> {
+    Ok(Json(
+        state.service.write_text_file_scoped(scope, body).await?,
+    ))
+}
+
+pub(crate) async fn rename_entry(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiJson(body): ApiJson<FileRenameRequest>,
+) -> ApiResult<FileWriteResponse> {
+    Ok(Json(
+        state
+            .service
+            .rename_entry_scoped(scope, &body.path, &body.new_name)
+            .await?,
+    ))
+}
+
+pub(crate) async fn delete_entry(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiQuery(query): ApiQuery<FileDeleteQuery>,
+) -> ApiResult<FileDeleteResponse> {
+    Ok(Json(
+        state
+            .service
+            .delete_entry_scoped(scope, &query.path)
             .await?,
     ))
 }
@@ -213,7 +332,11 @@ pub(crate) fn content_disposition(disposition: &str, name: &str) -> String {
         })
         .collect();
     let fallback = fallback.trim().trim_matches('.');
-    let fallback = if fallback.is_empty() { "download" } else { fallback };
+    let fallback = if fallback.is_empty() {
+        "download"
+    } else {
+        fallback
+    };
     let encoded = utf8_percent_encode(name, NON_ALPHANUMERIC).to_string();
     format!("{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }

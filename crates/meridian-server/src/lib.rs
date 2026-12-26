@@ -5,8 +5,8 @@ mod middleware;
 mod routes;
 
 use anyhow::Context;
-use meridian_core::models::ServerMeta;
 use meridian_core::models::AccessScope;
+use meridian_core::models::ServerMeta;
 use meridian_core::platform::share::ShareDeviceStore;
 use meridian_core::AppService;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -227,10 +227,10 @@ pub async fn spawn_server(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-            .with_graceful_shutdown(async move {
-                shutdown_wait.cancelled().await;
-            })
-            .await;
+        .with_graceful_shutdown(async move {
+            shutdown_wait.cancelled().await;
+        })
+        .await;
         if let Err(error) = result {
             tracing::error!(%error, "meridian HTTP server stopped unexpectedly");
         }
@@ -257,6 +257,9 @@ mod tests {
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(169, 254, 1, 2)));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
         assert!(!is_usable_lan_ipv4(Ipv4Addr::new(198, 19, 0, 1)));
-        assert!(lan_priority(Ipv4Addr::new(192, 168, 1, 2)) < lan_priority(Ipv4Addr::new(100, 100, 1, 2)));
+        assert!(
+            lan_priority(Ipv4Addr::new(192, 168, 1, 2))
+                < lan_priority(Ipv4Addr::new(100, 100, 1, 2))
+        );
     }
 }

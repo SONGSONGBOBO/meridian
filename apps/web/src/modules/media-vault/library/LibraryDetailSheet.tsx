@@ -9,7 +9,7 @@ import {
 import { toast } from 'sonner';
 import { api } from '../../../lib/api';
 import type { LibraryItem, LibraryLocalFile } from '../../../lib/types';
-import { kindFromName, parentRel } from '../../../lib/files';
+import { isPreviewable, kindFromName, parentRel } from '../../../lib/files';
 import {
   copyText,
   formatBytes,
@@ -46,7 +46,7 @@ interface LibraryDetailSheetProps {
   onReparse: (item: LibraryItem) => void;
   reparsing: boolean;
   onDownload: (item: LibraryItem) => void;
-  onOpenLocalFile: (file: LibraryLocalFile) => void;
+  onPlayLocalFile: (file: LibraryLocalFile) => void;
   onOpenLocalDir: (file: LibraryLocalFile) => void;
 }
 
@@ -57,7 +57,7 @@ export function LibraryDetailSheet({
   onReparse,
   reparsing,
   onDownload,
-  onOpenLocalFile,
+  onPlayLocalFile,
   onOpenLocalDir,
 }: LibraryDetailSheetProps) {
   if (!item) {
@@ -74,33 +74,69 @@ export function LibraryDetailSheet({
       else toast.error('复制失败，请检查浏览器剪贴板权限');
     });
   };
+  const isFileItem = item.origin === 'file';
+  const fileRel = item.fileRel ?? item.localFiles[0]?.fileRel ?? '';
+  const primaryFile = item.localFiles[0] ?? null;
   const localVideo = item.localFiles.find(
     (file) => file.exists && kindFromName(file.fileName) === 'video',
   );
-  const coverSrc = localVideo
-    ? api.files.thumbUrl(localVideo.fileRel)
-    : api.videos.thumbUrl(item.id);
-  const coverFallback = localVideo ? api.videos.thumbUrl(item.id) : null;
+  const playableFile =
+    item.localFiles.find(
+      (file) => file.exists && kindFromName(file.fileName) === 'video',
+    ) ??
+    item.localFiles.find(
+      (file) => file.exists && isPreviewable(kindFromName(file.fileName)),
+    );
+  const coverSrc = isFileItem
+    ? localVideo
+      ? api.files.thumbUrl(localVideo.fileRel)
+      : item.category === 'image' && fileRel
+        ? api.files.rawUrl(fileRel)
+        : null
+    : localVideo
+      ? api.files.thumbUrl(localVideo.fileRel)
+      : api.videos.thumbUrl(item.id);
+  const coverFallback = isFileItem ? null : localVideo ? api.videos.thumbUrl(item.id) : null;
 
-  const metaRows: { label: string; value: string }[] = [
-    {
-      label: '媒体分类',
-      value: LIBRARY_CATEGORY_LABELS[item.category] ?? item.category ?? '视频',
-    },
-    { label: '作者', value: item.uploader || '未知作者' },
-    { label: '来源', value: item.extractor },
-    { label: '时长', value: item.isLive ? '直播' : formatDuration(item.durationSecs) },
-    { label: '发布日期', value: formatUploadDate(item.uploadDate) },
-    {
-      label: '观看数',
-      value: item.viewCount !== null ? formatCompactNumber(item.viewCount) : '—',
-    },
-    { label: '格式数量', value: `${item.formatsCount} 个` },
-    { label: '解析次数', value: `${item.parsedCount} 次` },
-    { label: '最近解析', value: formatRelative(item.lastParsedAt) },
-    { label: '首次收录', value: formatShortDate(item.firstSeenAt) },
-    { label: '来源 ID', value: item.sourceId },
-  ];
+  const categoryLabel = LIBRARY_CATEGORY_LABELS[item.category] ?? item.category ?? '视频';
+  const metaRows: { label: string; value: string }[] = isFileItem
+    ? [
+        { label: '媒体分类', value: categoryLabel },
+        {
+          label: '文件大小',
+          value:
+            item.fileSize !== null
+              ? formatBytes(item.fileSize)
+              : primaryFile?.size !== null && primaryFile?.size !== undefined
+                ? formatBytes(primaryFile.size)
+                : '—',
+        },
+        {
+          label: '修改时间',
+          value:
+            item.fileModifiedAt !== null ? formatShortDate(item.fileModifiedAt) : '—',
+        },
+        {
+          label: '所在目录',
+          value: parentRel(fileRel) ? `/${parentRel(fileRel)}` : '共享根目录',
+        },
+      ]
+    : [
+        { label: '媒体分类', value: categoryLabel },
+        { label: '作者', value: item.uploader || '未知作者' },
+        { label: '来源', value: item.extractor },
+        { label: '时长', value: item.isLive ? '直播' : formatDuration(item.durationSecs) },
+        { label: '发布日期', value: formatUploadDate(item.uploadDate) },
+        {
+          label: '观看数',
+          value: item.viewCount !== null ? formatCompactNumber(item.viewCount) : '—',
+        },
+        { label: '格式数量', value: `${item.formatsCount} 个` },
+        { label: '解析次数', value: `${item.parsedCount} 次` },
+        { label: '最近解析', value: formatRelative(item.lastParsedAt) },
+        { label: '首次收录', value: formatShortDate(item.firstSeenAt) },
+        { label: '来源 ID', value: item.sourceId },
+      ];
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -108,18 +144,32 @@ export function LibraryDetailSheet({
         <div className="flex shrink-0 items-start gap-3 border-b border-border px-4 py-4 pr-12">
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusPill tone="info">{item.extractor}</StatusPill>
-              <span className="truncate font-mono text-[11px] text-muted-foreground">
-                #{item.sourceId}
-              </span>
+              <StatusPill tone="info">{isFileItem ? '目录文件' : item.extractor}</StatusPill>
+              {!isFileItem ? (
+                <span className="truncate font-mono text-[11px] text-muted-foreground">
+                  #{item.sourceId}
+                </span>
+              ) : null}
             </div>
             <SheetTitle className="text-base font-semibold leading-snug text-foreground">
               {item.title}
             </SheetTitle>
             <SheetDescription className="text-xs">
-              {item.uploader || '未知作者'}
-              {item.durationSecs ? ` · ${formatDuration(item.durationSecs)}` : ''}
-              {item.uploadDate ? ` · ${formatUploadDate(item.uploadDate)}` : ''}
+              {isFileItem ? (
+                <>
+                  {categoryLabel}
+                  {item.fileSize !== null ? ` · ${formatBytes(item.fileSize)}` : ''}
+                  {item.fileModifiedAt !== null
+                    ? ` · ${formatRelative(item.fileModifiedAt)}`
+                    : ''}
+                </>
+              ) : (
+                <>
+                  {item.uploader || '未知作者'}
+                  {item.durationSecs ? ` · ${formatDuration(item.durationSecs)}` : ''}
+                  {item.uploadDate ? ` · ${formatUploadDate(item.uploadDate)}` : ''}
+                </>
+              )}
             </SheetDescription>
           </div>
         </div>
@@ -131,7 +181,8 @@ export function LibraryDetailSheet({
               fallbackSrc={coverFallback}
               title={item.title}
               uploader={item.uploader}
-              extractor={item.extractor}
+              extractor={isFileItem ? undefined : item.extractor}
+              kind={isFileItem && item.category === 'audio' ? 'audio' : 'video'}
             >
               <div className="absolute bottom-2 right-2">
                 {item.isLive ? (
@@ -160,52 +211,69 @@ export function LibraryDetailSheet({
               </div>
             </section>
 
-            <section className="space-y-2">
-              <h3 className="text-xs font-medium text-foreground">来源链接</h3>
-              <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5">
-                <ExternalLink
-                  size={14}
-                  className="mt-0.5 shrink-0 text-subtle-foreground"
-                  aria-hidden="true"
-                />
-                <a
-                  href={item.webpageUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="min-w-0 flex-1 break-all text-xs text-accent underline-offset-2 hover:underline"
-                >
-                  {item.webpageUrl}
-                </a>
-                <IconButton label="复制来源链接" size="sm" onClick={copyOriginal}>
-                  <Link2 size={14} aria-hidden="true" />
-                </IconButton>
-              </div>
-            </section>
+            {isFileItem ? (
+              <section className="space-y-2">
+                <h3 className="text-xs font-medium text-foreground">文件路径</h3>
+                <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5">
+                  <code className="min-w-0 flex-1 break-all font-mono text-xs leading-relaxed text-foreground">
+                    /{fileRel}
+                  </code>
+                </div>
+              </section>
+            ) : (
+              <>
+                <section className="space-y-2">
+                  <h3 className="text-xs font-medium text-foreground">来源链接</h3>
+                  <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5">
+                    <ExternalLink
+                      size={14}
+                      className="mt-0.5 shrink-0 text-subtle-foreground"
+                      aria-hidden="true"
+                    />
+                    <a
+                      href={item.webpageUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="min-w-0 flex-1 break-all text-xs text-accent underline-offset-2 hover:underline"
+                    >
+                      {item.webpageUrl}
+                    </a>
+                    <IconButton label="复制来源链接" size="sm" onClick={copyOriginal}>
+                      <Link2 size={14} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                </section>
 
-            <section className="space-y-2">
-              <h3 className="text-xs font-medium text-foreground">简介</h3>
-              <div className="rounded-lg border border-border bg-card p-3">
-                {item.description ? (
-                  <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
-                    {item.description}
-                  </p>
-                ) : (
-                  <p className="text-xs text-subtle-foreground">这条档案没有保存简介。</p>
-                )}
-              </div>
-            </section>
+                <section className="space-y-2">
+                  <h3 className="text-xs font-medium text-foreground">简介</h3>
+                  <div className="rounded-lg border border-border bg-card p-3">
+                    {item.description ? (
+                      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
+                        {item.description}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-subtle-foreground">这条档案没有保存简介。</p>
+                    )}
+                  </div>
+                </section>
+              </>
+            )}
 
             <section className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-medium text-foreground">关联本地文件</h3>
+                <h3 className="text-xs font-medium text-foreground">
+                  {isFileItem ? '本地文件' : '关联本地文件'}
+                </h3>
                 <span className="text-[11px] tabular-nums text-muted-foreground">
                   {item.localFiles.length} 个
                 </span>
               </div>
               {item.localFiles.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs leading-relaxed text-muted-foreground">
-                  尚未关联本地文件。解析并下载该视频后，已下载文件会自动关联到这里。
-                </p>
+              <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs leading-relaxed text-muted-foreground">
+                {isFileItem
+                  ? '共享目录中的文件已不存在，请重新扫描目录或检查文件是否被移动。'
+                  : '尚未关联本地文件。解析并下载该视频后，已下载文件会自动关联到这里。'}
+              </p>
               ) : (
                 <ul className="space-y-2">
                   {item.localFiles.map((file) => (
@@ -249,11 +317,11 @@ export function LibraryDetailSheet({
                           variant="soft"
                           size="sm"
                           disabled={!file.exists}
-                          onClick={() => onOpenLocalFile(file)}
-                          title={file.exists ? '在文件页预览此文件' : '本地文件已不存在'}
+                          onClick={() => onPlayLocalFile(file)}
+                          title={file.exists ? '直接播放此本地文件' : '本地文件已不存在'}
                         >
                           <Play size={12} aria-hidden="true" />
-                          打开文件
+                          {isPreviewable(kindFromName(file.fileName)) ? '直接播放' : '打开文件'}
                         </Button>
                         <Button
                           variant="ghost"
@@ -274,18 +342,81 @@ export function LibraryDetailSheet({
         </ScrollArea>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-3">
-          <Button variant="primary" size="sm" onClick={() => onReparse(item)} loading={reparsing}>
-            {!reparsing ? <RefreshCw size={14} aria-hidden="true" /> : null}
-            重新解析
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => onDownload(item)}>
-            <Download size={14} aria-hidden="true" />
-            下载
-          </Button>
-          <Button variant="ghost" size="sm" onClick={copyOriginal} className="sm:ml-auto">
-            <Link2 size={14} aria-hidden="true" />
-            复制原链接
-          </Button>
+          {isFileItem ? (
+            <>
+              {primaryFile && isPreviewable(kindFromName(primaryFile.fileName)) ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => onPlayLocalFile(primaryFile)}
+                >
+                  <Play size={14} aria-hidden="true" />
+                  {kindFromName(primaryFile.fileName) === 'video' ||
+                  kindFromName(primaryFile.fileName) === 'audio'
+                    ? '直接播放'
+                    : '预览'}
+                </Button>
+              ) : null}
+              {primaryFile ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => onOpenLocalDir(primaryFile)}
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  所在目录
+                </Button>
+              ) : null}
+              {primaryFile ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const link = document.createElement('a');
+                    link.href = api.files.rawUrl(primaryFile.fileRel, { download: true });
+                    link.download = primaryFile.fileName;
+                    link.rel = 'noopener';
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                  }}
+                >
+                  <Download size={14} aria-hidden="true" />
+                  下载
+                </Button>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {playableFile ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => onPlayLocalFile(playableFile)}
+                >
+                  <Play size={14} aria-hidden="true" />
+                  直接播放
+                </Button>
+              ) : null}
+              <Button
+                variant={playableFile ? 'secondary' : 'primary'}
+                size="sm"
+                onClick={() => onReparse(item)}
+                loading={reparsing}
+              >
+                {!reparsing ? <RefreshCw size={14} aria-hidden="true" /> : null}
+                重新解析
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => onDownload(item)}>
+                <Download size={14} aria-hidden="true" />
+                下载
+              </Button>
+              <Button variant="ghost" size="sm" onClick={copyOriginal} className="sm:ml-auto">
+                <Link2 size={14} aria-hidden="true" />
+                复制原链接
+              </Button>
+            </>
+          )}
         </div>
       </SheetContent>
     </Sheet>

@@ -132,7 +132,12 @@ pub fn normalize_title(input: &str) -> String {
 
 fn title_candidates(identity: &MediaIdentity) -> Vec<String> {
     let mut out = vec![normalize_title(&identity.title)];
-    if let Some(uploader) = identity.uploader.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+    if let Some(uploader) = identity
+        .uploader
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
         out.push(normalize_title(&format!("{uploader} - {}", identity.title)));
     }
     out.retain(|s| !s.is_empty());
@@ -326,6 +331,19 @@ pub async fn find_file_duplicates(
         if !is_media_kind(&kind) {
             continue;
         }
+        checked_files += 1;
+        let stem = Path::new(&name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&name);
+        let is_source_id = filename_has_source_id(&name, &identity.source_id);
+        let is_title_candidate = {
+            let base = normalize_title(strip_trailing_bracket(stem));
+            !base.is_empty() && candidates.contains(&base)
+        };
+        if !is_source_id && !is_title_candidate {
+            continue;
+        }
         let path = entry.path();
         let Ok(canonical) = tokio::fs::canonicalize(&path).await else {
             continue;
@@ -339,7 +357,7 @@ pub async fn find_file_duplicates(
         if !meta.is_file() {
             continue;
         }
-        checked_files += 1;
+
         let modified_at = meta
             .modified()
             .ok()
@@ -347,26 +365,16 @@ pub async fn find_file_duplicates(
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
         let size = meta.len();
-        let stem = Path::new(&name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&name);
-        let is_source_id = filename_has_source_id(&name, &identity.source_id);
-        let is_title_candidate = {
-            let base = normalize_title(strip_trailing_bracket(stem));
-            !base.is_empty() && candidates.contains(&base)
-        };
-        if !is_source_id && !is_title_candidate {
-            continue;
-        }
         let probe = cached_probe(&canonical, modified_at, size, ffprobe, cache).await;
-        let mut item = match classify_file_match(identity, &name, probe.as_ref(), ffprobe.is_some()) {
+        let mut item = match classify_file_match(identity, &name, probe.as_ref(), ffprobe.is_some())
+        {
             Some(item) => item,
             None => continue,
         };
         item.size_bytes = Some(size);
         item.modified_at = Some(modified_at);
-        item.path = rel_from_final_path(root, &canonical).or_else(|| Some(canonical.to_string_lossy().to_string()));
+        item.path = rel_from_final_path(root, &canonical)
+            .or_else(|| Some(canonical.to_string_lossy().to_string()));
         out.push(item);
     }
     out.sort_by(|a, b| {
@@ -502,17 +510,27 @@ mod tests {
     fn normalizes_titles_and_strips_only_trailing_id() {
         assert_eq!(normalize_title("Me at the zoo — 4K!"), "meatthezoo4k");
         assert_eq!(normalize_title("ＭＥ　ＡＴ　ＴＨＥ　ＺＯＯ"), "meatthezoo");
-        assert_eq!(strip_trailing_bracket("Author - Title [abc]"), "Author - Title");
-        assert_eq!(strip_trailing_bracket("Title [part] tail"), "Title [part] tail");
+        assert_eq!(
+            strip_trailing_bracket("Author - Title [abc]"),
+            "Author - Title"
+        );
+        assert_eq!(
+            strip_trailing_bracket("Title [part] tail"),
+            "Title [part] tail"
+        );
     }
 
     #[test]
     fn source_id_wins_even_when_title_changed() {
         let id = identity();
-        let item = classify_file_match(&id, "Different title [jNQXAC9IVRw].mp4", None, true).unwrap();
+        let item =
+            classify_file_match(&id, "Different title [jNQXAC9IVRw].mp4", None, true).unwrap();
         assert_eq!(item.confidence, "high");
         assert_eq!(item.reason_code, "filename_source_id");
-        assert!(filename_has_source_id("Author - x [jnqxac9ivrw].webm", "jNQXAC9IVRw"));
+        assert!(filename_has_source_id(
+            "Author - x [jnqxac9ivrw].webm",
+            "jNQXAC9IVRw"
+        ));
     }
 
     #[test]
@@ -530,7 +548,8 @@ mod tests {
             ..close.clone()
         };
         // Author-prefixed filename after the [ID] was removed.
-        let item = classify_file_match(&id, "Author - Me at the Zoo 4K.mp4", Some(&close), true).unwrap();
+        let item =
+            classify_file_match(&id, "Author - Me at the Zoo 4K.mp4", Some(&close), true).unwrap();
         assert_eq!(item.confidence, "medium");
         assert_eq!(item.reason_code, "title_and_duration");
         assert_eq!(item.height, Some(1080));
@@ -571,7 +590,10 @@ mod tests {
         assert_ne!(t1, t3);
         let mut other_format = f.clone();
         other_format.key = "best".into();
-        assert_ne!(t1, build_duplicate_token(&id, "Downloads", &other_format, &[a.clone()]));
+        assert_ne!(
+            t1,
+            build_duplicate_token(&id, "Downloads", &other_format, &[a.clone()])
+        );
         let mut b = a.clone();
         b.confidence = "high".into();
         assert_ne!(t1, build_duplicate_token(&id, "Downloads", &f, &[a, b]));
@@ -587,7 +609,10 @@ mod tests {
         assert!(cache.get("a").await.is_some());
         cache.insert("c".into(), None).await;
         assert_eq!(cache.len().await, 2);
-        assert!(cache.get("b").await.is_none(), "least recently used entry should be evicted");
+        assert!(
+            cache.get("b").await.is_none(),
+            "least recently used entry should be evicted"
+        );
         assert!(cache.get("a").await.is_some());
         assert!(cache.get("c").await.is_some());
         // Updating an existing key does not grow the cache.

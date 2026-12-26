@@ -32,7 +32,8 @@ impl AppService {
         tag: Option<&str>,
         author: Option<&str>,
     ) -> Result<FileListing, CoreError> {
-        self.list_files_scoped(AccessScope::Remote, rel, sort, tag, author).await
+        self.list_files_scoped(AccessScope::Remote, rel, sort, tag, author)
+            .await
     }
 
     pub async fn list_files_scoped(
@@ -47,13 +48,35 @@ impl AppService {
         listing::list_files_scoped(&self.inner.pool, &ctx, rel, sort, tag, author).await
     }
 
+    pub async fn list_files_page(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        sort: Option<&str>,
+        tag: Option<&str>,
+        author: Option<&str>,
+        page: listing::FilePage,
+    ) -> Result<FileListing, CoreError> {
+        listing::list_page(
+            &self.inner.pool,
+            &self.access_context(scope),
+            rel,
+            sort,
+            tag,
+            author,
+            page,
+        )
+        .await
+    }
+
     pub async fn search_files(
         &self,
         rel: &str,
         query: &str,
         limit: usize,
     ) -> Result<SearchResponse, CoreError> {
-        self.search_files_scoped(AccessScope::Remote, rel, query, limit).await
+        self.search_files_scoped(AccessScope::Remote, rel, query, limit)
+            .await
     }
 
     pub async fn search_files_scoped(
@@ -68,7 +91,16 @@ impl AppService {
     }
 
     pub async fn file_facets(&self) -> Result<FileFacets, CoreError> {
-        listing::get_facets(&self.inner.pool).await
+        self.file_facets_scoped(AccessScope::Remote).await
+    }
+
+    pub async fn file_facets_scoped(&self, scope: AccessScope) -> Result<FileFacets, CoreError> {
+        let roots = self
+            .remote_root_infos()
+            .into_iter()
+            .map(|r| format!("@root/{}/", r.id))
+            .collect::<Vec<_>>();
+        listing::scoped_facets(&self.inner.pool, &roots, scope == AccessScope::Local).await
     }
 
     /// List only directories under `rel`, using the same root confinement and
@@ -95,7 +127,10 @@ impl AppService {
         scope: AccessScope,
         rel: &str,
     ) -> Result<FileTagsResponse, CoreError> {
+        let _guard = self.inner.file_mutations.lock().await;
         let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        let logical =
+            access::managed_path(&self.access_context(scope), &canonical).unwrap_or(logical);
         if !canonical.is_file() {
             return Err(CoreError::bad_request("只能给普通文件添加标签"));
         }
@@ -103,7 +138,8 @@ impl AppService {
     }
 
     pub async fn add_file_tag(&self, rel: &str, name: &str) -> Result<FileTagsResponse, CoreError> {
-        self.add_file_tag_scoped(AccessScope::Remote, rel, name).await
+        self.add_file_tag_scoped(AccessScope::Remote, rel, name)
+            .await
     }
 
     pub async fn add_file_tag_scoped(
@@ -112,7 +148,10 @@ impl AppService {
         rel: &str,
         name: &str,
     ) -> Result<FileTagsResponse, CoreError> {
+        let _guard = self.inner.file_mutations.lock().await;
         let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        let logical =
+            access::managed_path(&self.access_context(scope), &canonical).unwrap_or(logical);
         if !canonical.is_file() {
             return Err(CoreError::bad_request("只能给普通文件添加标签"));
         }
@@ -121,8 +160,13 @@ impl AppService {
         Ok(result)
     }
 
-    pub async fn remove_file_tag(&self, rel: &str, name: &str) -> Result<FileTagsResponse, CoreError> {
-        self.remove_file_tag_scoped(AccessScope::Remote, rel, name).await
+    pub async fn remove_file_tag(
+        &self,
+        rel: &str,
+        name: &str,
+    ) -> Result<FileTagsResponse, CoreError> {
+        self.remove_file_tag_scoped(AccessScope::Remote, rel, name)
+            .await
     }
 
     pub async fn remove_file_tag_scoped(
@@ -131,7 +175,10 @@ impl AppService {
         rel: &str,
         name: &str,
     ) -> Result<FileTagsResponse, CoreError> {
+        let _guard = self.inner.file_mutations.lock().await;
         let (logical, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
+        let logical =
+            access::managed_path(&self.access_context(scope), &canonical).unwrap_or(logical);
         if !canonical.is_file() {
             return Err(CoreError::bad_request("只能操作普通文件的标签"));
         }
@@ -142,7 +189,8 @@ impl AppService {
 
     /// Resolve a downloadable/previewable regular file inside root.
     pub async fn resolve_file_for_read(&self, rel: &str) -> Result<(String, PathBuf), CoreError> {
-        self.resolve_file_for_read_scoped(AccessScope::Remote, rel).await
+        self.resolve_file_for_read_scoped(AccessScope::Remote, rel)
+            .await
     }
 
     pub async fn resolve_file_for_read_scoped(

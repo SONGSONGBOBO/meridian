@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import type { SystemInfo } from '../../../lib/types';
 import { SlidersHorizontal } from 'lucide-react';
 import { normalizeDownloadDir } from '../../../lib/files';
 import { usePreferences } from '../../../lib/store';
@@ -9,7 +11,7 @@ import { DownloadDefaultsForm } from './DownloadDefaultsForm';
 
 export function DownloadSettingsPopover() {
   const downloadDir = usePreferences((state) => state.downloadDir);
-  const maxConcurrent = usePreferences((state) => state.maxConcurrent);
+  const { maxConcurrentDownloads: maxConcurrent } = useOutletContext<SystemInfo>();
   const setDownloadDir = usePreferences((state) => state.setDownloadDir);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -31,7 +33,7 @@ export function DownloadSettingsPopover() {
           <div className="border-b border-border px-4 py-3">
             <div className="text-sm font-semibold text-foreground">下载设置</div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-              同步保存到本设备与服务端默认值，设置页也会保持同一份数据。
+              保存目录和分片设置保存在本设备。主机可另行保存服务端默认值。
             </p>
           </div>
           <div className="max-h-[min(70dvh,30rem)] overflow-y-auto p-4">

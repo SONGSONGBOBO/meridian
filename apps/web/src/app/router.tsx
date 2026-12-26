@@ -7,6 +7,7 @@ import { AppShell } from '../platform/shell/AppShell';
 const FilesPage = lazy(() => import('../modules/media-vault/files/FilesPage'));
 const DownloadsPage = lazy(() => import('../modules/media-vault/downloads/DownloadsPage'));
 const LibraryPage = lazy(() => import('../modules/media-vault/library/LibraryPage'));
+const ClipboardPage = lazy(() => import('../modules/media-vault/clipboard/ClipboardPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
 function PageFallback() {
@@ -63,6 +64,14 @@ export function AppRouter({ system }: { system: SystemInfo }) {
             element={
               <Suspended>
                 <LibraryPage />
+              </Suspended>
+            }
+          />
+          <Route
+            path="clipboard"
+            element={
+              <Suspended>
+                <ClipboardPage />
               </Suspended>
             }
           />

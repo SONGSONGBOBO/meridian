@@ -17,7 +17,7 @@ impl AppService {
         self.inner.events.subscribe()
     }
 
-    pub(crate) fn publish(&self, kind: &str) {
+    pub fn publish(&self, kind: &str) {
         let _ = self.inner.events.send(ServerEvent {
             kind: kind.to_string(),
             at: now_ms(),

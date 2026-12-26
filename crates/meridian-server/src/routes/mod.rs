@@ -1,5 +1,6 @@
 //! HTTP routes grouped by domain.
 
+pub(crate) mod clipboard;
 pub(crate) mod downloads;
 pub(crate) mod files;
 pub(crate) mod history;

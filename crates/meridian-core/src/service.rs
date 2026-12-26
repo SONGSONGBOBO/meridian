@@ -39,9 +39,16 @@ impl AppService {
         let mut config = config;
         config.root_dir = root.clone();
         config.data_dir = data_dir;
-        tracing::debug!(elapsed_ms = init_started.elapsed().as_millis() as u64, "core paths resolved");
+        let _ = std::fs::create_dir_all(tools::yt_dlp_plugins_dir(&config.data_dir));
+        tracing::debug!(
+            elapsed_ms = init_started.elapsed().as_millis() as u64,
+            "core paths resolved"
+        );
         let pool = db::connect(&config).await?;
-        tracing::debug!(elapsed_ms = init_started.elapsed().as_millis() as u64, "database ready");
+        tracing::debug!(
+            elapsed_ms = init_started.elapsed().as_millis() as u64,
+            "database ready"
+        );
         match legacy::maybe_auto_import_legacy(&pool, &config).await {
             Ok(Some(summary)) => tracing::info!(
                 videos = summary.videos,
@@ -53,11 +60,19 @@ impl AppService {
             Ok(None) => {}
             Err(error) => tracing::warn!(%error, "legacy lan-files import skipped"),
         }
-        tracing::debug!(elapsed_ms = init_started.elapsed().as_millis() as u64, "legacy import checked");
+        tracing::debug!(
+            elapsed_ms = init_started.elapsed().as_millis() as u64,
+            "legacy import checked"
+        );
         let resolved_tools = tools::resolve_tools(&config).await;
-        tracing::debug!(elapsed_ms = init_started.elapsed().as_millis() as u64, "tools resolved");
-        let tool_info = tools::quick_tool_infos(&resolved_tools);
-        let remote_roots = crate::modules::files::access::load_remote_roots(&pool, &config.data_dir, &root).await?;
+        tracing::debug!(
+            elapsed_ms = init_started.elapsed().as_millis() as u64,
+            "tools resolved"
+        );
+        let tool_info = tools::quick_tool_infos(&resolved_tools, &config);
+        let remote_roots =
+            crate::modules::files::access::load_remote_roots(&pool, &config.data_dir, &root)
+                .await?;
         let max_seq: i64 =
             sqlx::query_scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM parse_items")
                 .fetch_one(&pool)
@@ -67,8 +82,10 @@ impl AppService {
                 .fetch_one(&pool)
                 .await?;
         let (events, _) = broadcast::channel(256);
+        let tool_config = config.clone();
         let inner = AppInner {
             config,
+            workspace_id: uuid::Uuid::new_v4().to_string(),
             root,
             remote_roots: std::sync::RwLock::new(remote_roots),
             pool,
@@ -81,28 +98,38 @@ impl AppService {
             parse_cancels: Mutex::new(HashMap::new()),
             download_cancels: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
-            started: AtomicBool::new(false),
+            workers: Mutex::new(None),
             queue_seq: AtomicI64::new(max_seq),
             download_queue_seq: AtomicI64::new(max_download_seq),
             enqueue_lock: Mutex::new(()),
             start_lock: Mutex::new(()),
+            clipboard_config: tokio::sync::RwLock::new(None),
             settings_lock: Mutex::new(()),
+            file_mutations: Mutex::new(()),
+            uploads: tokio::sync::Semaphore::new(4),
+            library_scan_lock: Mutex::new(None),
+            library_dirty: AtomicBool::new(true),
             probe_cache: ProbeCache::default(),
         };
         let service = Self {
             inner: Arc::new(inner),
         };
-        tracing::debug!(elapsed_ms = init_started.elapsed().as_millis() as u64, "app service ready");
+        tracing::debug!(
+            elapsed_ms = init_started.elapsed().as_millis() as u64,
+            "app service ready"
+        );
         // Version probing spawns external tools; do it after startup so the
         // window/HTTP server appear immediately, then publish updated info.
         let tools_snapshot = resolved_tools;
         if tools_snapshot.yt_dlp.is_some()
             || tools_snapshot.ffmpeg.is_some()
             || tools_snapshot.ffprobe.is_some()
+            || tools_snapshot.lux.is_some()
+            || tools_snapshot.you_get.is_some()
         {
             let weak = Arc::downgrade(&service.inner);
             tokio::spawn(async move {
-                let info = tools::tool_infos(&tools_snapshot).await;
+                let info = tools::tool_infos(&tools_snapshot, &tool_config).await;
                 if let Some(inner) = weak.upgrade() {
                     if let Ok(mut guard) = inner.tool_info.write() {
                         *guard = info;
@@ -119,6 +146,11 @@ impl AppService {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.inner.pool
+    }
+
+    /// Opaque per-runtime identifier. Never reuse a stale confirmation on another root.
+    pub fn workspace_id(&self) -> &str {
+        &self.inner.workspace_id
     }
 
     pub fn root(&self) -> &Path {
@@ -152,9 +184,27 @@ impl AppService {
             .clone()
     }
 
+    pub(crate) fn lux(&self) -> Option<PathBuf> {
+        self.inner
+            .tools
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .lux
+            .clone()
+    }
+
+    pub(crate) fn you_get(&self) -> Option<PathBuf> {
+        self.inner
+            .tools
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .you_get
+            .clone()
+    }
+
     async fn refresh_tools_info(&self) -> ToolsInfo {
         let resolved = tools::resolve_tools(&self.inner.config).await;
-        let info = tools::tool_infos(&resolved).await;
+        let info = tools::tool_infos(&resolved, &self.inner.config).await;
         *self
             .inner
             .tools
@@ -184,9 +234,7 @@ impl AppService {
             normalized.as_str(),
             "yt-dlp" | "ytdlp" | "ffmpeg" | "ffprobe" | "ffmpeg+ffprobe"
         ) {
-            return Err(CoreError::bad_request(format!(
-                "不支持下载该工具：{tool}"
-            )));
+            return Err(CoreError::bad_request(format!("不支持下载该工具：{tool}")));
         }
         let already_available = {
             let guard = self
@@ -227,9 +275,6 @@ impl AppService {
     }
 
     pub(crate) fn next_download_queue_seq(&self) -> i64 {
-        self.inner
-            .download_queue_seq
-            .fetch_add(1, Ordering::SeqCst)
-            + 1
+        self.inner.download_queue_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 }

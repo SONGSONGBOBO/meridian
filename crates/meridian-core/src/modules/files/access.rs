@@ -11,8 +11,9 @@
 //!   roots (and, for local requests, local drives/volumes and home directory).
 
 use crate::error::CoreError;
-use crate::models::{AccessScope, Breadcrumb, SharedRootInfo, SharedRootInput};
+use crate::models::{now_ms, AccessScope, Breadcrumb, SharedRootInfo, SharedRootInput};
 use crate::modules::files::paths::{join_rel, normalize_rel, parent_rel};
+use sqlx::Row;
 use std::path::{Path, PathBuf};
 
 pub const LOCATIONS_PATH: &str = "@locations";
@@ -131,6 +132,70 @@ pub fn join_logical(base: &str, child: &str) -> String {
     }
 }
 
+pub fn parent_logical_path(logical: &str) -> Option<String> {
+    parent_logical(logical)
+}
+
+/// Canonical managed roots (primary shared root + configured extra roots).
+/// Mutating file operations are restricted to these roots even for local
+/// callers; arbitrary local absolute paths remain read-only.
+pub fn managed_roots(ctx: &AccessContext) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let primary =
+        std::fs::canonicalize(&ctx.primary_root).unwrap_or_else(|_| ctx.primary_root.clone());
+    roots.push(primary);
+    for root in &ctx.remote_roots {
+        let canonical = std::fs::canonicalize(&root.path).unwrap_or_else(|_| root.path.clone());
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+pub(crate) fn reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case("@root") || name.eq_ignore_ascii_case(LOCATIONS_PATH)
+}
+
+fn virtual_collision(ctx: &AccessContext, canonical: &Path) -> bool {
+    canonical
+        .strip_prefix(&ctx.primary_root)
+        .ok()
+        .and_then(|rel| rel.iter().next())
+        .is_some_and(|first| reserved(&first.to_string_lossy()))
+}
+
+pub fn is_writable_path(ctx: &AccessContext, canonical: &Path) -> bool {
+    if virtual_collision(ctx, canonical) {
+        return false;
+    }
+    managed_roots(ctx)
+        .iter()
+        .any(|root| canonical.starts_with(root))
+}
+
+/// Canonical storage key for the managed root, including absolute UI aliases.
+pub(crate) fn managed_path(ctx: &AccessContext, path: &Path) -> Option<String> {
+    if virtual_collision(ctx, path) {
+        return None;
+    }
+    if let Ok(rel) = path.strip_prefix(&ctx.primary_root) {
+        return Some(rel.to_string_lossy().replace('\\', "/"));
+    }
+    ctx.remote_roots.iter().find_map(|root| {
+        let rel = path.strip_prefix(&root.path).ok()?;
+        let prefix = format!("{REMOTE_ROOT_PREFIX}{}", root.id);
+        if rel.as_os_str().is_empty() {
+            Some(prefix)
+        } else {
+            Some(join_logical(
+                &prefix,
+                &rel.to_string_lossy().replace('\\', "/"),
+            ))
+        }
+    })
+}
+
 fn parent_logical(logical: &str) -> Option<String> {
     if logical.is_empty() {
         return None;
@@ -200,13 +265,10 @@ fn breadcrumbs_for(logical_root: &str, root_name: &str, rel: &str) -> Vec<Breadc
 
 fn is_windows_drive_logical(logical: &str) -> bool {
     let bytes = logical.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'/'
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
 }
 
-fn is_local_absolute(raw: &str) -> bool {
+pub(crate) fn is_local_absolute(raw: &str) -> bool {
     #[cfg(windows)]
     {
         if raw.starts_with("\\\\") || raw.starts_with("//") {
@@ -274,7 +336,10 @@ fn local_space_for(canonical: &Path) -> Result<LocalSpace, CoreError> {
             });
         }
         let bytes = normalized.as_bytes();
-        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
         {
             let drive = (bytes[0] as char).to_ascii_uppercase();
             let rel = normalized
@@ -312,6 +377,11 @@ fn resolve_primary(
     expect_dir: bool,
 ) -> Result<ResolvedDir, CoreError> {
     let normalized = normalize_rel(raw)?;
+    if normalized.split('/').next().is_some_and(reserved) {
+        return Err(CoreError::forbidden(
+            "此名称保留给虚拟共享位置，本机请通过绝对路径读取",
+        ));
+    }
     let target = join_rel(&ctx.primary_root, &normalized);
     let missing = if expect_dir {
         "目录不存在或无法访问"
@@ -406,9 +476,7 @@ fn resolve_local_absolute(
     expect_dir: bool,
 ) -> Result<ResolvedDir, CoreError> {
     if ctx.scope != AccessScope::Local {
-        return Err(CoreError::forbidden(
-            "远程访问仅允许访问已配置的共享路径",
-        ));
+        return Err(CoreError::forbidden("远程访问仅允许访问已配置的共享路径"));
     }
     let missing = if expect_dir {
         "目录不存在或无法访问"
@@ -490,6 +558,41 @@ pub fn resolve_file_path(ctx: &AccessContext, raw: &str) -> Result<ResolvedFile,
     })
 }
 
+/// Resolve an existing file or directory (without requiring a particular
+/// type). Used by rename/delete operations.
+pub fn resolve_any_path(ctx: &AccessContext, raw: &str) -> Result<ResolvedFile, CoreError> {
+    if is_locations(raw) {
+        return Err(CoreError::bad_request("不能对该位置执行此操作"));
+    }
+    match resolve_file_path(ctx, raw) {
+        Ok(file) => Ok(file),
+        Err(file_error) => match resolve_dir_path(ctx, raw) {
+            Ok(dir) => Ok(ResolvedFile {
+                logical: dir.logical,
+                canonical: dir
+                    .canonical
+                    .ok_or_else(|| CoreError::not_found("文件或文件夹不存在"))?,
+                space_root: dir.space_root,
+                kind: dir.kind,
+                remote_id: dir.remote_id,
+            }),
+            Err(dir_error) => {
+                if matches!(file_error, CoreError::Forbidden(_))
+                    || matches!(dir_error, CoreError::Forbidden(_))
+                {
+                    Err(CoreError::forbidden("路径超出允许访问的共享目录"))
+                } else if matches!(file_error, CoreError::NotFound(_))
+                    || matches!(dir_error, CoreError::NotFound(_))
+                {
+                    Err(CoreError::not_found("文件或文件夹不存在或无法访问"))
+                } else {
+                    Err(file_error)
+                }
+            }
+        },
+    }
+}
+
 fn locations_entry(name: String, path: String, modified_at: i64) -> LocationEntry {
     LocationEntry {
         name,
@@ -561,7 +664,8 @@ pub fn location_entries(ctx: &AccessContext) -> Vec<LocationEntry> {
                     ctx.primary_name.clone(),
                     Vec::new(),
                 );
-                if let Ok(resolved) = resolve_local_absolute(&access, &canonical.to_string_lossy(), true)
+                if let Ok(resolved) =
+                    resolve_local_absolute(&access, &canonical.to_string_lossy(), true)
                 {
                     if resolved.canonical.as_deref() != Some(ctx.primary_root.as_path())
                         && !resolved.logical.is_empty()
@@ -589,32 +693,69 @@ pub async fn load_remote_roots(
     data_dir: &Path,
     primary_root: &Path,
 ) -> Result<Vec<RemoteRoot>, CoreError> {
-    let raw: Option<String> =
+    // One-time migration from the old JSON blob in settings into remote_roots.
+    let legacy: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key = 'remote_roots'")
             .fetch_optional(pool)
             .await?;
-    let mut roots: Vec<RemoteRoot> = Vec::new();
-    if let Some(raw) = raw {
-        if let Ok(items) = serde_json::from_str::<Vec<SharedRootInfo>>(&raw) {
-            for item in items {
-                if let Ok(path) = std::fs::canonicalize(&item.path) {
-                    if path.is_dir()
-                        && !path.starts_with(data_dir)
-                        && path != primary_root
-                        && !roots.iter().any(|existing| existing.path == path)
-                    {
-                        let name = if item.name.trim().is_empty() {
-                            primary_display_name(&path)
-                        } else {
-                            item.name
-                        };
-                        roots.push(RemoteRoot {
-                            id: item.id,
-                            name,
-                            path,
-                        });
+    if let Some(raw) = legacy {
+        match serde_json::from_str::<Vec<SharedRootInfo>>(&raw) {
+            Ok(items) => {
+                let now = now_ms();
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+                for item in items {
+                    let id = item.id.trim();
+                    let path = item.path.trim();
+                    if id.is_empty() || path.is_empty() {
+                        continue;
                     }
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO remote_roots(id, name, path, created_at, updated_at) \
+                         VALUES(?, ?, ?, ?, ?)",
+                    )
+                    .bind(id)
+                    .bind(item.name.trim())
+                    .bind(path)
+                    .bind(now)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
                 }
+                sqlx::query("DELETE FROM settings WHERE key = 'remote_roots'")
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "ignoring invalid legacy remote_roots setting");
+            }
+        }
+    }
+    let primary_canonical =
+        std::fs::canonicalize(primary_root).unwrap_or_else(|_| primary_root.to_path_buf());
+    let data_canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let rows =
+        sqlx::query("SELECT id, name, path FROM remote_roots ORDER BY created_at ASC, rowid ASC")
+            .fetch_all(pool)
+            .await?;
+    let mut roots: Vec<RemoteRoot> = Vec::new();
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let name: String = row.try_get("name")?;
+        let raw_path: String = row.try_get("path")?;
+        if let Ok(path) = std::fs::canonicalize(&raw_path) {
+            if path.is_dir()
+                && !data_canonical.starts_with(&path)
+                && !path.starts_with(&data_canonical)
+                && path != primary_canonical
+                && !roots.iter().any(|existing| existing.path == path)
+            {
+                let name = if name.trim().is_empty() {
+                    primary_display_name(&path)
+                } else {
+                    name.trim().to_string()
+                };
+                roots.push(RemoteRoot { id, name, path });
             }
         }
     }
@@ -622,12 +763,13 @@ pub async fn load_remote_roots(
         for path in std::env::split_paths(&extra) {
             if let Ok(canonical) = std::fs::canonicalize(&path) {
                 if canonical.is_dir()
-                    && !canonical.starts_with(data_dir)
-                    && canonical != primary_root
+                    && !data_canonical.starts_with(&canonical)
+                    && !canonical.starts_with(&data_canonical)
+                    && canonical != primary_canonical
                     && !roots.iter().any(|existing| existing.path == canonical)
                 {
                     roots.push(RemoteRoot {
-                        id: uuid::Uuid::new_v4().simple().to_string(),
+                        id: crate::platform::db::root_identity(&canonical),
                         name: primary_display_name(&canonical),
                         path: canonical,
                     });
@@ -681,7 +823,9 @@ pub(crate) fn validate_remote_roots(
             return Err(CoreError::bad_request("共享路径必须是文件夹"));
         }
         if canonical == primary_root {
-            return Err(CoreError::bad_request("该路径已作为主共享目录，无需重复添加"));
+            return Err(CoreError::bad_request(
+                "该路径已作为主共享目录，无需重复添加",
+            ));
         }
         if canonical.starts_with(&data_dir) || data_dir.starts_with(&canonical) {
             return Err(CoreError::forbidden(
@@ -702,7 +846,7 @@ pub(crate) fn validate_remote_roots(
                         .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
             })
             .map(str::to_string)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+            .unwrap_or_else(|| crate::platform::db::root_identity(&canonical));
         if !ids.insert(id.clone()) {
             id = uuid::Uuid::new_v4().simple().to_string();
             ids.insert(id.clone());
@@ -791,11 +935,18 @@ mod tests {
             resolve_file_path(&remote, "@root/extra/../outside/secret.txt"),
             Err(CoreError::Forbidden(_))
         ));
-        assert!(resolve_dir_path(&remote, LOCATIONS_PATH).unwrap().canonical.is_none());
+        assert!(resolve_dir_path(&remote, LOCATIONS_PATH)
+            .unwrap()
+            .canonical
+            .is_none());
         assert!(resolve_dir_path(&remote, "@root/extra").is_ok());
         let remote_entries = location_entries(&remote);
-        assert!(remote_entries.iter().any(|entry| entry.path == "@root/extra"));
-        assert!(!remote_entries.iter().any(|entry| entry.path == "C:/" || entry.path == "/"));
+        assert!(remote_entries
+            .iter()
+            .any(|entry| entry.path == "@root/extra"));
+        assert!(!remote_entries
+            .iter()
+            .any(|entry| entry.path == "C:/" || entry.path == "/"));
         let local_entries = location_entries(&local);
         #[cfg(windows)]
         assert!(local_entries.iter().any(|entry| entry.path.ends_with(":/")));

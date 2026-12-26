@@ -8,6 +8,18 @@ fn main() {
         let _ = std::fs::create_dir_all(dist);
     }
     let index = dist.join("index.html");
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        let html = std::fs::read_to_string(&index).unwrap_or_default();
+        let entry = html
+            .split("src=\"/")
+            .skip(1)
+            .filter_map(|part| part.split('"').next())
+            .find(|p| p.starts_with("assets/") && p.ends_with(".js"));
+        assert!(
+            entry.is_some_and(|p| dist.join(p).is_file()),
+            "Missing built web assets. Run pnpm build:web before building a release."
+        );
+    }
     if !index.exists() {
         let _ = std::fs::write(
             &index,
@@ -16,4 +28,3 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=../../apps/web/dist");
 }
-

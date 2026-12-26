@@ -24,9 +24,10 @@ fn base_config(temp: &TempDir, parse_delay_ms: u64, download_delay_ms: u64) -> C
         download_delay_ms.to_string(),
     );
     if parse_delay_ms > 0 {
-        config
-            .tool_env
-            .insert("FAKE_YTDLP_PARSE_DELAY_MS".to_string(), parse_delay_ms.to_string());
+        config.tool_env.insert(
+            "FAKE_YTDLP_PARSE_DELAY_MS".to_string(),
+            parse_delay_ms.to_string(),
+        );
     }
     config
 }
@@ -90,16 +91,33 @@ async fn files_tags_filters_sorting_and_search() {
     std::fs::write(root.join("Docs").join("notes-10.md"), "# more").unwrap();
 
     let svc = AppService::new(config).await.unwrap();
-    let listing = svc.list_files("", Some("name-asc"), None, None).await.unwrap();
+    let listing = svc
+        .list_files("", Some("name-asc"), None, None)
+        .await
+        .unwrap();
     let names: Vec<&str> = listing.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["Docs", "Downloads", "a2.txt", "a10.txt", "Broll.JPG", "Clip [abc123].mp4"]
+        vec![
+            "Docs",
+            "Downloads",
+            "a2.txt",
+            "a10.txt",
+            "Broll.JPG",
+            "Clip [abc123].mp4"
+        ]
     );
     assert_eq!(listing.total, 6);
 
-    let size_sorted = svc.list_files("", Some("size-desc"), None, None).await.unwrap();
-    let names: Vec<&str> = size_sorted.entries.iter().map(|e| e.name.as_str()).collect();
+    let size_sorted = svc
+        .list_files("", Some("size-desc"), None, None)
+        .await
+        .unwrap();
+    let names: Vec<&str> = size_sorted
+        .entries
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
     assert_eq!(names[0], "Docs");
     assert_eq!(names[2], "Clip [abc123].mp4");
     assert_eq!(names[3], "Broll.JPG");
@@ -127,7 +145,10 @@ async fn files_tags_filters_sorting_and_search() {
     assert_eq!(filtered.entries[0].path, "a10.txt");
     assert_eq!(filtered.total, 6);
 
-    let docs = svc.list_files("Docs", Some("name-asc"), None, None).await.unwrap();
+    let docs = svc
+        .list_files("Docs", Some("name-asc"), None, None)
+        .await
+        .unwrap();
     let names: Vec<&str> = docs.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, vec!["Nested", "notes-1.md", "notes-10.md"]);
     assert_eq!(docs.parent.as_deref(), Some(""));
@@ -164,11 +185,16 @@ async fn files_tags_filters_sorting_and_search() {
     let after = svc.remove_file_tag("a10.txt", "Work").await.unwrap();
     assert!(after.tags.is_empty());
     let facets = svc.file_facets().await.unwrap();
-    assert!(!facets.tags.iter().any(|t| t.name == "旅行" || t.name == "Work"));
+    assert!(!facets
+        .tags
+        .iter()
+        .any(|t| t.name == "旅行" || t.name == "Work"));
 
     // 20 tags per file is the hard limit.
     for i in 0..20 {
-        svc.add_file_tag("a2.txt", &format!("tag-{i}")).await.unwrap();
+        svc.add_file_tag("a2.txt", &format!("tag-{i}"))
+            .await
+            .unwrap();
     }
     assert!(matches!(
         svc.add_file_tag("a2.txt", "one-too-many").await,
@@ -185,7 +211,10 @@ async fn parse_queue_is_serial_cancellable_persistent_and_retryable() {
 
     let a_url = "https://example.com/v/slow-alpha".to_string();
     let b_url = "https://example.com/v/slow-beta".to_string();
-    let created = svc.enqueue_parses(&[a_url.clone(), b_url.clone()]).await.unwrap();
+    let created = svc
+        .enqueue_parses(&[a_url.clone(), b_url.clone()])
+        .await
+        .unwrap();
     assert_eq!(created.len(), 2);
     let a = created[0].id.clone();
     let b = created[1].id.clone();
@@ -211,7 +240,10 @@ async fn parse_queue_is_serial_cancellable_persistent_and_retryable() {
     assert_eq!(ready_a.info.as_ref().unwrap().source_id, "slow-alpha");
 
     // Submitting an already-ready link returns the existing row instead of duplicating it.
-    let dup = svc.enqueue_parses(std::slice::from_ref(&b_url)).await.unwrap();
+    let dup = svc
+        .enqueue_parses(std::slice::from_ref(&b_url))
+        .await
+        .unwrap();
     assert_eq!(dup[0].id, b);
     let list = svc.list_parse_items().await.unwrap();
     assert_eq!(list.items.len(), 2);
@@ -240,7 +272,10 @@ async fn parse_queue_is_serial_cancellable_persistent_and_retryable() {
     let remaining = svc.list_parse_items().await.unwrap();
     assert!(remaining.items.is_empty());
     // Metadata archive survives clearing the queue.
-    let library = svc.list_library(None, None, None, None, 50, 0).await.unwrap();
+    let library = svc
+        .list_library(None, None, None, None, 50, 0)
+        .await
+        .unwrap();
     assert_eq!(library.total, 2);
     svc.shutdown().await;
 }
@@ -250,7 +285,11 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     let temp = TempDir::new().unwrap();
     let config = base_config(&temp, 0, 70);
     let root = config.root_dir.clone();
-    std::fs::write(root.join("Downloads").join("Old Cut [alpha].mkv"), b"existing").unwrap();
+    std::fs::write(
+        root.join("Downloads").join("Old Cut [alpha].mkv"),
+        b"existing",
+    )
+    .unwrap();
     std::fs::write(root.join("Manual [alpha].mp4"), b"manual file").unwrap();
     let svc = AppService::new(config).await.unwrap();
     svc.start_background().await.unwrap();
@@ -263,7 +302,10 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     let ready = wait_parse_status(&svc, &parse_id, "ready").await;
     let info = ready.info.as_ref().unwrap();
     assert_eq!(info.source_id, "alpha");
-    assert_eq!(info.suggested_stem, "Meridian Demo - Demo clip alpha [alpha]");
+    assert_eq!(
+        info.suggested_stem,
+        "Meridian Demo - Demo clip alpha [alpha]"
+    );
     assert!(info.formats.iter().any(|f| f.key == "format-3"));
 
     // The existing `[alpha]` file triggers a 409-like duplicate error.
@@ -278,7 +320,10 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     assert_eq!(report.highest_confidence.as_deref(), Some("high"));
     assert_eq!(report.items.len(), 1);
     assert_eq!(report.items[0].reason_code, "filename_source_id");
-    assert_eq!(report.items[0].file_name.as_deref(), Some("Old Cut [alpha].mkv"));
+    assert_eq!(
+        report.items[0].file_name.as_deref(),
+        Some("Old Cut [alpha].mkv")
+    );
     assert!(report.token.len() == 64);
     assert!(svc.list_downloads().await.unwrap().items.is_empty());
     assert_eq!(
@@ -289,13 +334,21 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
 
     // A stale confirmation token is rejected even if format is the same.
     let stale = svc
-        .start_download(start_req(&parse_id, "Downloads", Some("deadbeef".to_string())))
+        .start_download(start_req(
+            &parse_id,
+            "Downloads",
+            Some("deadbeef".to_string()),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(stale, CoreError::Duplicate(_)));
 
     let job = svc
-        .start_download(start_req(&parse_id, "Downloads", Some(report.token.clone())))
+        .start_download(start_req(
+            &parse_id,
+            "Downloads",
+            Some(report.token.clone()),
+        ))
         .await
         .unwrap();
     assert_eq!(job.status, "queued");
@@ -308,7 +361,10 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     assert!(active.items.iter().all(|i| i.id != parse_id));
     let parse_history = svc.parse_history(100).await.unwrap();
     assert_eq!(parse_history.total, 1);
-    assert_eq!(parse_history.items[0].download_job_id.as_deref(), Some(job.id.as_str()));
+    assert_eq!(
+        parse_history.items[0].download_job_id.as_deref(),
+        Some(job.id.as_str())
+    );
 
     let archived = wait_history(&svc, &job.id).await;
     assert_eq!(archived.status, "done", "error: {:?}", archived.error);
@@ -323,7 +379,10 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     assert!(archived.file_size.unwrap_or(0) > 0);
     wait_downloads_empty(&svc).await;
     let parse_history = svc.parse_history(100).await.unwrap();
-    assert_eq!(parse_history.items[0].download_status.as_deref(), Some("done"));
+    assert_eq!(
+        parse_history.items[0].download_status.as_deref(),
+        Some("done")
+    );
 
     // Downloaded and pre-existing `[ID]` files get author metadata via links / ID tokens.
     let downloads = svc.list_files("Downloads", None, None, None).await.unwrap();
@@ -334,7 +393,10 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
         .find(|e| e.name.ends_with("[alpha].mp4"))
         .unwrap();
     assert_eq!(
-        downloaded.video.as_ref().and_then(|v| v.uploader.as_deref()),
+        downloaded
+            .video
+            .as_ref()
+            .and_then(|v| v.uploader.as_deref()),
         Some("Meridian Demo")
     );
     let by_author = svc
@@ -344,12 +406,18 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     // `Old Cut [alpha].mkv` also resolves its author through the `[alpha]` token.
     assert_eq!(by_author.entries.len(), 2);
     assert!(by_author.entries.iter().any(|e| e.name == downloaded.name));
-    let root_listing = svc.list_files("", None, None, Some("Meridian Demo")).await.unwrap();
+    let root_listing = svc
+        .list_files("", None, None, Some("Meridian Demo"))
+        .await
+        .unwrap();
     assert_eq!(root_listing.entries.len(), 1);
     assert_eq!(root_listing.entries[0].name, "Manual [alpha].mp4");
 
     svc.add_file_tag(&downloaded.path, "收藏").await.unwrap();
-    let by_tag = svc.list_files("Downloads", None, Some("收藏"), None).await.unwrap();
+    let by_tag = svc
+        .list_files("Downloads", None, Some("收藏"), None)
+        .await
+        .unwrap();
     assert_eq!(by_tag.entries.len(), 1);
 
     // A fresh parse of the same URL: both existing files are reported, and then
@@ -376,15 +444,24 @@ async fn download_duplicate_confirmation_archive_and_file_links() {
     let parse_history = svc.parse_history(50).await.unwrap();
     assert_eq!(parse_history.total, 1);
     assert!(parse_history.items[0].download_status.is_none());
-    assert!(root.join(&downloaded.path).is_file(), "clearing history must never delete files");
+    assert!(
+        root.join(&downloaded.path).is_file(),
+        "clearing history must never delete files"
+    );
     let by_author = svc
         .list_files("Downloads", None, None, Some("Meridian Demo"))
         .await
         .unwrap();
     assert_eq!(by_author.entries.len(), 2);
-    let library = svc.list_library(Some("alpha"), None, None, None, 20, 0).await.unwrap();
+    let library = svc
+        .list_library(Some("alpha"), None, None, None, 20, 0)
+        .await
+        .unwrap();
     assert_eq!(library.total, 1);
-    assert_eq!(library.items[0].parsed_count, 2, "re-parsing updates the same archive row");
+    assert_eq!(
+        library.items[0].parsed_count, 2,
+        "re-parsing updates the same archive row"
+    );
     svc.shutdown().await;
 }
 
@@ -395,7 +472,10 @@ async fn active_queue_same_source_triggers_high_confidence_duplicate() {
     let svc = AppService::new(config).await.unwrap();
     svc.start_background().await.unwrap();
     let url = "https://example.com/v/queue-alpha".to_string();
-    let first = svc.enqueue_parses(std::slice::from_ref(&url)).await.unwrap();
+    let first = svc
+        .enqueue_parses(std::slice::from_ref(&url))
+        .await
+        .unwrap();
     wait_parse_status(&svc, &first[0].id, "ready").await;
     let job = svc
         .start_download(start_req(&first[0].id, "Downloads", None))
@@ -421,10 +501,9 @@ async fn active_queue_same_source_triggers_high_confidence_duplicate() {
         .await
         .unwrap();
     assert_eq!(report.highest_confidence.as_deref(), Some("high"));
-    assert!(report
-        .items
-        .iter()
-        .any(|i| i.kind == "queue" && i.reason_code == "queue_same_source" && i.confidence == "high"));
+    assert!(report.items.iter().any(|i| i.kind == "queue"
+        && i.reason_code == "queue_same_source"
+        && i.confidence == "high"));
 
     let err = svc
         .start_download(start_req(&second[0].id, "Downloads", None))
@@ -473,7 +552,10 @@ async fn failed_download_is_archived_and_does_not_block_later_jobs() {
     let archived = wait_history(&svc, &failed_job.id).await;
     assert_eq!(archived.status, "error");
     let error = archived.error.unwrap_or_default();
-    assert!(error.contains("Simulated network failure"), "error was: {error}");
+    assert!(
+        error.contains("Simulated network failure"),
+        "error was: {error}"
+    );
     assert!(archived.file_rel.is_none());
 
     let good = svc
@@ -540,7 +622,11 @@ async fn restart_recovers_queued_parses_and_interrupted_jobs() {
     let history = svc.download_history(50).await.unwrap();
     let interrupted = history.items.iter().find(|t| t.id == "dl_crashed").unwrap();
     assert_eq!(interrupted.status, "error");
-    assert!(interrupted.error.as_deref().unwrap_or("").contains("服务重启"));
+    assert!(interrupted
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("服务重启"));
     assert!(svc.list_downloads().await.unwrap().items.is_empty());
     svc.shutdown().await;
 }
@@ -614,11 +700,13 @@ async fn concurrent_partial_settings_updates_do_not_lose_fields() {
         let dir = format!("Batch/Dir-{round}");
         let (a, b) = tokio::join!(
             svc.update_settings(SettingsPatch {
+                expected_defaults: None,
                 max_concurrent_downloads: Some(max),
                 default_download_dir: None,
                 remote_roots: None,
             }),
             svc.update_settings(SettingsPatch {
+                expected_defaults: None,
                 max_concurrent_downloads: None,
                 default_download_dir: Some(dir.clone()),
                 remote_roots: None,
@@ -646,7 +734,9 @@ async fn existing_final_file_is_preserved_and_new_download_gets_suffix() {
     let id = created[0].id.clone();
     wait_parse_status(&svc, &id, "ready").await;
 
-    let existing = root.join("Downloads").join("Meridian Demo - Demo clip freshbytes [freshbytes].mp4");
+    let existing = root
+        .join("Downloads")
+        .join("Meridian Demo - Demo clip freshbytes [freshbytes].mp4");
     std::fs::write(&existing, b"old-broken-bytes").unwrap();
     let report = svc
         .check_duplicates(CheckDuplicatesRequest {
@@ -671,15 +761,163 @@ async fn existing_final_file_is_preserved_and_new_download_gets_suffix() {
     assert_eq!(task.status, "done");
     assert_eq!(std::fs::read(&existing).unwrap(), b"old-broken-bytes");
     let rel = task.file_rel.unwrap();
-    assert!(rel.ends_with("[freshbytes] (2).mp4"), "unexpected saved name: {rel}");
+    assert!(
+        rel.ends_with("[freshbytes] (2).mp4"),
+        "unexpected saved name: {rel}"
+    );
     let fresh = root.join(&rel);
-    assert!(std::fs::read_to_string(&fresh).unwrap().contains("Meridian deterministic sample media"));
+    assert!(std::fs::read_to_string(&fresh)
+        .unwrap()
+        .contains("Meridian deterministic sample media"));
     let leftovers: Vec<_> = std::fs::read_dir(root.join("Downloads"))
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".meridian-tmp-"))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".meridian-tmp-")
+        })
         .collect();
-    assert!(leftovers.is_empty(), "temporary download files left behind: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "temporary download files left behind: {leftovers:?}"
+    );
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn lux_fallback_parses_and_downloads_when_ytdlp_fails() {
+    let temp = TempDir::new().unwrap();
+    let mut config = base_config(&temp, 0, 30);
+    config.lux_path = Some(fake_bin());
+    let root = config.root_dir.clone();
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let items = svc
+        .enqueue_parses(&["https://example.com/video/lux-ok".to_string()])
+        .await
+        .unwrap();
+    let ready = wait_parse_status(&svc, &items[0].id, "ready").await;
+    let info = ready.info.expect("parsed info");
+    assert_eq!(info.engine, "lux");
+    assert_eq!(info.extractor, "lux:example.com");
+    assert_eq!(info.title, "Lux Demo Video");
+    assert_eq!(info.formats.len(), 2);
+    assert_eq!(info.formats[0].selector, "80");
+    let format_key = info.formats[0].key.clone();
+
+    let started = svc
+        .start_download(StartDownloadRequest {
+            parse_id: items[0].id.clone(),
+            format_key: Some(format_key),
+            download_dir: "Downloads".to_string(),
+            fragment_threads: Some(2),
+            duplicate_token: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.engine, "lux");
+    let task = wait_history(&svc, &started.id).await;
+    assert_eq!(task.status, "done", "error: {:?}", task.error);
+    assert_eq!(task.engine, "lux");
+    let rel = task.file_rel.expect("file_rel");
+    assert!(rel.ends_with(".mp4"), "unexpected file rel: {rel}");
+    let content = std::fs::read_to_string(root.join(&rel)).unwrap();
+    assert!(content.contains("deterministic fallback media"));
+    let leftovers: Vec<_> = std::fs::read_dir(root.join("Downloads"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".meridian-tmp-")
+        })
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temporary files left behind: {leftovers:?}"
+    );
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn youget_fallback_parses_and_downloads_when_other_engines_fail() {
+    let temp = TempDir::new().unwrap();
+    let mut config = base_config(&temp, 0, 30);
+    config.lux_path = None;
+    config.you_get_path = Some(fake_bin());
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let items = svc
+        .enqueue_parses(&["https://example.com/video/youget-ok".to_string()])
+        .await
+        .unwrap();
+    let ready = wait_parse_status(&svc, &items[0].id, "ready").await;
+    let info = ready.info.expect("parsed info");
+    assert_eq!(info.engine, "you-get");
+    assert_eq!(info.extractor, "you-get:example.com");
+    assert_eq!(info.title, "YouGet Demo Video");
+    assert_eq!(info.formats[0].selector, "1080");
+    let format_key = info.formats[0].key.clone();
+
+    let started = svc
+        .start_download(StartDownloadRequest {
+            parse_id: items[0].id.clone(),
+            format_key: Some(format_key),
+            download_dir: "Downloads".to_string(),
+            fragment_threads: Some(2),
+            duplicate_token: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.engine, "you-get");
+    let task = wait_history(&svc, &started.id).await;
+    assert_eq!(task.status, "done", "error: {:?}", task.error);
+    assert_eq!(task.engine, "you-get");
+    assert!(task.file_rel.expect("file_rel").ends_with(".mp4"));
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_ytdlp_plugins_are_detected_and_passed_to_parser() {
+    let temp = TempDir::new().unwrap();
+    let mut config = base_config(&temp, 0, 30);
+    let plugin_dir = config.data_dir.join("yt-dlp-plugins");
+    let plugin_file = plugin_dir
+        .join("demo-pack")
+        .join("yt_dlp_plugins")
+        .join("extractor")
+        .join("demo_site.py");
+    std::fs::create_dir_all(plugin_file.parent().unwrap()).unwrap();
+    std::fs::write(&plugin_file, "# fake plugin fixture\n").unwrap();
+    let args_file = temp.path().join("ytdlp-args.txt");
+    config.tool_env.insert(
+        "FAKE_YTDLP_ARGS_FILE".to_string(),
+        args_file.to_string_lossy().to_string(),
+    );
+    let svc = AppService::new(config).await.unwrap();
+    svc.start_background().await.unwrap();
+
+    let info = svc.detect_tools().await.unwrap();
+    assert!(info.plugins.plugins.iter().any(|name| name == "demo-pack"));
+    assert!(info.plugins.dir.ends_with("yt-dlp-plugins"));
+
+    let items = svc
+        .enqueue_parses(&["https://example.com/video/plugin-ok".to_string()])
+        .await
+        .unwrap();
+    wait_parse_status(&svc, &items[0].id, "ready").await;
+    let recorded = std::fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert!(lines.contains(&"--plugin-dirs"), "{recorded}");
+    assert!(
+        lines.iter().any(|line| line.ends_with("yt-dlp-plugins")),
+        "{recorded}"
+    );
     svc.shutdown().await;
 }
 
@@ -730,7 +968,10 @@ async fn cancel_download_terminates_spawned_grandchild_process() {
     assert!(!observed.is_empty(), "fake yt-dlp grandchild never started");
     sleep(Duration::from_millis(180)).await;
     let before_cancel = std::fs::read_to_string(&marker).unwrap();
-    assert_ne!(before_cancel, observed, "grandchild heartbeat should advance while download is active");
+    assert_ne!(
+        before_cancel, observed,
+        "grandchild heartbeat should advance while download is active"
+    );
 
     svc.cancel_download(&started.id).await.unwrap();
     let history = wait_history(&svc, &started.id).await;
@@ -739,13 +980,24 @@ async fn cancel_download_terminates_spawned_grandchild_process() {
     let settled = std::fs::read_to_string(&marker).unwrap();
     sleep(Duration::from_millis(500)).await;
     let later = std::fs::read_to_string(&marker).unwrap();
-    assert_eq!(settled, later, "a grandchild process survived cancellation and kept writing");
+    assert_eq!(
+        settled, later,
+        "a grandchild process survived cancellation and kept writing"
+    );
     let leftovers: Vec<_> = std::fs::read_dir(temp.path().join("share").join("Downloads"))
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".meridian-tmp-"))
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".meridian-tmp-")
+        })
         .collect();
-    assert!(leftovers.is_empty(), "canceled download left temporary output: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "canceled download left temporary output: {leftovers:?}"
+    );
     svc.shutdown().await;
 }
 
@@ -760,6 +1012,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     // Saving the shared root itself is allowed and persists as an empty string.
     let saved = svc
         .update_settings(SettingsPatch {
+            expected_defaults: None,
             max_concurrent_downloads: None,
             default_download_dir: Some(String::new()),
             remote_roots: None,
@@ -776,6 +1029,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
         .join("/");
     let saved = svc
         .update_settings(SettingsPatch {
+            expected_defaults: None,
             max_concurrent_downloads: None,
             default_download_dir: Some(deep.clone()),
             remote_roots: None,
@@ -798,6 +1052,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     ] {
         let error = svc
             .update_settings(SettingsPatch {
+                expected_defaults: None,
                 max_concurrent_downloads: None,
                 default_download_dir: Some(bad.to_string()),
                 remote_roots: None,
@@ -807,7 +1062,10 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
         if forbidden {
             assert!(matches!(error, CoreError::Forbidden(_)), "{bad}: {error:?}");
         } else {
-            assert!(matches!(error, CoreError::BadRequest(_)), "{bad}: {error:?}");
+            assert!(
+                matches!(error, CoreError::BadRequest(_)),
+                "{bad}: {error:?}"
+            );
         }
     }
 
@@ -818,7 +1076,10 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     let id = created[0].id.clone();
     wait_parse_status(&svc, &id, "ready").await;
     for bad in ["../escape", "C:\\Windows", "a\0b", "CON"] {
-        let error = svc.start_download(start_req(&id, bad, None)).await.unwrap_err();
+        let error = svc
+            .start_download(start_req(&id, bad, None))
+            .await
+            .unwrap_err();
         assert!(
             matches!(error, CoreError::Forbidden(_) | CoreError::BadRequest(_)),
             "{bad}: {error:?}"
@@ -831,7 +1092,10 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     assert_eq!(archived.status, "done", "error: {:?}", archived.error);
     assert_eq!(archived.download_dir, "");
     let rel = archived.file_rel.unwrap();
-    assert!(!rel.contains('/'), "root download should land at the top level: {rel}");
+    assert!(
+        !rel.contains('/'),
+        "root download should land at the top level: {rel}"
+    );
     assert!(root.join(&rel).is_file());
 
     let created = svc
@@ -840,12 +1104,18 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
         .unwrap();
     let id = created[0].id.clone();
     wait_parse_status(&svc, &id, "ready").await;
-    let job = svc.start_download(start_req(&id, &deep, None)).await.unwrap();
+    let job = svc
+        .start_download(start_req(&id, &deep, None))
+        .await
+        .unwrap();
     assert_eq!(job.download_dir, deep);
     let archived = wait_history(&svc, &job.id).await;
     assert_eq!(archived.status, "done", "error: {:?}", archived.error);
     let rel = archived.file_rel.unwrap();
-    assert!(rel.starts_with(&format!("{deep}/")), "unexpected path: {rel}");
+    assert!(
+        rel.starts_with(&format!("{deep}/")),
+        "unexpected path: {rel}"
+    );
     assert!(root.join(&rel).is_file());
     svc.shutdown().await;
 }
@@ -977,7 +1247,10 @@ async fn library_items_report_linked_local_files_and_disk_state() {
         .iter()
         .find(|file| file.file_rel == "../outside.mp4")
         .unwrap();
-    assert!(!escaped.exists, "paths outside the shared root must not be probed");
+    assert!(
+        !escaped.exists,
+        "paths outside the shared root must not be probed"
+    );
     assert_eq!(escaped.size, None);
 
     std::fs::remove_file(&present_path).unwrap();
@@ -1005,10 +1278,7 @@ async fn enrichment_keeps_tag_and_author_filters_across_listing_and_search() {
     std::fs::write(root.join("plain.txt"), b"text").unwrap();
     let svc = AppService::new(config).await.unwrap();
     let now = now_ms();
-    for (source_id, title, uploader) in [
-        ("vidA", "Clip A", "Alice"),
-        ("vidB", "Clip B", "Bob"),
-    ] {
+    for (source_id, title, uploader) in [("vidA", "Clip A", "Alice"), ("vidB", "Clip B", "Bob")] {
         sqlx::query(
             "INSERT INTO videos(extractor, source_id, title, uploader, webpage_url, metadata_json, \
              first_seen_at, last_parsed_at, parsed_count) \
@@ -1036,7 +1306,12 @@ async fn enrichment_keeps_tag_and_author_filters_across_listing_and_search() {
     assert_eq!(work_by_bob.entries.len(), 1);
     assert_eq!(work_by_bob.entries[0].name, "Other [vidB].mkv");
     assert_eq!(
-        work_by_bob.entries[0].video.as_ref().unwrap().uploader.as_deref(),
+        work_by_bob.entries[0]
+            .video
+            .as_ref()
+            .unwrap()
+            .uploader
+            .as_deref(),
         Some("Bob")
     );
     let alice = svc
@@ -1059,4 +1334,621 @@ async fn enrichment_keeps_tag_and_author_filters_across_listing_and_search() {
     assert_eq!(plain.items[0].tags[0].name, "Other");
     assert!(plain.items[0].video.is_none());
     svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn clipboard_history_shared_scope_and_settings_rules() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 30);
+    let svc = AppService::new(config).await.unwrap();
+
+    let defaults = svc.clipboard_settings().await.unwrap();
+    assert!(!defaults.sharing_enabled);
+    assert!(defaults.auto_capture);
+    assert_eq!(defaults.max_items, 200);
+    assert_eq!(defaults.retention_days, 30);
+
+    let local = ClientIdentity {
+        device_id: None,
+        name: "本机".to_string(),
+        local: true,
+    };
+    let remote = ClientIdentity {
+        device_id: Some("dev-iphone".to_string()),
+        name: "iPhone".to_string(),
+        local: false,
+    };
+
+    // Local captures are saved to history but remain local-only by default.
+    let secret = svc
+        .create_clipboard_item(
+            AccessScope::Local,
+            &local,
+            ClipboardCreateRequest {
+                text: "local secret text".to_string(),
+                shared: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(secret.kind, "text");
+    assert!(!secret.shared);
+    assert_eq!(secret.source_name, "本机");
+
+    let link = svc
+        .create_clipboard_item(
+            AccessScope::Local,
+            &local,
+            ClipboardCreateRequest {
+                text: "https://example.com/v/demo".to_string(),
+                shared: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(link.kind, "link");
+    assert!(link.shared);
+
+    // Explicit local sharing can promote an existing private record.
+    let dup = svc
+        .create_clipboard_item(
+            AccessScope::Local,
+            &local,
+            ClipboardCreateRequest {
+                text: "local secret text".to_string(),
+                shared: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup.id, secret.id);
+    assert!(dup.shared);
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Local, None, None)
+            .await
+            .unwrap()
+            .total,
+        2
+    );
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Local, Some("example.com"), None)
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+
+    // Remote access is closed until sharing is enabled, and only local
+    // requests may change clipboard settings.
+    let denied = svc
+        .create_clipboard_item(
+            AccessScope::Remote,
+            &remote,
+            ClipboardCreateRequest {
+                text: "https://example.com/remote".to_string(),
+                shared: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(denied, CoreError::Forbidden(_)));
+    let remote_list = svc
+        .list_clipboard(AccessScope::Remote, None, None)
+        .await
+        .unwrap();
+    assert!(remote_list.items.is_empty());
+    assert!(!remote_list.local_access);
+    assert!(svc
+        .update_clipboard_settings(
+            AccessScope::Remote,
+            ClipboardSettingsPatch {
+                sharing_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err());
+
+    let saved = svc
+        .update_clipboard_settings(
+            AccessScope::Local,
+            ClipboardSettingsPatch {
+                sharing_enabled: Some(true),
+                max_items: Some(50),
+                retention_days: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(saved.settings.sharing_enabled);
+    assert_eq!(saved.settings.max_items, 50);
+    assert_eq!(saved.settings.retention_days, 0);
+
+    // Remote writes are forced into the shared clipboard and attributed.
+    let remote_item = svc
+        .create_clipboard_item(
+            AccessScope::Remote,
+            &remote,
+            ClipboardCreateRequest {
+                text: "https://example.com/phone".to_string(),
+                shared: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(remote_item.shared);
+    assert_eq!(remote_item.source_name, "iPhone");
+    assert_eq!(remote_item.source_device_id.as_deref(), Some("dev-iphone"));
+
+    let local_list = svc
+        .list_clipboard(AccessScope::Local, None, None)
+        .await
+        .unwrap();
+    assert_eq!(local_list.total, 3);
+    let remote_list = svc
+        .list_clipboard(AccessScope::Remote, None, None)
+        .await
+        .unwrap();
+    assert_eq!(remote_list.total, 3);
+    assert!(remote_list.items.iter().all(|item| item.shared));
+
+    // An unshared item stays invisible remotely.
+    let private = svc
+        .create_clipboard_item(
+            AccessScope::Local,
+            &local,
+            ClipboardCreateRequest {
+                text: "only on this PC".to_string(),
+                shared: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Remote, None, None)
+            .await
+            .unwrap()
+            .total,
+        3
+    );
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Local, None, None)
+            .await
+            .unwrap()
+            .total,
+        4
+    );
+
+    // Pin ordering and local-only mutations.
+    let pinned = svc
+        .update_clipboard_item(
+            AccessScope::Local,
+            &private.id,
+            ClipboardUpdateRequest {
+                pinned: Some(true),
+                shared: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(pinned.pinned);
+    let list = svc
+        .list_clipboard(AccessScope::Local, None, None)
+        .await
+        .unwrap();
+    assert_eq!(list.items[0].id, private.id);
+    assert!(svc
+        .update_clipboard_item(
+            AccessScope::Remote,
+            &private.id,
+            ClipboardUpdateRequest {
+                pinned: Some(false),
+                shared: Some(true),
+            },
+        )
+        .await
+        .is_err());
+    assert!(svc
+        .delete_clipboard_item(AccessScope::Remote, &private.id)
+        .await
+        .is_err());
+    svc.delete_clipboard_item(AccessScope::Local, &private.id)
+        .await
+        .unwrap();
+    let cleared = svc.clear_clipboard(AccessScope::Local).await.unwrap();
+    assert_eq!(cleared.removed, 3);
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Local, None, None)
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+    assert!(matches!(
+        svc.clear_clipboard(AccessScope::Remote).await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(svc
+        .update_clipboard_settings(
+            AccessScope::Local,
+            ClipboardSettingsPatch {
+                max_items: Some(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err());
+
+    // Oversized/normalized clipboard handling.
+    let long = "x".repeat(65 * 1024);
+    assert!(svc
+        .create_clipboard_item(
+            AccessScope::Local,
+            &local,
+            ClipboardCreateRequest {
+                text: long,
+                shared: false,
+            },
+        )
+        .await
+        .is_err());
+    assert!(svc
+        .capture_clipboard_local("normalized\r\nline")
+        .await
+        .unwrap()
+        .is_some());
+    let normalized = svc
+        .list_clipboard(AccessScope::Local, None, None)
+        .await
+        .unwrap();
+    assert_eq!(normalized.items[0].text, "normalized\nline");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn file_management_crud_and_library_directory_scan_are_scoped_and_safe() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let root = config.root_dir.clone();
+    let svc = AppService::new(config).await.unwrap();
+
+    let listing = svc
+        .list_files_scoped(AccessScope::Local, "", None, None, None)
+        .await
+        .unwrap();
+    assert!(listing.writable, "shared root should be writable");
+
+    let folder = svc
+        .create_folder_scoped(AccessScope::Local, "", "Media")
+        .await
+        .unwrap();
+    assert_eq!(folder.path, "Media");
+    assert!(root.join("Media").is_dir());
+    assert!(matches!(
+        svc.create_folder_scoped(AccessScope::Local, "", "Media")
+            .await,
+        Err(CoreError::Conflict(_))
+    ));
+    assert!(svc
+        .create_folder_scoped(AccessScope::Local, "", "..")
+        .await
+        .is_err());
+    assert!(svc
+        .create_folder_scoped(AccessScope::Local, "", "a/b")
+        .await
+        .is_err());
+
+    let uploaded = svc
+        .upload_file_scoped(
+            AccessScope::Local,
+            "Media",
+            "photo.png",
+            false,
+            vec![1, 2, 3],
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded.path, "Media/photo.png");
+    assert_eq!(uploaded.size, 3);
+    assert!(root.join("Media/photo.png").is_file());
+    assert!(matches!(
+        svc.upload_file_scoped(
+            AccessScope::Local,
+            "Media",
+            "photo.png",
+            false,
+            b"x".to_vec()
+        )
+        .await,
+        Err(CoreError::Conflict(_))
+    ));
+    let replaced = svc
+        .upload_file_scoped(
+            AccessScope::Local,
+            "Media",
+            "photo.png",
+            true,
+            b"updated image".to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replaced.size, 13);
+
+    svc.write_text_file_scoped(
+        AccessScope::Local,
+        FileTextWriteRequest {
+            path: "Media/notes.md".to_string(),
+            content: "# Notes".to_string(),
+            overwrite: false,
+            expected_version: None,
+        },
+    )
+    .await
+    .unwrap();
+    let read = svc
+        .read_text_file_scoped(AccessScope::Local, "Media/notes.md")
+        .await
+        .unwrap();
+    assert_eq!(read.path, "Media/notes.md");
+    assert_eq!(read.content, "# Notes");
+    assert!(matches!(
+        svc.write_text_file_scoped(
+            AccessScope::Local,
+            FileTextWriteRequest {
+                path: "Media/notes.md".to_string(),
+                content: "should not overwrite".to_string(),
+                overwrite: false,
+                expected_version: None,
+            },
+        )
+        .await,
+        Err(CoreError::Conflict(_))
+    ));
+    svc.write_text_file_scoped(
+        AccessScope::Local,
+        FileTextWriteRequest {
+            path: "Media/notes.md".to_string(),
+            content: "# Updated".to_string(),
+            overwrite: true,
+            expected_version: Some(read.version),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        svc.read_text_file_scoped(AccessScope::Local, "Media/notes.md")
+            .await
+            .unwrap()
+            .content,
+        "# Updated"
+    );
+    assert!(svc
+        .write_text_file_scoped(
+            AccessScope::Local,
+            FileTextWriteRequest {
+                path: "Media/raw.bin".to_string(),
+                content: "not allowed".to_string(),
+                overwrite: false,
+                expected_version: None,
+            },
+        )
+        .await
+        .is_err());
+    std::fs::write(root.join("Media/bad.txt"), [0xff, 0xfe]).unwrap();
+    assert!(matches!(
+        svc.read_text_file_scoped(AccessScope::Local, "Media/bad.txt")
+            .await,
+        Err(CoreError::BadRequest(_))
+    ));
+
+    let renamed = svc
+        .rename_entry_scoped(AccessScope::Local, "Media/notes.md", "readme.md")
+        .await
+        .unwrap();
+    assert_eq!(renamed.path, "Media/readme.md");
+    assert!(root.join("Media/readme.md").is_file());
+    assert!(!root.join("Media/notes.md").exists());
+    assert!(svc
+        .rename_entry_scoped(AccessScope::Local, "Media/readme.md", "photo.png")
+        .await
+        .is_err());
+
+    // Directory scan shows files saved directly in shared roots; linked or
+    // `[source-id]` archive files are not duplicated.
+    let scan = svc.scan_library().await.unwrap();
+    assert!(scan.files >= 2);
+    assert!(scan.media_files >= 1);
+    let library = svc
+        .list_library(Some("photo"), None, None, Some("image"), 20, 0)
+        .await
+        .unwrap();
+    let file_item = library
+        .items
+        .iter()
+        .find(|item| item.origin == "file" && item.file_rel.as_deref() == Some("Media/photo.png"))
+        .expect("scanned image should appear in library");
+    assert!(file_item.id < 0);
+    assert_eq!(file_item.category, "image");
+    assert_eq!(file_item.extractor, "本地文件");
+    assert_eq!(file_item.local_files.len(), 1);
+    assert_eq!(file_item.local_files[0].file_rel, "Media/photo.png");
+    let detail = svc.get_library_item(file_item.id).await.unwrap();
+    assert_eq!(detail.origin, "file");
+    assert_eq!(detail.file_rel.as_deref(), Some("Media/photo.png"));
+    let scanned_only = svc
+        .list_library(None, None, Some("本地文件"), None, 50, 0)
+        .await
+        .unwrap();
+    assert!(!scanned_only.items.is_empty());
+    assert!(scanned_only.items.iter().all(|item| item.origin == "file"));
+
+    // Arbitrary local paths outside managed shared roots remain read-only.
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside_file = outside.join("secret.txt");
+    std::fs::write(&outside_file, b"secret").unwrap();
+    let outside_abs = outside.to_string_lossy().to_string();
+    let outside_listing = svc
+        .list_files_scoped(AccessScope::Local, &outside_abs, None, None, None)
+        .await
+        .unwrap();
+    assert!(!outside_listing.writable);
+    assert!(matches!(
+        svc.create_folder_scoped(AccessScope::Local, &outside_abs, "new")
+            .await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.delete_entry_scoped(AccessScope::Local, &outside_file.to_string_lossy())
+            .await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(outside_file.is_file());
+
+    // Absolute paths that resolve inside a managed root are writable for local
+    // callers.
+    let inside_abs = root.join("Media").to_string_lossy().to_string();
+    let abs_path = format!("{inside_abs}/abs.txt");
+    let abs_written = svc
+        .write_text_file_scoped(
+            AccessScope::Local,
+            FileTextWriteRequest {
+                path: abs_path.clone(),
+                content: "absolute inside root".to_string(),
+                overwrite: false,
+                expected_version: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(abs_written.path, abs_path.replace('\\', "/"));
+    assert!(root.join("Media/abs.txt").is_file());
+
+    // Shared roots themselves cannot be renamed/deleted; remote absolute paths
+    // cannot be mutated.
+    assert!(matches!(
+        svc.delete_entry_scoped(AccessScope::Local, "").await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.rename_entry_scoped(AccessScope::Local, "", "renamed-root")
+            .await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.delete_entry_scoped(AccessScope::Remote, &outside_file.to_string_lossy())
+            .await,
+        Err(CoreError::Forbidden(_))
+    ));
+    assert!(matches!(
+        svc.rename_entry_scoped(AccessScope::Remote, "", "x").await,
+        Err(CoreError::Forbidden(_))
+    ));
+    svc.create_folder_scoped(AccessScope::Remote, "", "RemoteFolder")
+        .await
+        .unwrap();
+    assert!(root.join("RemoteFolder").is_dir());
+
+    let deleted = svc
+        .delete_entry_scoped(AccessScope::Local, "Media/photo.png")
+        .await
+        .unwrap();
+    assert!(deleted.removed);
+    assert!(!root.join("Media/photo.png").exists());
+    svc.delete_entry_scoped(AccessScope::Local, "Media")
+        .await
+        .unwrap();
+    assert!(!root.join("Media").exists());
+
+    // File changes mark the scanned library index stale; the next listing
+    // refreshes it and removes the deleted files.
+    let refreshed = svc
+        .list_library(None, None, None, None, 100, 0)
+        .await
+        .unwrap();
+    assert!(refreshed
+        .items
+        .iter()
+        .all(|item| !item.title.contains("photo.png") && !item.title.contains("readme.md")));
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_roots_use_table_and_migrate_legacy_settings_json() {
+    let temp = TempDir::new().unwrap();
+    let config = base_config(&temp, 0, 20);
+    let extra = temp.path().join("extra-root");
+    std::fs::create_dir_all(&extra).unwrap();
+    let svc = AppService::new(config.clone()).await.unwrap();
+
+    let saved = svc
+        .update_settings(SettingsPatch {
+            remote_roots: Some(vec![SharedRootInput {
+                id: Some("extra1".to_string()),
+                name: Some("Extra Root".to_string()),
+                path: extra.to_string_lossy().to_string(),
+            }]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.remote_roots.len(), 1);
+    assert_eq!(saved.remote_roots[0].id, "extra1");
+    let table_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM remote_roots WHERE id = 'extra1'")
+            .fetch_one(svc.pool())
+            .await
+            .unwrap();
+    assert_eq!(table_rows, 1);
+    let legacy_setting: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'remote_roots'")
+            .fetch_optional(svc.pool())
+            .await
+            .unwrap();
+    assert!(
+        legacy_setting.is_none(),
+        "remote roots must not be stored as a JSON setting value"
+    );
+
+    // Simulate an upgraded database that still contains the old JSON blob.
+    sqlx::query("DELETE FROM remote_roots")
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    let legacy_json = serde_json::json!([
+        {
+            "id": "legacy1",
+            "name": "Legacy Root",
+            "path": extra.to_string_lossy()
+        }
+    ]);
+    sqlx::query(
+        "INSERT INTO settings(key, value, updated_at) VALUES('remote_roots', ?, 1) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(legacy_json.to_string())
+    .execute(svc.pool())
+    .await
+    .unwrap();
+    svc.shutdown().await;
+
+    let reopened = AppService::new(config).await.unwrap();
+    let roots = reopened.settings().await.unwrap().remote_roots;
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].id, "legacy1");
+    assert_eq!(roots[0].name, "Legacy Root");
+    let migrated: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM remote_roots WHERE id = 'legacy1'")
+            .fetch_one(reopened.pool())
+            .await
+            .unwrap();
+    assert_eq!(migrated, 1);
+    let legacy_left: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'remote_roots'")
+            .fetch_optional(reopened.pool())
+            .await
+            .unwrap();
+    assert!(legacy_left.is_none());
+    reopened.shutdown().await;
 }

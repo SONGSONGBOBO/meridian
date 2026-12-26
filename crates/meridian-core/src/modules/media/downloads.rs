@@ -68,6 +68,8 @@ fn bind_task_builder(
         .push(",")
         .push_bind(job.merge_ext.clone())
         .push(",")
+        .push_bind(job.engine.clone())
+        .push(",")
         .push_bind(job.download_dir.clone())
         .push(",")
         .push_bind(job.status.clone())
@@ -179,6 +181,11 @@ fn task_from_bytes(job: NewDownloadJob<'_>) -> DownloadTask {
         format_label: format.label.clone(),
         format_selector: format.selector.clone(),
         merge_ext: format.merge_ext.clone(),
+        engine: if info.engine.trim().is_empty() {
+            crate::models::default_engine()
+        } else {
+            info.engine.clone()
+        },
         download_dir: download_dir.to_string(),
         status: "queued".to_string(),
         error: None,
@@ -201,6 +208,22 @@ fn task_from_bytes(job: NewDownloadJob<'_>) -> DownloadTask {
 }
 
 impl AppService {
+    fn engine_available(&self, engine: &str) -> bool {
+        match engine.trim().to_ascii_lowercase().as_str() {
+            "lux" => self.lux().is_some(),
+            "you-get" => self.you_get().is_some(),
+            _ => self.yt_dlp().is_some(),
+        }
+    }
+
+    fn engine_missing_message(engine: &str) -> String {
+        match engine.trim().to_ascii_lowercase().as_str() {
+            "lux" => "未找到 lux，请先安装 lux（如 scoop install lux / brew install lux）或配置 MERIDIAN_LUX".to_string(),
+            "you-get" => "未找到 you-get，请先安装（pip install you-get）或配置 MERIDIAN_YOU_GET".to_string(),
+            _ => "未找到 yt-dlp，请先安装或配置 MERIDIAN_YTDLP".to_string(),
+        }
+    }
+
     // ------------------------------------------------------------------
     // Parse queue
     // ------------------------------------------------------------------
@@ -248,21 +271,20 @@ impl AppService {
         items.sort_by(|a, b| {
             let ga = group(&a.status);
             let gb = group(&b.status);
-            ga.cmp(&gb)
-                .then_with(|| match ga {
-                    0 => a
-                        .started_at
-                        .unwrap_or(a.created_at)
-                        .cmp(&b.started_at.unwrap_or(b.created_at))
-                        .then_with(|| a.queue_seq.cmp(&b.queue_seq)),
-                    1 => a.queue_seq.cmp(&b.queue_seq),
-                    _ => b
-                        .finished_at
-                        .unwrap_or(b.updated_at)
-                        .cmp(&a.finished_at.unwrap_or(a.updated_at))
-                        .then_with(|| b.updated_at.cmp(&a.updated_at))
-                        .then_with(|| a.id.cmp(&b.id)),
-                })
+            ga.cmp(&gb).then_with(|| match ga {
+                0 => a
+                    .started_at
+                    .unwrap_or(a.created_at)
+                    .cmp(&b.started_at.unwrap_or(b.created_at))
+                    .then_with(|| a.queue_seq.cmp(&b.queue_seq)),
+                1 => a.queue_seq.cmp(&b.queue_seq),
+                _ => b
+                    .finished_at
+                    .unwrap_or(b.updated_at)
+                    .cmp(&a.finished_at.unwrap_or(a.updated_at))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| a.id.cmp(&b.id)),
+            })
         });
         let mut position = 0u32;
         for item in items.iter_mut() {
@@ -276,9 +298,8 @@ impl AppService {
     }
 
     pub async fn list_parse_items(&self) -> Result<ParseList, CoreError> {
-        let sql = format!(
-            "SELECT {ACTIVE_PARSE_COLUMNS} FROM parse_items WHERE archived_at IS NULL"
-        );
+        let sql =
+            format!("SELECT {ACTIVE_PARSE_COLUMNS} FROM parse_items WHERE archived_at IS NULL");
         let rows = sqlx::query(&sql).fetch_all(&self.inner.pool).await?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
@@ -342,6 +363,7 @@ impl AppService {
         }
 
         let _guard = self.inner.enqueue_lock.lock().await;
+        self.ensure_running()?;
         let mut ids: Vec<String> = Vec::new();
         let mut changed = false;
         let now = now_ms();
@@ -407,7 +429,8 @@ impl AppService {
 
     pub async fn retry_parse(&self, id: &str) -> Result<ParseItem, CoreError> {
         let _guard = self.inner.enqueue_lock.lock().await;
-        let item = self
+        self.ensure_running()?;
+        let mut item = self
             .fetch_active_parse_item(id)
             .await?
             .ok_or_else(|| CoreError::not_found("解析任务不存在或已进入历史"))?;
@@ -428,9 +451,16 @@ impl AppService {
         .await?;
         self.inner.parse_notify.notify_waiters();
         self.publish("parse");
-        self.fetch_active_parse_item(id)
-            .await?
-            .ok_or_else(|| CoreError::not_found("解析任务不存在"))
+        item.status = "queued".to_string();
+        item.error = None;
+        item.video_id = None;
+        item.queue_seq = seq;
+        item.position = None;
+        item.started_at = None;
+        item.finished_at = None;
+        item.updated_at = now;
+        item.info = None;
+        Ok(item)
     }
 
     pub async fn cancel_parse(&self, id: &str) -> Result<ParseItem, CoreError> {
@@ -609,8 +639,12 @@ impl AppService {
         self.duplicate_report_for(&identity, format, &dir).await
     }
 
-    pub async fn start_download(&self, req: StartDownloadRequest) -> Result<DownloadTask, CoreError> {
+    pub async fn start_download(
+        &self,
+        req: StartDownloadRequest,
+    ) -> Result<DownloadTask, CoreError> {
         let _guard = self.inner.start_lock.lock().await;
+        self.ensure_running()?;
         let threads = Self::validate_threads(req.fragment_threads)?;
         let dir = self.normalize_download_dir(&req.download_dir)?;
         let item = self
@@ -626,16 +660,22 @@ impl AppService {
             .ok_or_else(|| CoreError::bad_request("解析结果缺少媒体信息"))?
             .clone();
         let format = media::choose_format(&info, req.format_key.as_deref())?.clone();
-        if self.yt_dlp().is_none() {
-            return Err(CoreError::ToolUnavailable(
-                "未找到 yt-dlp，请先安装或配置 MERIDIAN_YTDLP".to_string(),
-            ));
+        let engine = if info.engine.trim().is_empty() {
+            "yt-dlp".to_string()
+        } else {
+            info.engine.clone()
+        };
+        if !self.engine_available(&engine) {
+            return Err(CoreError::ToolUnavailable(Self::engine_missing_message(
+                &engine,
+            )));
         }
         // Only create the target directory after all validation passed.
         files::ensure_directory(&self.inner.root, &dir)?;
         let identity = MediaIdentity::from_info(&info, &item.url);
         let report = self.duplicate_report_for(&identity, &format, &dir).await?;
-        if !report.items.is_empty() && req.duplicate_token.as_deref() != Some(report.token.as_str()) {
+        if !report.items.is_empty() && req.duplicate_token.as_deref() != Some(report.token.as_str())
+        {
             return Err(CoreError::Duplicate(Box::new(report)));
         }
         let now = now_ms();
@@ -670,7 +710,9 @@ impl AppService {
         .execute(&mut *tx)
         .await?;
         if archived.rows_affected() == 0 {
-            return Err(CoreError::conflict("该解析结果已被其他操作处理，请刷新列表"));
+            return Err(CoreError::conflict(
+                "该解析结果已被其他操作处理，请刷新列表",
+            ));
         }
         tx.commit().await?;
         self.inner.download_notify.notify_waiters();
@@ -686,6 +728,7 @@ impl AppService {
         req: RetryDownloadRequest,
     ) -> Result<DownloadTask, CoreError> {
         let _guard = self.inner.start_lock.lock().await;
+        self.ensure_running()?;
         let row = sqlx::query("SELECT * FROM download_history WHERE id = ?")
             .bind(history_id)
             .fetch_optional(&self.inner.pool)
@@ -695,13 +738,16 @@ impl AppService {
         if history.status == "done" {
             return Err(CoreError::conflict("已完成的下载无需重试"));
         }
-        let threads = Self::validate_threads(req.fragment_threads.or(Some(history.fragment_threads)))?;
-        let dir_raw = req.download_dir.unwrap_or_else(|| history.download_dir.clone());
+        let threads =
+            Self::validate_threads(req.fragment_threads.or(Some(history.fragment_threads)))?;
+        let dir_raw = req
+            .download_dir
+            .unwrap_or_else(|| history.download_dir.clone());
         let dir = self.normalize_download_dir(&dir_raw)?;
-        if self.yt_dlp().is_none() {
-            return Err(CoreError::ToolUnavailable(
-                "未找到 yt-dlp，请先安装或配置 MERIDIAN_YTDLP".to_string(),
-            ));
+        if !self.engine_available(&history.engine) {
+            return Err(CoreError::ToolUnavailable(Self::engine_missing_message(
+                &history.engine,
+            )));
         }
         files::ensure_directory(&self.inner.root, &dir)?;
         let identity = MediaIdentity::from_task(&history);
@@ -719,7 +765,8 @@ impl AppService {
             needs_merge: history.merge_ext.is_some(),
         };
         let report = self.duplicate_report_for(&identity, &format, &dir).await?;
-        if !report.items.is_empty() && req.duplicate_token.as_deref() != Some(report.token.as_str()) {
+        if !report.items.is_empty() && req.duplicate_token.as_deref() != Some(report.token.as_str())
+        {
             return Err(CoreError::Duplicate(Box::new(report)));
         }
         let now = now_ms();
@@ -738,6 +785,7 @@ impl AppService {
             format_label: history.format_label.clone(),
             format_selector: history.format_selector.clone(),
             merge_ext: history.merge_ext.clone(),
+            engine: history.engine.clone(),
             download_dir: dir,
             status: "queued".to_string(),
             error: None,
@@ -831,7 +879,8 @@ impl AppService {
             fallback.updated_at = now;
             return Ok(fallback);
         }
-        self.archive_job(id, "canceled", Some("已取消"), None, None).await?;
+        self.archive_job(id, "canceled", Some("已取消"), None, None)
+            .await?;
         let mut canceled = job;
         canceled.status = "canceled".to_string();
         canceled.error = Some("已取消".to_string());
@@ -854,11 +903,10 @@ impl AppService {
     ) -> Result<ParseHistoryPage, CoreError> {
         let limit = limit.clamp(1, 500) as i64;
         let offset = offset as i64;
-        let total: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM parse_items WHERE archived_at IS NOT NULL",
-        )
-        .fetch_one(&self.inner.pool)
-        .await?;
+        let total: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM parse_items WHERE archived_at IS NOT NULL")
+                .fetch_one(&self.inner.pool)
+                .await?;
         let rows = sqlx::query(
             "SELECT p.id AS id, p.url AS url, p.video_id AS video_id, p.queue_seq AS queue_seq, \
              p.created_at AS created_at, p.started_at AS started_at, p.finished_at AS finished_at, \
@@ -933,10 +981,11 @@ impl AppService {
     }
 
     pub async fn remove_parse_history(&self, id: &str) -> Result<(), CoreError> {
-        let result = sqlx::query("DELETE FROM parse_items WHERE id = ? AND archived_at IS NOT NULL")
-            .bind(id)
-            .execute(&self.inner.pool)
-            .await?;
+        let result =
+            sqlx::query("DELETE FROM parse_items WHERE id = ? AND archived_at IS NOT NULL")
+                .bind(id)
+                .execute(&self.inner.pool)
+                .await?;
         if result.rows_affected() == 0 {
             return Err(CoreError::not_found("历史解析记录不存在"));
         }

@@ -2,14 +2,17 @@
 
 use crate::config::CoreConfig;
 use crate::models::DownloadTask;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+};
 use sqlx::{Row, SqlitePool};
 use std::time::Duration;
 
 pub const DOWNLOAD_COLUMNS: &str = "id, parse_id, video_id, url, title, uploader, extractor, source_id, \
-    thumbnail_url, duration_secs, format_key, format_label, format_selector, merge_ext, download_dir, \
-    status, error, downloaded_bytes, total_bytes, speed_bps, eta_secs, fragment_threads, output_stem, \
-    page_url, file_name, file_rel, file_size, created_at, started_at, updated_at, finished_at, archived_at";
+    thumbnail_url, duration_secs, format_key, format_label, format_selector, merge_ext, engine, \
+    download_dir, status, error, downloaded_bytes, total_bytes, speed_bps, eta_secs, fragment_threads, \
+    output_stem, page_url, file_name, file_rel, file_size, created_at, started_at, updated_at, \
+    finished_at, archived_at";
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS settings (
@@ -101,6 +104,7 @@ const SCHEMA: &[&str] = &[
         format_label TEXT NOT NULL,
         format_selector TEXT NOT NULL,
         merge_ext TEXT,
+        engine TEXT NOT NULL DEFAULT 'yt-dlp',
         download_dir TEXT NOT NULL,
         status TEXT NOT NULL,
         error TEXT,
@@ -137,6 +141,7 @@ const SCHEMA: &[&str] = &[
         format_label TEXT NOT NULL,
         format_selector TEXT NOT NULL,
         merge_ext TEXT,
+        engine TEXT NOT NULL DEFAULT 'yt-dlp',
         download_dir TEXT NOT NULL,
         status TEXT NOT NULL,
         error TEXT,
@@ -162,6 +167,47 @@ const SCHEMA: &[&str] = &[
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS clipboard_items (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        source_device_id TEXT,
+        source_name TEXT NOT NULL,
+        shared INTEGER NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_clipboard_items_order ON clipboard_items(pinned DESC, created_at DESC, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_clipboard_items_hash ON clipboard_items(content_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_clipboard_items_shared ON clipboard_items(shared, created_at DESC)",
+    "CREATE TABLE IF NOT EXISTS library_files (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL UNIQUE,
+        file_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        file_kind TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        modified_at INTEGER NOT NULL DEFAULT 0,
+        scanned_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_library_files_category ON library_files(category)",
+    "CREATE TABLE IF NOT EXISTS share_devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER,
+        updated_at INTEGER NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS remote_roots (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    )",
 ];
 
 pub async fn connect(config: &CoreConfig) -> Result<SqlitePool, sqlx::Error> {
@@ -174,7 +220,23 @@ pub async fn connect(config: &CoreConfig) -> Result<SqlitePool, sqlx::Error> {
         .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(5));
+    // Bind a root to every connection, including new ones opened after idle
+    // eviction. A staged desktop switch can have two pools for one database.
+    let root_id = root_identity(&config.root_dir);
     let pool = SqlitePoolOptions::new()
+        .after_connect(move |conn, _| {
+            let id = root_id.clone();
+            Box::pin(async move {
+                sqlx::query("CREATE TEMP TABLE active_root(id TEXT PRIMARY KEY)")
+                    .execute(&mut *conn)
+                    .await?;
+                sqlx::query("INSERT INTO active_root VALUES(?)")
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .max_connections(8)
         .min_connections(1)
         .acquire_timeout(Duration::from_secs(10))
@@ -184,11 +246,92 @@ pub async fn connect(config: &CoreConfig) -> Result<SqlitePool, sqlx::Error> {
     Ok(pool)
 }
 
+pub(crate) fn root_identity(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()))
+}
+
+// All three tables are replaced in one transaction. Keep unassigned legacy
+// rows isolated when an existing installation has no recorded root.
+async fn migrate_file_scope(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Error> {
+    // VACUUM INTO exports a consistent snapshot including WAL contents.
+    // Only existing user data needs a backup, never an empty first run.
+    let needs_backup:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM pragma_table_info('file_tags') WHERE name='root_id')
+        AND (EXISTS(SELECT 1 FROM file_tags) OR EXISTS(SELECT 1 FROM file_links) OR EXISTS(SELECT 1 FROM library_files))")
+        .fetch_one(pool).await?;
+    if needs_backup {
+        let backup = config.data_dir.join(format!(
+            "before-root-migration-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        sqlx::query("VACUUM INTO ?")
+            .bind(super::settings::display_path(&backup))
+            .execute(pool)
+            .await?;
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let scoped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('file_tags') WHERE name='root_id')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !scoped {
+        let previous: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='desktop_root_dir'")
+                .fetch_optional(&mut *tx)
+                .await?;
+        let has_legacy: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM file_tags) OR EXISTS(SELECT 1 FROM file_links) OR EXISTS(SELECT 1 FROM library_files)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let legacy = match previous {
+            Some(p) => std::fs::canonicalize(p)
+                .map(|p| root_identity(&p))
+                .unwrap_or_else(|_| "unassigned".into()),
+            None if has_legacy => "unassigned".into(),
+            None => root_identity(&config.root_dir),
+        };
+        if legacy == "unassigned" {
+            tracing::warn!("旧库没有可确认的共享目录，保留未归属的文件标签和关联");
+        }
+        // The default used by older importers contains only a hex digest or
+        // the literal "unassigned". Live writers always use active_root.
+        for (name,columns,definition) in [
+            ("file_tags","file_key,tag_id,file_rel,created_at","file_key TEXT NOT NULL, tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE, file_rel TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(root_id,file_key,tag_id)"),
+            ("file_links","file_key,video_id,file_rel,created_at","file_key TEXT NOT NULL, video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE, file_rel TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(root_id,file_key)"),
+            ("library_files","id,path,file_name,category,file_kind,size,modified_at,scanned_at","id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, file_name TEXT NOT NULL, category TEXT NOT NULL, file_kind TEXT NOT NULL, size INTEGER NOT NULL, modified_at INTEGER NOT NULL, scanned_at INTEGER NOT NULL, search_text TEXT NOT NULL DEFAULT '', UNIQUE(root_id,path)"),
+        ]{
+            for sql in [
+                format!("CREATE TABLE {name}_scoped(root_id TEXT NOT NULL DEFAULT '{legacy}',{definition})"),
+                format!("INSERT INTO {name}_scoped({columns}) SELECT {columns} FROM {name}"),
+                format!("DROP TABLE {name}"),
+                format!("ALTER TABLE {name}_scoped RENAME TO {name}"),
+            ]{sqlx::query(&sql).execute(&mut *tx).await?;}
+        }
+        sqlx::query("DELETE FROM settings WHERE key='library_last_scan_at'")
+            .execute(&mut *tx)
+            .await?;
+    }
+    for sql in [
+        "CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id)",
+        "CREATE INDEX IF NOT EXISTS idx_file_links_video ON file_links(root_id,video_id,file_rel COLLATE NOCASE,file_rel)",
+        "CREATE INDEX IF NOT EXISTS idx_library_files_category ON library_files(root_id,category)",
+        "CREATE INDEX IF NOT EXISTS idx_library_files_time ON library_files(root_id,modified_at DESC,id ASC)",
+        "CREATE TABLE IF NOT EXISTS root_bindings(id TEXT PRIMARY KEY, path TEXT NOT NULL)",
+        "INSERT OR IGNORE INTO root_bindings(id,path) SELECT id,path FROM remote_roots",
+        "CREATE TABLE IF NOT EXISTS file_operations(id TEXT PRIMARY KEY, root_id TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT)",
+    ]{sqlx::query(sql).execute(&mut *tx).await?;}
+    tx.commit().await
+}
+
 async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Error> {
     for statement in SCHEMA {
         sqlx::query(statement).execute(pool).await?;
     }
+    migrate_file_scope(pool, config).await?;
     ensure_download_queue_seq(pool).await?;
+    ensure_download_engine(pool).await?;
     ensure_videos_media_kind(pool).await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_download_jobs_queue ON download_jobs(status, queue_seq)",
@@ -201,7 +344,7 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
     for (key, value) in [
         ("max_concurrent_downloads", default_max.as_str()),
         ("default_download_dir", default_dir.as_str()),
-        ("schema_version", "1"),
+        ("schema_version", "2"),
     ] {
         sqlx::query(
             "INSERT INTO settings(key, value, updated_at) VALUES(?, ?, ?) ON CONFLICT(key) DO NOTHING",
@@ -211,6 +354,28 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
         .bind(now)
         .execute(pool)
         .await?;
+    }
+    sqlx::query("UPDATE settings SET value='2' WHERE key='schema_version' AND value='1'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Incremental migration: add the parse/download engine column to both
+/// download tables. Existing rows are yt-dlp jobs.
+async fn ensure_download_engine(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for table in ["download_jobs", "download_history"] {
+        let columns: Vec<String> =
+            sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .fetch_all(pool)
+                .await?;
+        if !columns.iter().any(|name| name == "engine") {
+            sqlx::query(&format!(
+                "ALTER TABLE {table} ADD COLUMN engine TEXT NOT NULL DEFAULT 'yt-dlp'"
+            ))
+            .execute(pool)
+            .await?;
+        }
     }
     Ok(())
 }
@@ -229,11 +394,10 @@ async fn ensure_videos_media_kind(pool: &SqlitePool) -> Result<(), sqlx::Error> 
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_videos_media_kind ON videos(media_kind)")
         .execute(pool)
         .await?;
-    let migrated: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM schema_meta WHERE key = 'videos_media_kind_v1'",
-    )
-    .fetch_optional(pool)
-    .await?;
+    let migrated: Option<String> =
+        sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = 'videos_media_kind_v1'")
+            .fetch_optional(pool)
+            .await?;
     if migrated.is_some() {
         return Ok(());
     }
@@ -321,6 +485,7 @@ pub fn download_from_row(row: &SqliteRow) -> Result<DownloadTask, sqlx::Error> {
     let eta: Option<i64> = row.try_get("eta_secs")?;
     let threads: i64 = row.try_get("fragment_threads")?;
     let file_size: Option<i64> = row.try_get("file_size")?;
+    let engine: Option<String> = row.try_get("engine").unwrap_or(None);
     Ok(DownloadTask {
         id: row.try_get("id")?,
         parse_id: row.try_get("parse_id")?,
@@ -336,6 +501,9 @@ pub fn download_from_row(row: &SqliteRow) -> Result<DownloadTask, sqlx::Error> {
         format_label: row.try_get("format_label")?,
         format_selector: row.try_get("format_selector")?,
         merge_ext: row.try_get("merge_ext")?,
+        engine: engine
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(crate::models::default_engine),
         download_dir: row.try_get("download_dir")?,
         status: row.try_get("status")?,
         error: row.try_get("error")?,

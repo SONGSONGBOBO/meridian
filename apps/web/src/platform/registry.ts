@@ -1,4 +1,5 @@
 import {
+  Clipboard,
   Download,
   FolderOpen,
   HardDrive,
@@ -42,8 +43,8 @@ export interface ToolModule {
 
 export const MEDIA_VAULT_MODULE: ToolModule = {
   id: 'media-vault',
-  name: '媒体工作台',
-  description: '浏览共享空间、解析下载媒体并管理本地资料库。',
+  name: '工作台',
+  description: '文件、解析下载、资料库与剪贴板。',
   icon: FolderOpen,
   navItems: [
     {
@@ -75,8 +76,17 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       description: '检索媒体档案、查看详情并定位本地文件',
       groupId: 'media-vault',
     },
+    {
+      id: 'clipboard',
+      label: '剪贴板',
+      shortLabel: '剪贴板',
+      to: '/clipboard',
+      icon: Clipboard,
+      description: '本机剪贴板历史、跨设备共享与链接快速解析',
+      groupId: 'media-vault',
+    },
   ],
-  routes: ['/', '/downloads', '/library'],
+  routes: ['/', '/downloads', '/library', '/clipboard'],
 };
 
 export const TOOL_MODULES: ToolModule[] = [MEDIA_VAULT_MODULE];
@@ -111,6 +121,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     group: '共享与访问',
   },
   {
+    id: 'clipboard',
+    label: '剪贴板',
+    icon: Clipboard,
+    description: '剪贴板历史、自动记录与跨设备共享',
+    group: '共享与访问',
+  },
+  {
     id: 'tools',
     label: '媒体工具',
     icon: Wrench,
@@ -126,7 +143,7 @@ export const PLATFORM_NAV_ITEMS: NavItem[] = [
     shortLabel: '设置',
     to: '/settings',
     icon: Settings2,
-    description: '外观、下载、共享授权与媒体工具',
+    description: '外观、下载、共享授权、剪贴板与媒体工具',
     groupId: 'platform',
   },
 ];

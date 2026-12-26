@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import type { SystemInfo } from '../../../lib/types';
+import { useOutletContext, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
@@ -7,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Film,
+  FolderSearch,
   Image as ImageIcon,
   Layers,
   Library,
@@ -17,9 +19,18 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { api, errorMessage } from '../../../lib/api';
-import { parentRel } from '../../../lib/files';
-import type { LibraryItem, LibraryLocalFile } from '../../../lib/types';
-import { cn } from '../../../lib/utils';
+import {
+  isPreviewable,
+  kindFromName,
+  parentRel,
+  previewStub,
+} from '../../../lib/files';
+import type {
+  FileEntry,
+  LibraryItem,
+  LibraryLocalFile,
+} from '../../../lib/types';
+import { cn, copyText, formatRelative } from '../../../lib/utils';
 import { useDebouncedValue } from '../../../hooks/useNow';
 import { PageHeader } from '../../../components/ui/page-header';
 import { Button } from '../../../components/ui/button';
@@ -31,6 +42,8 @@ import { ErrorState } from '../../../components/ui/error-state';
 import { Skeleton } from '../../../components/ui/skeleton';
 import { LibraryCard } from './LibraryCard';
 import { LibraryDetailSheet } from './LibraryDetailSheet';
+import { PreviewDialog } from '../files/PreviewDialog';
+import { TagDialog } from '../files/TagDialog';
 
 const ALL = '__all__';
 const PAGE_SIZE = 24;
@@ -49,29 +62,29 @@ const CATEGORY_DEFS: CategoryDef[] = [
     key: 'video',
     label: '视频',
     icon: Film,
-    description: '解析归档的视频与直播媒体档案',
-    emptyDescription: '去下载页解析一个视频链接，成功后会自动沉淀为视频档案。',
+    description: '解析归档的视频与共享目录中的视频文件',
+    emptyDescription: '去下载页解析视频链接，或点击「扫描目录」收录共享目录中的视频文件。',
   },
   {
     key: 'image',
     label: '图片',
     icon: ImageIcon,
-    description: '图片、图集与单图媒体档案',
-    emptyDescription: '当前没有归入图片的档案；解析图片类链接后会出现在这里。',
+    description: '解析归档的图片与共享目录中的图片文件',
+    emptyDescription: '当前没有图片档案；可解析图片类链接，或点击「扫描目录」收录共享目录中的图片。',
   },
   {
     key: 'audio',
     label: '音频',
     icon: Music2,
-    description: '纯音频、播客与音乐类档案',
-    emptyDescription: '当前没有归入音频的档案；解析纯音频链接后会出现在这里。',
+    description: '解析归档的音频与共享目录中的音频文件',
+    emptyDescription: '当前没有音频档案；可解析纯音频链接，或点击「扫描目录」收录共享目录中的音频。',
   },
   {
     key: 'other',
     label: '其他',
     icon: Layers,
-    description: '未归入视频、图片或音频的媒体档案',
-    emptyDescription: '当前没有归入其他类别的档案。',
+    description: '未归入视频、图片或音频的档案与共享目录文件',
+    emptyDescription: '当前没有其他类别的档案或共享目录文件。',
   },
 ];
 
@@ -79,11 +92,33 @@ const ALL_DEF: CategoryDef = {
   key: ALL_CATEGORY_KEY,
   label: '全部档案',
   icon: Layers,
-  description: '按最近解析时间浏览全部媒体档案',
+  description: '按最近解析 / 修改时间浏览全部档案与目录文件',
   emptyDescription:
-    '去下载页解析一个视频链接。成功后，标题、作者、简介与格式都会自动沉淀到这里。',
+    '去下载页解析链接，或点击「扫描目录」收录共享目录中的文件；解析档案与扫描文件都会显示在这里。',
 };
 const CATEGORY_KEYS = new Set(CATEGORY_DEFS.map((item) => item.key));
+
+function libraryFileToEntry(file: LibraryLocalFile): FileEntry {
+  const stub = previewStub(file.fileRel);
+  return {
+    ...stub,
+    name: file.fileName,
+    path: file.fileRel,
+    size: file.size ?? stub.size,
+    kind: kindFromName(file.fileName),
+  };
+}
+
+function preferredPlayableFile(item: LibraryItem): LibraryLocalFile | null {
+  const previewable = item.localFiles.filter(
+    (file) => file.exists && isPreviewable(kindFromName(file.fileName)),
+  );
+  return (
+    previewable.find((file) => kindFromName(file.fileName) === 'video') ??
+    previewable[0] ??
+    null
+  );
+}
 
 function LibrarySkeleton() {
   return (
@@ -125,6 +160,8 @@ function CategorySkeleton() {
 
 export default function LibraryPage() {
   const navigate = useNavigate();
+  const system = useOutletContext<SystemInfo>();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawCategory = searchParams.get('category');
@@ -145,7 +182,16 @@ export default function LibraryPage() {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<LibraryItem | null>(null);
   const [reparsingId, setReparsingId] = useState<number | null>(null);
+  const [tagEntry, setTagEntry] = useState<FileEntry | null>(null);
+  const [scanning, setScanning] = useState(false);
   const debouncedQ = useDebouncedValue(searchInput.trim(), 320);
+  const previewRel = searchParams.get('preview') ?? '';
+  const previewLibraryRaw = searchParams.get('library');
+  const previewLibraryId =
+    previewLibraryRaw && /^-?\d+$/.test(previewLibraryRaw) ? Number(previewLibraryRaw) : null;
+  const previewFromList = Boolean(
+    (location.state as { libraryPreviewFromList?: boolean } | null)?.libraryPreviewFromList,
+  );
 
   useEffect(() => {
     setOffset(0);
@@ -153,7 +199,7 @@ export default function LibraryPage() {
 
   const overviewQ = useQuery({
     queryKey: ['library', 'overview'],
-    queryFn: () => api.library.list({ limit: 1, offset: 0 }),
+    queryFn: () => api.library.list({ overview: true }),
     enabled: !isListing,
   });
 
@@ -221,6 +267,52 @@ export default function LibraryPage() {
 
   const selectedItem = selected ? items.find((item) => item.id === selected.id) ?? selected : null;
 
+  const previewItemFromList = previewRel
+    ? previewLibraryId
+      ? items.find((item) => item.id === previewLibraryId) ?? null
+      : items.find((item) => item.localFiles.some((file) => file.fileRel === previewRel)) ?? null
+    : null;
+  const previewItemQ = useQuery({
+    queryKey: ['library', 'item', previewLibraryId],
+    queryFn: () => api.library.get(previewLibraryId as number),
+    enabled: Boolean(previewRel && previewLibraryId && !previewItemFromList),
+    staleTime: 5_000,
+  });
+  const previewItem = previewItemFromList ?? previewItemQ.data ?? null;
+  const playables = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { entry: FileEntry; item: LibraryItem }[] = [];
+    const addItem = (item: LibraryItem) => {
+      for (const file of item.localFiles) {
+        if (!file.exists || !isPreviewable(kindFromName(file.fileName))) continue;
+        if (seen.has(file.fileRel)) continue;
+        seen.add(file.fileRel);
+        list.push({ entry: libraryFileToEntry(file), item });
+      }
+    };
+    for (const item of items) addItem(item);
+    if (previewItem) addItem(previewItem);
+    return list;
+  }, [items, previewItem]);
+  const previewPair = previewRel
+    ? playables.find((pair) => pair.entry.path === previewRel) ?? null
+    : null;
+  const previewFile =
+    previewItem?.localFiles.find((file) => file.fileRel === previewRel) ?? null;
+  const previewEntry: FileEntry | null = previewRel
+    ? previewPair?.entry ?? (previewFile ? libraryFileToEntry(previewFile) : previewStub(previewRel))
+    : null;
+  const previewIndex = previewRel
+    ? playables.findIndex((pair) => pair.entry.path === previewRel)
+    : -1;
+  const canSwitchPreview = previewIndex >= 0 && playables.length > 1;
+  const prevPair = canSwitchPreview
+    ? playables[(previewIndex - 1 + playables.length) % playables.length]
+    : null;
+  const nextPair = canSwitchPreview
+    ? playables[(previewIndex + 1) % playables.length]
+    : null;
+
   const clearFilters = () => {
     setSearchInput('');
     setUploader('');
@@ -236,6 +328,8 @@ export default function LibraryPage() {
     setSelected(null);
     const next = new URLSearchParams(searchParams);
     next.set('category', key);
+    next.delete('preview');
+    next.delete('library');
     setSearchParams(next);
   };
 
@@ -250,6 +344,24 @@ export default function LibraryPage() {
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['library'] });
+  };
+
+  const scanDirectories = async () => {
+    if (scanning) return;
+    setScanning(true);
+    try {
+      const result = await api.library.scan();
+      toast.success(`已扫描 ${result.files} 个文件`, {
+        description: result.truncated
+          ? `包含 ${result.mediaFiles} 个音视频 / 图片文件；文件数量较多，已按上限截断。`
+          : `来自 ${result.roots} 个共享目录，其中音视频 / 图片 ${result.mediaFiles} 个。`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['library'] });
+    } catch (error) {
+      toast.error('扫描目录失败', { description: errorMessage(error) });
+    } finally {
+      setScanning(false);
+    }
   };
 
   const reparse = async (item: LibraryItem) => {
@@ -276,11 +388,71 @@ export default function LibraryPage() {
     navigate(`/downloads?${new URLSearchParams({ url: item.webpageUrl }).toString()}`);
   };
 
-  const openLocalFile = (file: LibraryLocalFile) => {
+  const openPreviewFile = (
+    item: LibraryItem,
+    file: LibraryLocalFile,
+    options: { replace?: boolean } = {},
+  ) => {
     setSelected(null);
-    navigate(
-      `/?${new URLSearchParams({ path: parentRel(file.fileRel), preview: file.fileRel }).toString()}`,
-    );
+    const next = new URLSearchParams(searchParams);
+    next.set('preview', file.fileRel);
+    next.set('library', String(item.id));
+    setSearchParams(next, {
+      replace: options.replace ?? false,
+      state: { libraryPreviewFromList: true },
+    });
+  };
+
+  const closePreview = () => {
+    if (previewFromList) {
+      navigate(-1);
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('preview');
+    next.delete('library');
+    setSearchParams(next, { replace: true });
+  };
+
+  const switchPreviewPair = (pair: { entry: FileEntry; item: LibraryItem } | null) => {
+    if (!pair) return;
+    const next = new URLSearchParams(searchParams);
+    next.set('preview', pair.entry.path);
+    next.set('library', String(pair.item.id));
+    setSearchParams(next, {
+      replace: true,
+      state: previewFromList ? { libraryPreviewFromList: true } : undefined,
+    });
+  };
+
+  const playLocalFile = (file: LibraryLocalFile, item?: LibraryItem | null) => {
+    const owner = item ?? selectedItem ?? previewItem;
+    if (!owner) return;
+    openPreviewFile(owner, file, { replace: Boolean(previewRel) });
+  };
+
+  const openDetailsFromPreview = (entry: FileEntry) => {
+    const item =
+      playables.find((pair) => pair.entry.path === entry.path)?.item ?? previewItem;
+    if (item) setSelected(item);
+  };
+
+  const downloadPreview = (entry: FileEntry) => {
+    const link = document.createElement('a');
+    link.href = api.files.rawUrl(entry.path, { download: true });
+    link.download = entry.name;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
+  const copyPreviewLink = (entry: FileEntry) => {
+    const url = api.files.absoluteRawUrl(entry.path);
+    void copyText(url).then((ok) => {
+      if (ok) toast.success('已复制文件链接', { description: url });
+      else toast.error('复制失败，请检查浏览器剪贴板权限');
+    });
   };
 
   const openLocalDir = (file: LibraryLocalFile) => {
@@ -308,16 +480,33 @@ export default function LibraryPage() {
         description={
           activeMeta
             ? activeMeta.description
-            : '先按媒体类型选择分类（视频、图片、音频等），再浏览每次解析沉淀的媒体档案。'
+            : '先按媒体类型选择分类，再浏览解析归档的媒体档案与共享目录扫描出的文件。'
         }
         actions={
-          <Button variant="secondary" size="sm" onClick={refresh} loading={refreshBusy}>
-            {!refreshBusy ? <RefreshCw size={14} aria-hidden="true" /> : null}
-            刷新
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={system.permissions?.write === false}
+              loading={scanning}
+              onClick={() => void scanDirectories()}
+            >
+              {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
+              扫描目录
+            </Button>
+            <Button variant="secondary" size="sm" onClick={refresh} loading={refreshBusy}>
+              {!refreshBusy ? <RefreshCw size={14} aria-hidden="true" /> : null}
+              刷新
+            </Button>
+          </div>
         }
       />
 
+      {(isListing ? data : overviewData)?.truncated && (
+        <p role="status" className="text-sm text-muted-foreground">
+          目录扫描未完成，部分文件可能缺失或仍显示上次记录。请检查目录访问权限及扫描上限。
+        </p>
+      )}
       {!isListing ? (
         overviewQ.isPending ? (
           <CategorySkeleton />
@@ -338,9 +527,16 @@ export default function LibraryPage() {
                   </span>
                   <h2 className="text-sm font-semibold text-foreground">媒体分类</h2>
                 </div>
-                <span className="text-[11px] tabular-nums text-muted-foreground">
-                  共 {overviewTotal} 条档案
-                </span>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-muted-foreground">
+                  <span>共 {overviewTotal} 条档案</span>
+                  {overviewData?.lastScannedAt ? (
+                    <span title="共享目录扫描索引">
+                      目录文件 {overviewData.scannedFiles} 个 · {formatRelative(overviewData.lastScannedAt)}
+                    </span>
+                  ) : (
+                    <span>尚未扫描目录</span>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-5">
                 {categoryCards.map((card) => {
@@ -393,17 +589,28 @@ export default function LibraryPage() {
                 <EmptyState
                   icon={<Library size={24} aria-hidden="true" />}
                   title="资料库还是空的"
-                  description="去下载页解析一个视频链接。成功后，标题、作者、简介与格式都会自动沉淀到对应分类。"
+                  description="去下载页解析链接，或点击「扫描目录」收录共享目录中的文件；解析档案与目录扫描文件都会显示在对应分类中。"
                   action={
-                    <Button variant="primary" size="sm" onClick={() => navigate('/downloads')}>
-                      去解析视频链接
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        loading={scanning}
+                        onClick={() => void scanDirectories()}
+                      >
+                        {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
+                        扫描目录
+                      </Button>
+                      <Button variant="secondary" size="sm" onClick={() => navigate('/downloads')}>
+                        去解析链接
+                      </Button>
+                    </div>
                   }
                 />
               </Card>
             ) : (
               <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
-                选择上方任一分类查看档案列表；分类按解析元数据自动归档，同一来源再次解析会更新原档案。
+                选择上方任一分类查看列表；解析档案按元数据归档，共享目录文件按类型自动分类，可在文件页增删改后重新扫描更新。
               </p>
             )}
           </>
@@ -558,7 +765,12 @@ export default function LibraryPage() {
                 }`}
               >
                 {items.map((item) => (
-                  <LibraryCard item={item} key={item.id} onOpen={setSelected} />
+                  <LibraryCard
+                    item={item}
+                    key={item.id}
+                    onOpen={setSelected}
+                    onPlay={(playItem, file) => openPreviewFile(playItem, file)}
+                  />
                 ))}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2.5 text-[11px] text-muted-foreground">
@@ -605,8 +817,29 @@ export default function LibraryPage() {
         onReparse={reparse}
         reparsing={reparsingId !== null && reparsingId === selectedItem?.id}
         onDownload={download}
-        onOpenLocalFile={openLocalFile}
+        onPlayLocalFile={(file) => playLocalFile(file, selectedItem ?? previewItem)}
         onOpenLocalDir={openLocalDir}
+      />
+      <PreviewDialog
+        entry={previewEntry}
+        index={previewIndex}
+        total={playables.length}
+        canPrev={Boolean(prevPair)}
+        canNext={Boolean(nextPair)}
+        onPrev={() => switchPreviewPair(prevPair)}
+        onNext={() => switchPreviewPair(nextPair)}
+        onClose={closePreview}
+        onDownload={downloadPreview}
+        onEditTags={(entry) => setTagEntry(entry)}
+        onCopyLink={copyPreviewLink}
+        onOpenDetails={openDetailsFromPreview}
+      />
+      <TagDialog
+        entry={tagEntry}
+        open={Boolean(tagEntry)}
+        onOpenChange={(open) => {
+          if (!open) setTagEntry(null);
+        }}
       />
     </div>
   );
