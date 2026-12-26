@@ -21,6 +21,7 @@ pub struct ResolvedTools {
     pub ffprobe: Option<PathBuf>,
     pub lux: Option<PathBuf>,
     pub you_get: Option<PathBuf>,
+    pub phantom_js: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -324,8 +325,15 @@ pub async fn resolve_tools(config: &CoreConfig) -> ResolvedTools {
         ffprobe: config.ffprobe_path.clone().and_then(|p| existing_file(&p)),
         lux: config.lux_path.clone().and_then(|p| existing_file(&p)),
         you_get: config.you_get_path.clone().and_then(|p| existing_file(&p)),
+        phantom_js: None,
     };
     if config.discover_tools {
+        // This optional helper is looked up by yt-dlp through its inherited PATH.
+        tools.phantom_js = path_dirs().iter().find_map(|dir| {
+            binary_names("phantomjs")
+                .iter()
+                .find_map(|name| existing_file(&dir.join(name)))
+        });
         if tools.yt_dlp.is_none() {
             tools.yt_dlp = env_existing(&["MERIDIAN_YTDLP", "YT_DLP_PATH"])
                 .or_else(|| find_tool("yt-dlp", &managed_dirs));
@@ -597,7 +605,7 @@ pub async fn tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo
     let fp = tools.ffprobe.clone();
     let lux = tools.lux.clone();
     let you_get = tools.you_get.clone();
-    let (yt_ver, ff_ver, fp_ver, lux_ver, yg_ver) = tokio::join!(
+    let (yt_ver, ff_ver, fp_ver, lux_ver, yg_ver, phantom_ver) = tokio::join!(
         async {
             match &yt {
                 Some(p) => command_version(p, &["--version"]).await,
@@ -627,6 +635,12 @@ pub async fn tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo
                 Some(p) => command_version(p, &["--version"]).await,
                 None => None,
             }
+        },
+        async {
+            match &tools.phantom_js {
+                Some(p) => command_version(p, &["--version"]).await,
+                None => None,
+            }
         }
     );
     let info = |name: &str, path: &Option<PathBuf>, version: Option<String>| ToolInfo {
@@ -641,6 +655,7 @@ pub async fn tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo
         ffprobe: info("ffprobe", &tools.ffprobe, fp_ver),
         lux: info("lux", &tools.lux, lux_ver),
         you_get: info("you-get", &tools.you_get, yg_ver),
+        phantom_js: info("phantomjs", &tools.phantom_js, phantom_ver),
         plugins: plugin_info(config),
     }
 }
@@ -660,6 +675,7 @@ pub fn quick_tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo
         ffprobe: info("ffprobe", &tools.ffprobe),
         lux: info("lux", &tools.lux),
         you_get: info("you-get", &tools.you_get),
+        phantom_js: info("phantomjs", &tools.phantom_js),
         plugins: plugin_info(config),
     }
 }
@@ -688,7 +704,7 @@ fn last_error_line(stderr: &str, fallback: &str) -> String {
 
 /// Run an external command with a timeout and cooperative cancellation,
 /// returning captured stdout bytes when it exits successfully.
-async fn run_capture(
+pub(crate) async fn run_capture(
     program: &Path,
     args: Vec<OsString>,
     timeout: Duration,
@@ -696,6 +712,7 @@ async fn run_capture(
     extra_env: &HashMap<String, String>,
     label: &str,
 ) -> Result<Vec<u8>, ToolRunError> {
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut cmd = Command::new(program);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -707,6 +724,9 @@ async fn run_capture(
     let mut child = cmd
         .spawn()
         .map_err(|e| ToolRunError::Failed(format!("无法启动 {label}: {e}")))?;
+    #[cfg(windows)]
+    let _process_tree =
+        hold_process_tree(&child).map_err(|e| ToolRunError::Failed(e.to_string()))?;
     let mut stdout = child
         .stdout
         .take()
@@ -715,42 +735,30 @@ async fn run_capture(
         .stderr
         .take()
         .ok_or_else(|| ToolRunError::Failed(format!("无法读取 {label} 输出")))?;
-    let stdout_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf).await;
-        buf
-    });
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        buf
-    });
+    // Drain both pipes concurrently under the same deadline as the child.
+    // A descendant holding a pipe open cannot extend every engine's budget.
+    let mut out = Vec::new();
+    let mut err = Vec::new();
     let status = tokio::select! {
         biased;
         _ = cancel.cancelled() => {
             kill_process_tree(&mut child).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), stdout_task).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
             return Err(ToolRunError::Canceled);
         }
-        _ = tokio::time::sleep(timeout) => {
+        _ = tokio::time::sleep_until(deadline) => {
             kill_process_tree(&mut child).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), stdout_task).await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
             return Err(ToolRunError::Timeout);
         }
-        result = child.wait() => result.map_err(|e| ToolRunError::Failed(format!("等待 {label} 失败: {e}")))?,
+        result = async {
+            tokio::try_join!(child.wait(), stdout.read_to_end(&mut out), stderr.read_to_end(&mut err))
+        } => match result {
+            Ok((status,_,_))=>status,
+            Err(error)=>{
+                kill_process_tree(&mut child).await;
+                return Err(ToolRunError::Failed(format!("读取 {label} 输出失败: {error}")));
+            }
+        }
     };
-    let out = tokio::time::timeout(Duration::from_secs(5), stdout_task)
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or_default();
-    let err = tokio::time::timeout(Duration::from_secs(5), stderr_task)
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or_default();
     if !status.success() {
         return Err(ToolRunError::Failed(last_error_line(
             &String::from_utf8_lossy(&err),
@@ -760,7 +768,7 @@ async fn run_capture(
     Ok(out)
 }
 
-fn parse_json_output(bytes: &[u8], label: &str) -> Result<Value, ToolRunError> {
+pub(crate) fn parse_json_output(bytes: &[u8], label: &str) -> Result<Value, ToolRunError> {
     let text = String::from_utf8_lossy(bytes);
     let trimmed = text.trim();
     if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
@@ -789,7 +797,11 @@ pub async fn run_ytdlp_parse(
     cancel: CancellationToken,
     extra_env: &HashMap<String, String>,
     plugin_dirs: &[PathBuf],
+    socket_timeout_secs: u64,
 ) -> Result<Value, ToolRunError> {
+    let socket_timeout = socket_timeout_secs
+        .min(timeout.as_millis().div_ceil(1000).max(1) as u64)
+        .to_string();
     let mut args: Vec<OsString> = [
         "--dump-single-json",
         "--no-playlist",
@@ -797,9 +809,11 @@ pub async fn run_ytdlp_parse(
         "--no-color",
         "--skip-download",
         "--socket-timeout",
-        "15",
+        &socket_timeout,
         "--extractor-retries",
-        "1",
+        "0",
+        "--retries",
+        "0",
     ]
     .into_iter()
     .map(OsString::from)
@@ -1223,6 +1237,42 @@ pub async fn extract_video_frame(
         }
     }
     Err(ToolRunError::Failed(last_error))
+}
+
+// A hard exit bypasses shutdown(). Closing the last job handle then stops
+// the downloader and its descendants before the next service reopens .part.
+#[cfg(windows)]
+pub(crate) fn hold_process_tree(
+    child: &tokio::process::Child,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    // SAFETY: the job handle becomes exclusively owned here. The child handle
+    // is borrowed only during assignment and the limit struct outlives the call.
+    unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(raw);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw,
+            JobObjectExtendedLimitInformation,
+            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if let Some(handle) = child.raw_handle() {
+            if AssignProcessToJobObject(raw, handle) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(job)
+    }
 }
 
 #[cfg(test)]

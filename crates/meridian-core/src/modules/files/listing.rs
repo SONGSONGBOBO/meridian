@@ -192,6 +192,7 @@ fn push_in_clause(qb: &mut QueryBuilder<'static, Sqlite>, len: usize) {
 }
 
 const SKIP_NAMES: &[&str] = &[
+    ".meridian-downloads",
     "$recycle.bin",
     "system volume information",
     "pagefile.sys",
@@ -235,7 +236,9 @@ fn read_entries_at(
             let Ok(real) = std::fs::canonicalize(item.path()) else {
                 continue;
             };
-            if *kind != SpaceKind::LocalAbsolute && !real.starts_with(space_root) {
+            if access::private_transfer(&real)
+                || (*kind != SpaceKind::LocalAbsolute && !real.starts_with(space_root))
+            {
                 continue;
             }
             let Ok(target) = std::fs::metadata(real) else {
@@ -755,7 +758,9 @@ fn search_files_at(
             if file_type.is_symlink() {
                 match std::fs::canonicalize(&fs_path) {
                     Ok(p) => {
-                        if !allow_outside && !p.starts_with(space_root) {
+                        if access::private_transfer(&p)
+                            || (!allow_outside && !p.starts_with(space_root))
+                        {
                             continue;
                         }
                         fs_path = p;
@@ -844,7 +849,9 @@ fn read_dirs_at(
         let real = if link_meta.file_type().is_symlink() {
             match std::fs::canonicalize(item.path()) {
                 Ok(p) => {
-                    if *kind != SpaceKind::LocalAbsolute && !p.starts_with(space_root) {
+                    if access::private_transfer(&p)
+                        || (*kind != SpaceKind::LocalAbsolute && !p.starts_with(space_root))
+                    {
                         continue;
                     }
                     p

@@ -4,18 +4,27 @@ use crate::{models::AccessScope, AppService, CoreError};
 use sqlx::Row;
 
 impl AppService {
-    pub(super) async fn begin_file_operation(
+    pub(crate) async fn begin_file_operation(
         &self,
         old: &str,
         new: Option<&str>,
     ) -> Result<String, CoreError> {
+        self.record_file_operation(old, new, None).await
+    }
+
+    pub(crate) async fn record_file_operation(
+        &self,
+        old: &str,
+        new: Option<&str>,
+        replacement_job_id: Option<&str>,
+    ) -> Result<String, CoreError> {
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO file_operations(id,root_id,old_path,new_path) VALUES(?,(SELECT id FROM active_root),?,?)")
-            .bind(&id).bind(old).bind(new).execute(&self.inner.pool).await?;
+        sqlx::query("INSERT INTO file_operations(id,root_id,old_path,new_path,replacement_job_id) VALUES(?,(SELECT id FROM active_root),?,?,?)")
+            .bind(&id).bind(old).bind(new).bind(replacement_job_id).execute(&self.inner.pool).await?;
         Ok(id)
     }
 
-    pub(super) async fn finish_file_operation(
+    pub(crate) async fn finish_file_operation(
         &self,
         id: &str,
         result: std::io::Result<()>,
@@ -46,10 +55,16 @@ impl AppService {
 
     async fn apply_file_operation(&self, id: &str) -> Result<(), CoreError> {
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let row=sqlx::query("SELECT old_path,new_path FROM file_operations WHERE id=? AND root_id=(SELECT id FROM active_root)")
+        let row=sqlx::query("SELECT old_path,new_path,replacement_job_id FROM file_operations WHERE id=? AND root_id=(SELECT id FROM active_root)")
             .bind(id).fetch_one(&mut *tx).await?;
         let old: String = row.try_get("old_path")?;
         let new: Option<String> = row.try_get("new_path")?;
+        let replacement: Option<String> = row.try_get("replacement_job_id")?;
+        if let (Some(job_id), Some(destination)) = (&replacement, &new) {
+            // The same transaction also repairs a completed rename after a crash.
+            sqlx::query("UPDATE download_history SET file_rel=?,file_name=?,replacement_note='已替换旧文件' WHERE id=? AND file_rel=? AND replace_path=? AND status='done'")
+                .bind(destination).bind(destination.rsplit('/').next()).bind(job_id).bind(&old).bind(destination).execute(&mut *tx).await?;
+        }
         // Compare exact components. SQL LIKE would treat '%' and '_' as wildcards.
         for table in ["file_links", "file_tags"] {
             let remove=format!("DELETE FROM {table} WHERE root_id=(SELECT id FROM active_root) AND (file_rel=?1 OR substr(file_rel,1,length(?1)+1)=?1||'/')");
@@ -83,7 +98,7 @@ impl AppService {
 
     pub(crate) async fn repair_file_operations(&self) -> Result<(), CoreError> {
         let ctx = self.access_context(AccessScope::Remote);
-        let rows=sqlx::query("SELECT id,old_path,new_path FROM file_operations WHERE root_id=(SELECT id FROM active_root) ORDER BY rowid")
+        let rows=sqlx::query("SELECT id,old_path,new_path,replacement_job_id FROM file_operations WHERE root_id=(SELECT id FROM active_root) ORDER BY rowid")
             .fetch_all(&self.inner.pool).await?;
         for row in rows {
             let id: String = row.try_get("id")?;
@@ -106,7 +121,16 @@ impl AppService {
                     .try_exists()
                     .ok()
             };
+            let replacement: Option<String> = row.try_get("replacement_job_id")?;
             match (exists(&old), new.as_deref().map(exists)) {
+                // Both files still exist if interrupted before the atomic replacement.
+                // Keep them both. Recovery must never replay a destructive rename.
+                (Some(true), Some(Some(true))) if replacement.is_some() => {
+                    sqlx::query("DELETE FROM file_operations WHERE id=?")
+                        .bind(&id)
+                        .execute(&self.inner.pool)
+                        .await?;
+                }
                 (Some(false), None | Some(Some(true))) => self.apply_file_operation(&id).await?,
                 (Some(true), None | Some(Some(false))) => {
                     sqlx::query("DELETE FROM file_operations WHERE id=?")

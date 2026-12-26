@@ -28,6 +28,7 @@ export interface ToolsInfo {
   ffprobe: ToolInfo;
   lux: ToolInfo;
   youGet: ToolInfo;
+  phantomJs: ToolInfo;
   plugins: PluginInfo;
 }
 
@@ -38,7 +39,17 @@ export interface ServerMeta {
   tokenRequired: boolean;
 }
 
-export interface SystemInfo {
+export interface ParseSettings {
+  parseConcurrency: number;
+  parseSiteConcurrency: number;
+  parseSocketTimeoutSecs: number;
+  parseTimeoutSecs: number;
+  parseRetries: number;
+  parseRetryDelaysSecs: [number, number, number];
+  parseHistoryLimit: number;
+}
+
+export interface SystemInfo extends ParseSettings {
   workspaceId: string;
   permissions?: DevicePermissions | null;
   version: string;
@@ -47,7 +58,6 @@ export interface SystemInfo {
   shareRootName: string;
   shareRoot: string;
   dataDir: string;
-  parseConcurrency: number;
   maxConcurrentDownloads: number;
   defaultDownloadDir: string;
   tools: ToolsInfo;
@@ -209,10 +219,30 @@ export interface ParsedInfo {
   engine?: string;
 }
 
+export interface ParseAttempt {
+  id: number;
+  queueSeq: number;
+  attempt: number;
+  engine: string;
+  version: string | null;
+  status: string;
+  errorKind: string | null;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
 export interface ParseItem {
+  site: string;
+  attempt: number;
+  retryAt: number | null;
+  deadlineAt: number | null;
+  sitePausedUntil: number | null;
+  parseEngine: string | null;
+  errorKind: string | null;
   id: string;
   url: string;
-  status: 'queued' | 'parsing' | 'ready' | 'error' | 'canceled' | string;
+  status: 'queued' | 'parsing' | 'retry_wait' | 'ready' | 'error' | 'canceled' | string;
   error: string | null;
   videoId: number | null;
   queueSeq: number;
@@ -225,6 +255,8 @@ export interface ParseItem {
 }
 
 export interface ParseCounts {
+  retryWait: number;
+  failed: number;
   parsing: number;
   queued: number;
   ready: number;
@@ -257,7 +289,32 @@ export interface ParseHistoryPage {
   total: number;
 }
 
+export type DownloadAction = 'pause' | 'resume' | 'restart' | 'remove';
+export interface DownloadPolicy {
+  resumeEnabled: boolean;
+  restoreOnLaunch: boolean;
+  keepOnExit: boolean;
+  maxRetries: number;
+  retryDelays: number[];
+  fragmentRetries: number;
+  socketTimeoutSecs: number;
+  refreshExpired: boolean;
+  verifyIntegrity: boolean;
+  restartInvalid: boolean;
+  orphanDays: number;
+}
+export interface TransferStorage {
+  activeBytes: number;
+  orphanBytes: number;
+  orphanCount: number;
+  removedBytes: number;
+}
+
 export interface DownloadTask {
+  replacePath?: string | null;
+  replacementNote?: string | null;
+  retryCount: number;
+  retryAt: number | null;
   id: string;
   parseId: string | null;
   videoId: number | null;
@@ -328,6 +385,13 @@ export interface DuplicateReport {
   checkedFiles: number;
   probeAvailable: boolean;
 }
+
+export type DuplicateFileRequest = {
+  path: string;
+  downloadDir: string;
+  duplicateToken: string;
+  fragmentThreads: number;
+} & ({ parseId: string; formatKey: string } | { historyId: string });
 
 export interface StartDownloadRequest {
   parseId: string;
@@ -430,19 +494,20 @@ export interface ShareDevice {
 }
 
 export interface NetworkShareState {
+  error?: string | null;
   enabled: boolean;
   port: number;
   urls: string[];
   localUrl: string | null;
 }
 
-export interface Settings {
+export interface Settings extends ParseSettings {
   maxConcurrentDownloads: number;
   defaultDownloadDir: string;
   remoteRoots: SharedRootInfo[];
 }
 
-export interface SettingsPatch {
+export interface SettingsPatch extends Partial<ParseSettings> {
   expectedDefaults?: [number, string];
   maxConcurrentDownloads?: number;
   defaultDownloadDir?: string;

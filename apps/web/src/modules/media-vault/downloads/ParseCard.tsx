@@ -13,6 +13,8 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { ParseDiagnostics } from './ParseDiagnostics';
+import { explainError, waitSeconds } from './parsePolicy';
 import { api, errorMessage } from '../../../lib/api';
 import { formatViews } from '../../../lib/files';
 import type { ParseItem } from '../../../lib/types';
@@ -37,6 +39,7 @@ const DEFAULT_FORMAT = 'best-mp4';
 interface ParseCardProps {
   item: ParseItem;
   now: number;
+  retries: number;
   formatKey: string;
   onFormatChange: (key: string) => void;
   /** Normalized, debounced download directory. */
@@ -53,6 +56,7 @@ interface ParseCardProps {
 export function ParseCard({
   item,
   now,
+  retries,
   formatKey,
   onFormatChange,
   downloadDir,
@@ -86,127 +90,70 @@ export function ParseCard({
     retry: false,
   });
 
-  if (item.status === 'parsing' || item.status === 'queued') {
+  if (item.status !== 'ready') {
     const parsing = item.status === 'parsing';
-    const seconds = secondsSince(parsing ? item.startedAt ?? item.updatedAt : item.createdAt, now);
-    return (
-      <article className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3.5 sm:flex-row sm:items-start">
-        <div className="flex size-12 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
-          {parsing ? (
-            <Spinner size={20} />
-          ) : (
-            <span className="text-center leading-none">
-              <span className="block text-sm font-semibold tabular-nums text-foreground">
-                #{item.position ?? '·'}
-              </span>
-              <span className="mt-0.5 block text-[10px] text-muted-foreground">排队</span>
-            </span>
-          )}
-        </div>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusPill tone={parsing ? 'info' : 'neutral'} dot={parsing}>
-              {parsing ? '正在解析' : '等待解析'}
-            </StatusPill>
-            <span className="inline-flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
-              <Clock size={12} aria-hidden="true" />
-              {parsing
-                ? `已用时 ${formatDuration(seconds, '0:00')}`
-                : `已等待 ${formatDuration(seconds, '0:00')}`}
-            </span>
-          </div>
-          <div className="text-sm font-medium text-foreground">
-            {parsing
-              ? '正在读取媒体信息…'
-              : item.position === 1
-                ? '下一条就轮到你'
-                : `队列第 ${item.position ?? '—'} 位`}
-          </div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground" title={item.url}>
-            {truncate(item.url, 110)}
-          </div>
-          <div className="text-[11px] leading-relaxed text-muted-foreground">
-            {parsing
-              ? '封面、时长与可选格式会在解析完成后出现。'
-              : '解析完成后会保留在列表里，可以稍后再挑选格式。'}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {parsing ? (
-            <Button variant="secondary" size="sm" onClick={onCancel} loading={pendingAction === 'cancel'}>
-              {pendingAction !== 'cancel' ? <X size={14} aria-hidden="true" /> : null}
-              取消解析
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onRemove}
-              loading={pendingAction === 'remove'}
-              aria-label="从队列移除"
-            >
-              {pendingAction !== 'remove' ? <Trash2 size={14} aria-hidden="true" /> : null}
-              移除
-            </Button>
-          )}
-        </div>
-      </article>
-    );
-  }
-
-  if (item.status === 'error' || item.status === 'canceled') {
+    const waiting = item.status === 'retry_wait';
+    const queued = item.status === 'queued';
     const failed = item.status === 'error';
+    const canceled = item.status === 'canceled';
+    const pause = waitSeconds(now, item.sitePausedUntil);
+    const countdown = waitSeconds(now, item.retryAt, item.sitePausedUntil);
+    const [headline, hint] = explainError(item.errorKind, item.error);
+    const elapsed = secondsSince(item.startedAt ?? item.updatedAt, item.finishedAt ?? now);
+    const canRetry = waiting || failed || canceled;
+    const status = parsing ? '正在解析' : queued ? '排队中' : waiting ? '等待重试' : canceled ? '已取消' : '解析失败';
+    const paused = (queued || waiting) && pause > 0;
     return (
-      <article
-        className={cn(
-          'flex flex-col gap-3 rounded-lg border bg-card p-3.5 sm:flex-row sm:items-start',
-          failed ? 'border-danger/30' : 'border-border',
-        )}
-      >
-        <div
-          className={cn(
-            'flex size-10 shrink-0 items-center justify-center rounded-md border',
-            failed
-              ? 'border-danger/25 bg-danger-soft text-danger'
-              : 'border-border bg-muted text-muted-foreground',
-          )}
-        >
-          {failed ? (
-            <TriangleAlert size={18} aria-hidden="true" />
-          ) : (
-            <X size={18} aria-hidden="true" />
-          )}
+      <article className={cn('flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-3.5 sm:flex-row sm:items-start',
+        failed ? 'border-danger/30' : waiting ? 'border-warning/40' : 'border-border')}>
+        <div className={cn('hidden size-10 shrink-0 items-center justify-center rounded-md sm:flex',
+          failed ? 'bg-danger-soft text-danger' : waiting ? 'bg-warning-soft text-warning' : 'bg-muted text-muted-foreground')}>
+          {parsing ? <Spinner size={18} /> : failed ? <TriangleAlert size={18} /> :
+            queued ? <span className="text-xs tabular-nums">#{item.position}</span> :
+            waiting ? <Clock size={18} /> : <X size={16} />}
         </div>
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusPill tone={failed ? 'danger' : 'neutral'}>
-              {failed ? '解析失败' : '已取消解析'}
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+            <StatusPill tone={parsing ? 'info' : failed ? 'danger' : waiting || paused ? 'warning' : 'neutral'} dot={parsing}>
+              {status}
             </StatusPill>
-            <span className="text-[11px] text-muted-foreground">
-              {formatRelative(item.finishedAt ?? item.updatedAt)}
-            </span>
+            {item.parseEngine && <span>{item.parseEngine}</span>}
+            {item.attempt > 0 && <span>第 {item.attempt}{(parsing || waiting) && <> / {Math.max(item.attempt, retries + 1)}</>} 次</span>}
+            {queued ? <span>已等待 {formatDuration(secondsSince(item.updatedAt, now), '0:00')}</span> :
+              parsing ? <span>已用时 {formatDuration(elapsed, '0:00')}</span> :
+              item.startedAt && item.finishedAt ? <span>本次耗时 {((item.finishedAt - item.startedAt) / 1000).toFixed(2)} 秒</span> :
+              <span>{formatRelative(item.updatedAt)}</span>}
           </div>
           <div className="text-sm font-medium text-foreground">
-            {failed ? '这条链接暂时没能解析出来' : '解析已取消'}
+            {parsing ? '正在读取媒体信息…' : paused ? '站点暂缓请求' : queued ? '等待解析名额' :
+              canceled ? '解析已取消' : headline}
+            {waiting || paused ? <span className="ml-2 text-xs font-normal tabular-nums text-warning">
+              {countdown > 0 ? countdown + ' 秒后可' + (waiting ? '重试' : '解析') : '等待可用名额'}
+            </span> : null}
           </div>
-          <div className="truncate font-mono text-[11px] text-muted-foreground" title={item.url}>
-            {truncate(item.url, 120)}
-          </div>
-          {failed && item.error ? (
-            <div className="break-words rounded-md border border-danger/20 bg-danger-soft px-2.5 py-1.5 text-xs text-danger">
-              {item.error}
-            </div>
-          ) : null}
+          <div className="truncate font-mono text-[11px] text-muted-foreground" title={item.url}>{truncate(item.url, 110)}</div>
+          {(failed || waiting) && <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>}
+          {queued && <p className="text-xs text-muted-foreground">队列第 {item.position} 位 · {item.site} · 站点有空位后按顺序解析</p>}
+          {(!queued || item.attempt > 0) && <ParseDiagnostics id={item.id} error={item.error} />}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button variant="soft" size="sm" onClick={onRetry} loading={pendingAction === 'retry'}>
-            {pendingAction !== 'retry' ? <RotateCcw size={14} aria-hidden="true" /> : null}
-            重试解析
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onRemove} loading={pendingAction === 'remove'}>
-            {pendingAction !== 'remove' ? <Trash2 size={14} aria-hidden="true" /> : null}
-            移除
-          </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {canRetry && (
+            <Button variant="soft" size="sm" onClick={onRetry} disabled={!!pendingAction || pause > 0}
+              loading={pendingAction === 'retry'} title={pause ? '站点限流中，请稍候' : undefined}>
+              {pendingAction !== 'retry' && <RotateCcw size={14} aria-hidden="true" />}
+              {pause ? '限流中 ' + pause + ' 秒' : waiting ? '立即重试' : '重新解析'}
+            </Button>
+          )}
+          {(parsing || waiting || queued) && (
+            <Button variant="secondary" size="sm" onClick={onCancel} loading={pendingAction === 'cancel'} disabled={!!pendingAction}>
+              {pendingAction !== 'cancel' && <X size={14} aria-hidden="true" />}取消
+            </Button>
+          )}
+          {!parsing && !waiting && (
+            <Button variant="ghost" size="sm" onClick={onRemove} loading={pendingAction === 'remove'} disabled={!!pendingAction}>
+              {pendingAction !== 'remove' && <Trash2 size={14} aria-hidden="true" />}移除
+            </Button>
+          )}
         </div>
       </article>
     );
@@ -379,6 +326,7 @@ export function ParseCard({
 
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           {duplicateNode}
+          <ParseDiagnostics id={item.id} />
           <span
             className="min-w-0 truncate text-[11px] text-muted-foreground"
             title={`${info.suggestedStem}${extension}`}

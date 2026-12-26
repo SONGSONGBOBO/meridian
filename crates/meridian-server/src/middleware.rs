@@ -63,6 +63,9 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/parse-items/") && path.ends_with("/attempts") {
+        return permissions.downloads;
+    }
     if path.starts_with("/api/clipboard") {
         return permissions.clipboard;
     }
@@ -74,6 +77,12 @@ fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) ->
     }
     if path.starts_with("/api/files/") || path == "/api/library/scan" {
         return permissions.write;
+    }
+    if path == "/api/downloads/duplicates/replace" {
+        return permissions.downloads && permissions.write && permissions.delete;
+    }
+    if path == "/api/downloads/duplicates/refresh" {
+        return permissions.downloads && permissions.write;
     }
     if path.starts_with("/api/downloads")
         || path.starts_with("/api/parse-items")
@@ -95,8 +104,14 @@ pub(crate) async fn workspace_precondition(
     let changes_disk = path == "/api/files"
         || path.starts_with("/api/files/")
         || path == "/api/library/scan"
+        || path.starts_with("/api/downloads/duplicates/")
         || path == "/api/downloads/start"
-        || (path.starts_with("/api/downloads/") && path.ends_with("/retry"));
+        || (path.starts_with("/api/downloads/")
+            && (path.ends_with("/retry")
+                || path.contains("/control/")
+                || path.ends_with("/storage")
+                || path.ends_with("/policy")
+                || path.ends_with("/cancel")));
     if changes_disk
         && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
         && req
@@ -132,6 +147,7 @@ pub(crate) async fn require_token(
         .unwrap_or(false);
     let local_only = !local
         && (path.starts_with("/api/tools/")
+            || matches!(path, "/api/downloads/storage" | "/api/downloads/policy")
             || (path == "/api/settings" && req.method() == Method::PATCH));
     let default_name = if local { "本机" } else { "其他设备" };
     if path == "/api/health" || !auth.required() {

@@ -51,6 +51,7 @@ pub(crate) async fn system(
             &mut t.ffprobe,
             &mut t.lux,
             &mut t.you_get,
+            &mut t.phantom_js,
         ] {
             tool.path = None;
         }

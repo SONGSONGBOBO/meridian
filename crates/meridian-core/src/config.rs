@@ -8,8 +8,10 @@ pub struct CoreConfig {
     pub root_dir: PathBuf,
     /// Directory that holds the SQLite database and other private application data.
     pub data_dir: PathBuf,
-    /// Number of concurrent metadata parse workers (1..=3).
+    /// Initial parser limit (1..=8) when the database has no saved preference.
     pub parse_concurrency: usize,
+    /// Explicit standalone server flag wins on startup only.
+    pub parse_concurrency_override: Option<usize>,
     /// Per-item parse timeout.
     pub parse_timeout_secs: u64,
     /// Timeout for the post-download integrity scan.
@@ -45,8 +47,9 @@ impl CoreConfig {
         Self {
             root_dir: root_dir.into(),
             data_dir: data_dir.into(),
-            parse_concurrency: 1,
-            parse_timeout_secs: 60,
+            parse_concurrency: crate::models::ParseSettings::default().parse_concurrency,
+            parse_concurrency_override: None,
+            parse_timeout_secs: crate::models::ParseSettings::default().parse_timeout_secs,
             verify_timeout_secs: 300,
             initial_max_downloads: 3,
             default_download_dir: "Downloads".to_string(),

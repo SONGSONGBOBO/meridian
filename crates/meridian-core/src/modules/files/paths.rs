@@ -250,7 +250,7 @@ pub fn resolve_existing(root: &Path, rel: &str) -> Result<(String, PathBuf), Cor
             CoreError::not_found("文件或目录不存在")
         }
     })?;
-    if !canonical.starts_with(root) {
+    if super::access::private_transfer(&canonical) || !canonical.starts_with(root) {
         return Err(CoreError::forbidden("路径超出共享目录"));
     }
     Ok((norm, canonical))
@@ -272,13 +272,16 @@ pub fn ensure_directory(root: &Path, rel: &str) -> Result<String, CoreError> {
                 if meta.file_type().is_symlink() {
                     let canonical = std::fs::canonicalize(&next)
                         .map_err(|_| CoreError::bad_request("保存目录包含无法解析的符号链接"))?;
-                    if !canonical.starts_with(root) || !canonical.is_dir() {
+                    if super::access::private_transfer(&canonical)
+                        || !canonical.starts_with(root)
+                        || !canonical.is_dir()
+                    {
                         return Err(CoreError::forbidden("保存目录超出共享目录"));
                     }
                     current = canonical;
                 } else if meta.is_dir() {
                     let canonical = std::fs::canonicalize(&next)?;
-                    if !canonical.starts_with(root) {
+                    if super::access::private_transfer(&canonical) || !canonical.starts_with(root) {
                         return Err(CoreError::forbidden("保存目录超出共享目录"));
                     }
                     current = canonical;
@@ -300,7 +303,10 @@ pub fn ensure_directory(root: &Path, rel: &str) -> Result<String, CoreError> {
                 }
                 let canonical = std::fs::canonicalize(&next)
                     .map_err(|e| CoreError::bad_request(format!("无法访问保存目录: {e}")))?;
-                if !canonical.starts_with(root) || !canonical.is_dir() {
+                if super::access::private_transfer(&canonical)
+                    || !canonical.starts_with(root)
+                    || !canonical.is_dir()
+                {
                     return Err(CoreError::forbidden("保存目录超出共享目录"));
                 }
                 current = canonical;
@@ -339,7 +345,10 @@ pub fn rel_from_final_path(root: &Path, final_path: &Path) -> Option<String> {
 }
 
 fn rel_from_canonical(root: &Path, canonical: &Path) -> Option<String> {
-    if !canonical.starts_with(root) || !canonical.is_file() {
+    if super::access::private_transfer(canonical)
+        || !canonical.starts_with(root)
+        || !canonical.is_file()
+    {
         return None;
     }
     let rel = canonical.strip_prefix(root).ok()?;

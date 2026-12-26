@@ -40,16 +40,16 @@ impl AppService {
                 .count("SELECT COUNT(*) FROM parse_items WHERE archived_at IS NULL AND status = 'parsing'")
                 .await?,
             queued_parse: self
-                .count("SELECT COUNT(*) FROM parse_items WHERE archived_at IS NULL AND status = 'queued'")
+                .count("SELECT COUNT(*) FROM parse_items WHERE archived_at IS NULL AND status IN ('queued','retry_wait')")
                 .await?,
             ready_parse: self
                 .count("SELECT COUNT(*) FROM parse_items WHERE archived_at IS NULL AND status = 'ready'")
                 .await?,
             active_downloads: self
-                .count("SELECT COUNT(*) FROM download_jobs WHERE status IN ('downloading','processing','verifying')")
+                .count("SELECT COUNT(*) FROM download_jobs WHERE transfer_root=(SELECT id FROM active_root) AND status IN ('downloading','processing','verifying','resuming','pausing')")
                 .await?,
             queued_downloads: self
-                .count("SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'")
+                .count("SELECT COUNT(*) FROM download_jobs WHERE transfer_root=(SELECT id FROM active_root) AND status = 'queued'")
                 .await?,
             videos: self.count("SELECT COUNT(*) FROM videos").await?,
             tags: self.count("SELECT COUNT(*) FROM tags").await?,

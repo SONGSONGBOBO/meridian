@@ -24,6 +24,7 @@ pub(crate) struct AppInner {
     pub(crate) tool_info: std::sync::RwLock<ToolsInfo>,
     pub(crate) tool_install_lock: Mutex<()>,
     pub(crate) events: broadcast::Sender<ServerEvent>,
+    pub(crate) parse_settings: std::sync::RwLock<crate::models::ParseSettings>,
     pub(crate) parse_notify: Notify,
     pub(crate) download_notify: Notify,
     pub(crate) parse_cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -35,6 +36,7 @@ pub(crate) struct AppInner {
     /// Monotonic sequence for the download queue (`download_jobs.queue_seq`).
     pub(crate) download_queue_seq: AtomicI64,
     pub(crate) enqueue_lock: Mutex<()>,
+    pub(crate) download_control: Mutex<()>,
     pub(crate) start_lock: Mutex<()>,
     pub(crate) clipboard_config: tokio::sync::RwLock<Option<crate::models::ClipboardSettings>>,
     pub(crate) settings_lock: Mutex<()>,

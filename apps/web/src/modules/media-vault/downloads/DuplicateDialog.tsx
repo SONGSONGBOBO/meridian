@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import {
   ArrowDownToLine,
+  RefreshCw,
+  Replace,
   FileText,
   ListVideo,
   ShieldAlert,
-  TriangleAlert,
 } from 'lucide-react';
 import type { DuplicateItem, DuplicateReport } from '../../../lib/types';
 import { formatBytes, formatDuration } from '../../../lib/utils';
@@ -25,6 +27,9 @@ interface DuplicateDialogProps {
   report: DuplicateReport | null;
   targetDir?: string;
   busy: boolean;
+  canRefresh: boolean;
+  canReplace: boolean;
+  onFileAction: (action: 'refresh' | 'replace', path: string) => void;
   actionLabel?: string;
   onConfirm: () => void;
 }
@@ -57,10 +62,15 @@ export function DuplicateDialog({
   report,
   targetDir,
   busy,
+  canRefresh,
+  canReplace,
+  onFileAction,
   actionLabel = '仍然下载',
   onConfirm,
 }: DuplicateDialogProps) {
+  const [selected, setSelected] = useState<string | null>(null);
   if (!report) return null;
+  const hasFiles = report.items.some(item => item.kind === 'file' && item.path);
   return (
     <Dialog
       open={open}
@@ -77,7 +87,7 @@ export function DuplicateDialog({
             <div className="text-[11px] font-medium text-warning">下载前查重</div>
             <DialogTitle>发现 {report.items.length} 个疑似重复项</DialogTitle>
             <DialogDescription className="text-xs">
-              在「{targetDir || '共享根目录'}」里找到了可能已经存在的内容。确认之后才会加入下载队列。
+              保存位置为「{targetDir || '共享根目录'}」。{hasFiles ? '请核对文件名和匹配原因，再选择要处理的文件。' : '队列中已有同源任务，仍可另行下载。'}
             </DialogDescription>
           </div>
         </DialogHeader>
@@ -88,6 +98,8 @@ export function DuplicateDialog({
               const confidence = confidenceInfo(item.confidence);
               const name = item.kind === 'queue' ? item.title : item.fileName || item.title;
               const details = itemDetails(item);
+              const path = item.kind === 'file' ? item.path : null;
+              const confirming = !!path && selected === path;
               return (
                 <div
                   key={`${item.kind}-${item.fileName ?? item.jobId ?? index}`}
@@ -105,7 +117,7 @@ export function DuplicateDialog({
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-start justify-between gap-2">
                       <div
-                        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+                        className="min-w-0 flex-1 break-all text-xs font-medium text-foreground"
                         title={name ?? ''}
                       >
                         {name}
@@ -118,23 +130,47 @@ export function DuplicateDialog({
                     {details ? (
                       <div className="font-mono text-[11px] text-muted-foreground">{details}</div>
                     ) : null}
+                    {path && (canRefresh || canReplace) && (
+                      <div className="pt-1.5">
+                        {confirming ? (
+                          <div className="space-y-2 rounded-md border border-danger/20 bg-danger-soft p-2.5">
+                            <p className="break-all text-xs leading-relaxed text-foreground">
+                              将替换「{path}」并保留原文件名。格式变化时更新扩展名。下载失败、取消或原文件变化时保留原件。
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <Button size="sm" variant="destructive" disabled={busy}
+                                onClick={() => onFileAction('replace', path)}>确认下载并替换</Button>
+                              <Button size="sm" variant="ghost" disabled={busy}
+                                onClick={() => setSelected(null)}>返回</Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {canRefresh && <Button size="sm" variant="soft" disabled={busy}
+                              onClick={() => onFileAction('refresh', path)}>
+                              <RefreshCw size={13} aria-hidden="true" />刷新文件信息
+                            </Button>}
+                            {canReplace && <Button size="sm" disabled={busy}
+                              onClick={() => setSelected(path)}>
+                              <Replace size={13} aria-hidden="true" />下载并替换
+                            </Button>}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
 
-          <div className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning-soft px-3 py-2.5 text-[11px] leading-relaxed">
-            <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-            <div className="text-muted-foreground">
-              <strong className="font-medium text-foreground">
-                确认不会删除或覆盖已有文件。
-              </strong>
-              {' '}
-              新下载会写入独立暂存文件，校验后再保存；如果最终文件名已存在，会自动添加「 (2)」等后缀。高置信来自来源
-              ID 或队列同源；标题相同但时长明显不同的文件不会被列为重复。
+          {hasFiles && (
+            <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+              {canRefresh && <p>刷新文件信息会补充资料库关联，保留文件和标签，无需重新下载。</p>}
+              {canReplace && <p>替换后沿用所选文件的名称，其他重复项会保留。</p>}
+              <p>保留原件时，新文件与已有文件重名会自动添加数字后缀。</p>
             </div>
-          </div>
+          )}
 
           {report.checkedFiles > 0 || report.probeAvailable !== undefined ? (
             <div className="text-[11px] text-muted-foreground">
@@ -150,8 +186,8 @@ export function DuplicateDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             取消
           </Button>
-          <Button variant="primary" onClick={onConfirm} loading={busy}>
-            {actionLabel}
+          <Button variant="primary" onClick={onConfirm} disabled={!!selected || busy}>
+            {busy ? '正在处理…' : hasFiles ? actionLabel : '仍然下载'}
           </Button>
         </DialogFooter>
       </DialogContent>

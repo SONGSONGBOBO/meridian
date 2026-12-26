@@ -83,6 +83,7 @@ impl AppService {
                 .await?;
         let (events, _) = broadcast::channel(256);
         let tool_config = config.clone();
+        let parse_settings = crate::platform::settings::load_parse_settings(&pool, &config).await?;
         let inner = AppInner {
             config,
             workspace_id: uuid::Uuid::new_v4().to_string(),
@@ -93,6 +94,7 @@ impl AppService {
             tool_info: std::sync::RwLock::new(tool_info),
             tool_install_lock: Mutex::new(()),
             events,
+            parse_settings: std::sync::RwLock::new(parse_settings),
             parse_notify: Notify::new(),
             download_notify: Notify::new(),
             parse_cancels: Mutex::new(HashMap::new()),
@@ -102,6 +104,7 @@ impl AppService {
             queue_seq: AtomicI64::new(max_seq),
             download_queue_seq: AtomicI64::new(max_download_seq),
             enqueue_lock: Mutex::new(()),
+            download_control: Mutex::new(()),
             start_lock: Mutex::new(()),
             clipboard_config: tokio::sync::RwLock::new(None),
             settings_lock: Mutex::new(()),

@@ -5,7 +5,6 @@ use crate::modules::media::{downloads, parse as media};
 use crate::platform::db::download_from_row;
 use crate::platform::tools::{self, ToolRunError};
 use crate::service::AppService;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -15,12 +14,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-enum DownloadFailure {
-    Canceled,
-    Failed(String),
-}
-
-enum ParseFailure {
+pub(super) enum DownloadFailure {
+    Unavailable(String),
+    Invalid(String),
     Canceled,
     Failed(String),
 }
@@ -127,8 +123,9 @@ fn prepend_ffmpeg_to_path(cmd: &mut Command, ffmpeg: Option<&Path>) {
 impl AppService {
     pub(super) async fn recover_interrupted(&self) -> Result<(), CoreError> {
         let now = now_ms();
+        sqlx::query("UPDATE parse_attempts SET status='error',error_kind='interrupted',error='服务重启，解析被中断',finished_at=? WHERE finished_at IS NULL").bind(now).execute(&self.inner.pool).await?;
         let repaired = sqlx::query(
-            "UPDATE parse_items SET status = 'error', error = ?, finished_at = ?, updated_at = ? \
+            "UPDATE parse_items SET status = 'error', error_kind='interrupted', error = ?, finished_at = ?, updated_at = ? \
              WHERE archived_at IS NULL AND status = 'parsing'",
         )
         .bind("服务重启，解析被中断，请点击重试")
@@ -136,340 +133,13 @@ impl AppService {
         .bind(now)
         .execute(&self.inner.pool)
         .await?;
-        let rows = sqlx::query(
-            "SELECT * FROM download_jobs ORDER BY queue_seq ASC, created_at ASC, id ASC",
-        )
-        .fetch_all(&self.inner.pool)
-        .await?;
-        let mut download_recovered = 0;
-        for row in rows {
-            let job = download_from_row(&row)?;
-            if self
-                .archive_job(
-                    &job.id,
-                    if job.status == "canceled" {
-                        "canceled"
-                    } else {
-                        "error"
-                    },
-                    if job.status == "canceled" {
-                        Some("已取消")
-                    } else {
-                        Some("服务重启，下载被中断，请重试")
-                    },
-                    None,
-                    None,
-                )
-                .await?
-            {
-                download_recovered += 1;
-            }
-        }
-        if repaired.rows_affected() > 0 || download_recovered > 0 {
+        self.recover_transfers().await?;
+        if repaired.rows_affected() > 0 {
             self.publish("parse");
             self.publish("history");
             self.publish("download");
         }
         Ok(())
-    }
-
-    // ------------------------------------------------------------------
-    // Parse workers
-    // ------------------------------------------------------------------
-
-    pub(super) async fn parse_worker_loop(self, _worker_id: usize) {
-        loop {
-            if self.inner.shutdown.is_cancelled() {
-                break;
-            }
-            match self.claim_next_parse().await {
-                Ok(Some(item)) => {
-                    self.publish("parse");
-                    self.process_parse_item(item).await;
-                    self.inner.parse_notify.notify_waiters();
-                }
-                Ok(None) => {
-                    tokio::select! {
-                        _ = self.inner.parse_notify.notified() => {}
-                        _ = tokio::time::sleep(Duration::from_millis(300)) => {}
-                        _ = self.inner.shutdown.cancelled() => break,
-                    }
-                }
-                Err(error) => {
-                    tracing::error!(%error, "claiming parse item failed");
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-            }
-        }
-    }
-
-    async fn claim_next_parse(&self) -> Result<Option<ParseItem>, CoreError> {
-        let now = now_ms();
-        let id: Option<String> = sqlx::query_scalar(
-            "UPDATE parse_items SET status = 'parsing', started_at = ?1, finished_at = NULL, \
-             updated_at = ?1, error = NULL \
-             WHERE id = (SELECT id FROM parse_items WHERE archived_at IS NULL AND status = 'queued' \
-                         ORDER BY queue_seq ASC LIMIT 1) AND status = 'queued' \
-             RETURNING id",
-        )
-        .bind(now)
-        .fetch_optional(&self.inner.pool)
-        .await?;
-        match id {
-            Some(id) => self.fetch_active_parse_item(&id).await,
-            None => Ok(None),
-        }
-    }
-
-    async fn finish_parse_error(&self, id: &str, message: &str) {
-        let now = now_ms();
-        let text: String = message.chars().take(800).collect();
-        if let Err(error) = sqlx::query(
-            "UPDATE parse_items SET status = 'error', error = ?, finished_at = ?, updated_at = ? \
-             WHERE id = ? AND archived_at IS NULL AND status = 'parsing'",
-        )
-        .bind(&text)
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .execute(&self.inner.pool)
-        .await
-        {
-            tracing::error!(%error, "failed to mark parse item as error");
-        }
-        self.publish("parse");
-    }
-
-    async fn upsert_video(&self, raw: &Value, info: &ParsedInfo) -> Result<i64, CoreError> {
-        let now = now_ms();
-        let metadata_json = serde_json::to_string(raw)?;
-        let media_kind = if info.engine == "yt-dlp" {
-            media::classify_media_kind(raw)
-        } else {
-            media::classify_fallback_kind(&info.engine, raw, info)
-        };
-        let description = raw
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| info.description.clone());
-        let formats_count = raw
-            .get("formats")
-            .and_then(Value::as_array)
-            .map(|v| v.len())
-            .unwrap_or(info.formats.len()) as i64;
-        let video_id: i64 = sqlx::query_scalar(
-            "INSERT INTO videos(extractor, source_id, title, uploader, duration_secs, upload_date, \
-                 view_count, description, webpage_url, thumbnail_url, is_live, formats_count, \
-                 media_kind, metadata_json, first_seen_at, last_parsed_at, parsed_count) \
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) \
-             ON CONFLICT(extractor, source_id) DO UPDATE SET \
-                title = excluded.title, uploader = excluded.uploader, duration_secs = excluded.duration_secs, \
-                upload_date = excluded.upload_date, view_count = excluded.view_count, \
-                description = excluded.description, webpage_url = excluded.webpage_url, \
-                thumbnail_url = excluded.thumbnail_url, is_live = excluded.is_live, \
-                 formats_count = excluded.formats_count, metadata_json = excluded.metadata_json, \
-                 media_kind = excluded.media_kind, \
-                 last_parsed_at = excluded.last_parsed_at, parsed_count = videos.parsed_count + 1 \
-             RETURNING id",
-        )
-        .bind(&info.extractor)
-        .bind(&info.source_id)
-        .bind(&info.title)
-        .bind(&info.uploader)
-        .bind(info.duration_secs)
-        .bind(&info.upload_date)
-        .bind(info.view_count.map(|v| v as i64))
-        .bind(&description)
-        .bind(&info.webpage_url)
-        .bind(&info.thumbnail_url)
-        .bind(if info.is_live { 1i64 } else { 0i64 })
-        .bind(formats_count)
-        .bind(media_kind)
-        .bind(&metadata_json)
-        .bind(now)
-        .bind(now)
-        .fetch_one(&self.inner.pool)
-        .await?;
-        Ok(video_id)
-    }
-
-    /// Try yt-dlp first, then optional fallback engines (Lux, You-Get). A
-    /// fallback is only consulted when the primary engine fails, so existing
-    /// yt-dlp behavior and error messages remain intact when no fallback is
-    /// installed.
-    async fn parse_url_with_fallback(
-        &self,
-        url: &str,
-        token: &CancellationToken,
-        timeout: Duration,
-    ) -> Result<(Value, ParsedInfo), ParseFailure> {
-        let mut errors: Vec<String> = Vec::new();
-        if let Some(yt_dlp) = self.yt_dlp() {
-            let plugin_dirs = tools::yt_dlp_plugin_dirs(&self.inner.config);
-            match tools::run_ytdlp_parse(
-                url,
-                &yt_dlp,
-                timeout,
-                token.clone(),
-                &self.inner.config.tool_env,
-                &plugin_dirs,
-            )
-            .await
-            {
-                Ok(raw) => match media::parse_info_from_raw(&raw, url) {
-                    Ok(info) => return Ok((raw, info)),
-                    Err(message) => errors.push(format!("yt-dlp: {message}")),
-                },
-                Err(ToolRunError::Canceled) => return Err(ParseFailure::Canceled),
-                Err(ToolRunError::Timeout) => errors.push(format!(
-                    "解析超时（超过 {} 秒），请检查链接或网络后重试",
-                    timeout.as_secs()
-                )),
-                Err(ToolRunError::Failed(message)) => errors.push(message),
-            }
-        } else {
-            errors.push("未找到 yt-dlp，请先安装或配置 MERIDIAN_YTDLP".to_string());
-        }
-
-        if let Some(lux) = self.lux() {
-            match tools::run_lux_parse(
-                url,
-                &lux,
-                timeout,
-                token.clone(),
-                &self.inner.config.tool_env,
-            )
-            .await
-            {
-                Ok(raw) => match media::parse_lux_info(&raw, url) {
-                    Ok(info) => return Ok((raw, info)),
-                    Err(message) => errors.push(format!("lux: {message}")),
-                },
-                Err(ToolRunError::Canceled) => return Err(ParseFailure::Canceled),
-                Err(ToolRunError::Timeout) => {
-                    errors.push(format!("lux: 解析超时（超过 {} 秒）", timeout.as_secs()))
-                }
-                Err(ToolRunError::Failed(message)) => errors.push(format!("lux: {message}")),
-            }
-        }
-
-        if let Some(you_get) = self.you_get() {
-            match tools::run_youget_parse(
-                url,
-                &you_get,
-                timeout,
-                token.clone(),
-                &self.inner.config.tool_env,
-            )
-            .await
-            {
-                Ok(raw) => match media::parse_youget_info(&raw, url) {
-                    Ok(info) => return Ok((raw, info)),
-                    Err(message) => errors.push(format!("you-get: {message}")),
-                },
-                Err(ToolRunError::Canceled) => return Err(ParseFailure::Canceled),
-                Err(ToolRunError::Timeout) => errors.push(format!(
-                    "you-get: 解析超时（超过 {} 秒）",
-                    timeout.as_secs()
-                )),
-                Err(ToolRunError::Failed(message)) => errors.push(format!("you-get: {message}")),
-            }
-        }
-
-        if errors.is_empty() {
-            Err(ParseFailure::Failed(
-                "未找到可用的解析引擎（yt-dlp / lux / you-get）".to_string(),
-            ))
-        } else if errors.len() == 1 {
-            Err(ParseFailure::Failed(errors.remove(0)))
-        } else {
-            Err(ParseFailure::Failed(errors.join("；")))
-        }
-    }
-
-    async fn process_parse_item(&self, item: ParseItem) {
-        let id = item.id.clone();
-        let token = CancellationToken::new();
-        self.inner
-            .parse_cancels
-            .lock()
-            .await
-            .insert(id.clone(), token.clone());
-        // Close the tiny race between claiming and registering the cancel token.
-        let current_status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM parse_items WHERE id = ? AND archived_at IS NULL",
-        )
-        .bind(&id)
-        .fetch_optional(&self.inner.pool)
-        .await
-        .ok()
-        .flatten();
-        if current_status.as_deref() != Some("parsing") {
-            self.inner.parse_cancels.lock().await.remove(&id);
-            return;
-        }
-
-        let timeout = Duration::from_secs(self.inner.config.parse_timeout_secs.max(1));
-        let result = self
-            .parse_url_with_fallback(&item.url, &token, timeout)
-            .await;
-
-        match result {
-            Ok((raw, info)) => match self.upsert_video(&raw, &info).await {
-                Ok(video_id) => {
-                    let now = now_ms();
-                    let info_json =
-                        serde_json::to_string(&info).unwrap_or_else(|_| "null".to_string());
-                    match sqlx::query(
-                            "UPDATE parse_items SET status = 'ready', video_id = ?, info_json = ?, error = NULL, \
-                             finished_at = ?, updated_at = ? WHERE id = ? AND status = 'parsing' AND archived_at IS NULL",
-                        )
-                        .bind(video_id)
-                        .bind(&info_json)
-                        .bind(now)
-                        .bind(now)
-                        .bind(&id)
-                        .execute(&self.inner.pool)
-                        .await
-                        {
-                            Ok(done) if done.rows_affected() > 0 => {
-                                self.publish("parse");
-                                self.publish("library");
-                            }
-                            Ok(_) => {}
-                            Err(error) => {
-                                tracing::error!(%error, "saving parsed item failed");
-                                self.finish_parse_error(&id, &format!("保存解析结果失败：{error}"))
-                                    .await;
-                            }
-                        }
-                }
-                Err(error) => {
-                    tracing::error!(%error, "saving video metadata failed");
-                    self.finish_parse_error(&id, &format!("保存视频元数据失败：{error}"))
-                        .await;
-                }
-            },
-            Err(ParseFailure::Canceled) => {
-                let now = now_ms();
-                let _ = sqlx::query(
-                    "UPDATE parse_items SET status = 'canceled', error = NULL, finished_at = ?, updated_at = ? \
-                     WHERE id = ? AND status = 'parsing' AND archived_at IS NULL",
-                )
-                .bind(now)
-                .bind(now)
-                .bind(&id)
-                .execute(&self.inner.pool)
-                .await;
-                self.publish("parse");
-            }
-            Err(ParseFailure::Failed(message)) => {
-                self.finish_parse_error(&id, &message).await;
-            }
-        }
-        self.inner.parse_cancels.lock().await.remove(&id);
-        self.publish("parse");
     }
 
     // ------------------------------------------------------------------
@@ -489,6 +159,7 @@ impl AppService {
                 .unwrap_or(3)
                 .clamp(1, 8) as usize;
             while tasks.len() < max && !self.inner.shutdown.is_cancelled() {
+                let _guard = self.inner.download_control.lock().await;
                 match self.claim_next_download().await {
                     Ok(Some(job)) => {
                         let token = CancellationToken::new();
@@ -534,11 +205,11 @@ impl AppService {
     async fn claim_next_download(&self) -> Result<Option<DownloadTask>, CoreError> {
         let now = now_ms();
         let id: Option<String> = sqlx::query_scalar(
-            "UPDATE download_jobs SET status = 'downloading', started_at = COALESCE(started_at, ?1), \
+            "UPDATE download_jobs SET status = CASE WHEN downloaded_bytes>0 THEN 'resuming' ELSE 'downloading' END, retry_at=NULL, started_at = COALESCE(started_at, ?1), \
              updated_at = ?1, error = NULL \
-             WHERE id = (SELECT id FROM download_jobs WHERE status = 'queued' \
+             WHERE id = (SELECT id FROM download_jobs WHERE (status = 'queued' OR (status = 'retry_wait' AND retry_at<=?1)) AND (transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root)) \
                          ORDER BY queue_seq ASC, created_at ASC, id ASC LIMIT 1) \
-             AND status = 'queued' RETURNING id",
+             AND status IN ('queued','retry_wait') RETURNING id",
         )
         .bind(now)
         .fetch_optional(&self.inner.pool)
@@ -547,7 +218,7 @@ impl AppService {
         self.fetch_job(&id).await
     }
 
-    async fn persist_job_progress(
+    pub(super) async fn persist_job_progress(
         &self,
         id: &str,
         status: &str,
@@ -558,7 +229,7 @@ impl AppService {
     ) {
         let _ = sqlx::query(
             "UPDATE download_jobs SET status = ?, downloaded_bytes = ?, total_bytes = ?, speed_bps = ?, \
-             eta_secs = ?, updated_at = ? WHERE id = ? AND status != 'canceled'",
+             eta_secs = ?, updated_at = ? WHERE id = ? AND status IN ('resuming','downloading','processing','verifying')",
         )
         .bind(status)
         .bind(downloaded as i64)
@@ -574,7 +245,7 @@ impl AppService {
     async fn persist_job_stage(&self, id: &str, status: &str) {
         let _ = sqlx::query(
             "UPDATE download_jobs SET status = ?, speed_bps = NULL, eta_secs = NULL, updated_at = ? \
-             WHERE id = ? AND status != 'canceled'",
+             WHERE id = ? AND status IN ('resuming','downloading','processing','verifying')",
         )
         .bind(status)
         .bind(now_ms())
@@ -636,6 +307,16 @@ impl AppService {
         if status == "canceled" && task.error.is_none() {
             task.error = Some("已取消".to_string());
         }
+        if task.replace_path.is_some() {
+            task.replacement_note = Some(
+                if status == "done" {
+                    "替换未完成，请检查旧文件"
+                } else {
+                    "旧文件已保留"
+                }
+                .into(),
+            );
+        }
         downloads::insert_history_tx(&mut tx, &task).await?;
         sqlx::query("DELETE FROM download_jobs WHERE id = ?")
             .bind(id)
@@ -643,18 +324,7 @@ impl AppService {
             .await?;
         if status == "done" {
             if let (Some(video_id), Some(rel)) = (task.video_id, file_rel) {
-                let key = files::file_key(rel);
-                sqlx::query(
-                    "INSERT INTO file_links(root_id,file_key, video_id, file_rel, created_at) VALUES((SELECT id FROM active_root),?, ?, ?, ?) \
-                     ON CONFLICT(root_id,file_key) DO UPDATE SET video_id = excluded.video_id, \
-                     file_rel = excluded.file_rel, created_at = excluded.created_at",
-                )
-                .bind(&key)
-                .bind(video_id)
-                .bind(rel)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
+                Self::link_media_file(&mut tx, video_id, rel, now).await?;
             }
         }
         tx.commit().await?;
@@ -671,7 +341,7 @@ impl AppService {
 
     /// Archive a terminal job, retrying short SQLite busy/lock windows instead
     /// of silently dropping a completed or failed download.
-    async fn archive_job_retry(
+    pub(super) async fn archive_job_retry(
         &self,
         id: &str,
         status: &str,
@@ -701,42 +371,6 @@ impl AppService {
         format!(".meridian-tmp-{job_id}")
     }
 
-    /// Best-effort removal of the private temporary output of an unfinished or
-    /// failed download. Only names carrying this job's unique prefix are touched.
-    async fn cleanup_temp_files(&self, job: &DownloadTask) {
-        let Ok(dir_norm) = files::normalize_rel(&job.download_dir) else {
-            return;
-        };
-        let dir_abs = if dir_norm.is_empty() {
-            self.inner.root.clone()
-        } else {
-            let Ok(dir_abs) = std::fs::canonicalize(self.inner.root.join(dir_norm)) else {
-                return;
-            };
-            dir_abs
-        };
-        let stem = Self::temp_stem(&job.id);
-        let ext_prefix = format!("{stem}.");
-        let Ok(mut reader) = tokio::fs::read_dir(&dir_abs).await else {
-            return;
-        };
-        while let Ok(Some(entry)) = reader.next_entry().await {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == stem || name.starts_with(&ext_prefix) {
-                let path = entry.path();
-                let is_dir = tokio::fs::metadata(&path)
-                    .await
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false);
-                if is_dir {
-                    let _ = tokio::fs::remove_dir_all(&path).await;
-                } else {
-                    let _ = tokio::fs::remove_file(&path).await;
-                }
-            }
-        }
-    }
-
     /// Move the fully downloaded temporary output to its public file name.
     /// Never overwrites an existing file: confirmed duplicates and retries are
     /// preserved side by side using a ` (2)`, ` (3)` suffix when necessary.
@@ -744,8 +378,21 @@ impl AppService {
         &self,
         temp_path: &Path,
         dir_abs: &Path,
-        output_stem: &str,
+        job: &DownloadTask,
+        verification_error: Option<&str>,
     ) -> Result<PathBuf, DownloadFailure> {
+        // Preserve the selected file’s custom name across format changes, too.
+        let output_stem = job
+            .replace_path
+            .as_deref()
+            .filter(|_| verification_error.is_none())
+            .and_then(|rel| Path::new(rel).file_stem())
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&job.output_stem);
+        let size = tokio::fs::metadata(temp_path)
+            .await
+            .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?
+            .len();
         let ext_suffix = temp_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -758,10 +405,25 @@ impl AppService {
             } else {
                 format!("{output_stem} ({index}){ext_suffix}")
             };
-            let candidate = dir_abs.join(file_name);
+            let candidate = dir_abs.join(&file_name);
             if tokio::fs::symlink_metadata(&candidate).await.is_ok() {
                 continue;
             }
+            let rel = if job.download_dir.is_empty() {
+                file_name.clone()
+            } else {
+                format!("{}/{}", job.download_dir, file_name)
+            };
+            sqlx::query(
+                "UPDATE download_jobs SET publish_path=?,publish_size=?,publish_error=? WHERE id=?",
+            )
+            .bind(rel)
+            .bind(size as i64)
+            .bind(verification_error)
+            .bind(&job.id)
+            .execute(&self.inner.pool)
+            .await
+            .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?;
             // hard_link refuses to replace an existing destination atomically,
             // unlike rename on Unix. Fall back to rename for filesystems that
             // do not support hard links.
@@ -801,34 +463,10 @@ impl AppService {
 
     async fn run_download(self, job: DownloadTask, token: CancellationToken) {
         let id = job.id.clone();
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&self.inner.pool)
-            .await
-            .unwrap_or(0);
-        if exists > 0 {
-            let result = self.run_download_inner(&job, &token).await;
-            match result {
-                Ok(()) => {}
-                Err(DownloadFailure::Canceled) => {
-                    self.cleanup_temp_files(&job).await;
-                    if let Err(error) = self
-                        .archive_job_retry(&id, "canceled", Some("已取消"), None, None)
-                        .await
-                    {
-                        tracing::error!(%error, job_id = %id, "archiving canceled download failed");
-                    }
-                }
-                Err(DownloadFailure::Failed(message)) => {
-                    self.cleanup_temp_files(&job).await;
-                    if let Err(error) = self
-                        .archive_job_retry(&id, "error", Some(&message), None, None)
-                        .await
-                    {
-                        tracing::error!(%error, job_id = %id, "archiving failed download failed");
-                    }
-                }
-            }
+        let result = self.run_download_inner(&job, &token).await;
+        let _guard = self.inner.download_control.lock().await;
+        if let Err(error) = self.finish_transfer(&id, result).await {
+            tracing::error!(%id,%error,"failed to persist download state");
         }
         self.inner.download_cancels.lock().await.remove(&id);
         self.publish("download");
@@ -850,7 +488,8 @@ impl AppService {
                 dir_abs.join(path)
             };
             if let Ok(canonical) = tokio::fs::canonicalize(absolute).await {
-                if canonical.starts_with(&self.inner.root)
+                if canonical.parent() == Some(dir_abs)
+                    && canonical.file_stem().is_some_and(|s| s == stem)
                     && tokio::fs::metadata(&canonical)
                         .await
                         .map(|m| m.is_file())
@@ -868,7 +507,7 @@ impl AppService {
                 continue;
             }
             let rest = &name[stem.len()..];
-            if !rest.starts_with('.') {
+            if !rest.starts_with('.') || rest[1..].contains('.') || rest.contains("-Frag") {
                 continue;
             }
             let lower = name.to_lowercase();
@@ -892,7 +531,7 @@ impl AppService {
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             if let Ok(canonical) = tokio::fs::canonicalize(entry.path()).await {
-                if canonical.starts_with(&self.inner.root) {
+                if canonical.parent() == Some(dir_abs) {
                     candidates.push((mtime, canonical));
                 }
             }
@@ -914,37 +553,70 @@ impl AppService {
         let dir_norm = files::normalize_rel(&job.download_dir)
             .map_err(|e| DownloadFailure::Failed(e.to_string()))?;
         files::ensure_directory(&self.inner.root, &dir_norm)
-            .map_err(|e| DownloadFailure::Failed(e.to_string()))?;
+            .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?;
         let dir_abs = if dir_norm.is_empty() {
             self.inner.root.clone()
         } else {
             std::fs::canonicalize(self.inner.root.join(&dir_norm))
-                .map_err(|e| DownloadFailure::Failed(format!("无法访问保存目录：{e}")))?
+                .map_err(|e| DownloadFailure::Unavailable(format!("无法访问保存目录：{e}")))?
         };
+        let stage = self
+            .transfer_dir(&job.id, true)
+            .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?
+            .ok_or_else(|| DownloadFailure::Unavailable("暂存目录不可用".into()))?;
+        // Only a successful downloader exit creates this marker. Verification
+        // can then resume offline, even if the original page is unavailable.
+        let ready = stage.join(".ready");
+        if let Ok(name) = std::fs::read_to_string(&ready) {
+            let candidate = stage.join(&name);
+            if candidate.parent() == Some(stage.as_path())
+                && candidate
+                    .file_stem()
+                    .is_some_and(|s| s == Self::temp_stem(&job.id).as_str())
+                && std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file() && m.len() > 0)
+                && std::fs::canonicalize(&candidate).is_ok_and(|p| p == candidate)
+            {
+                return self
+                    .finalize_downloaded_file(job, token, &candidate, &dir_abs)
+                    .await;
+            }
+            return Err(DownloadFailure::Invalid(
+                "待校验文件已移动或丢失，请从头下载".into(),
+            ));
+        }
         if engine != "yt-dlp" {
             return self
-                .run_fallback_download_inner(job, token, engine, &dir_abs)
+                .run_fallback_download_inner(job, token, engine, &dir_abs, &stage)
                 .await;
         }
         let yt_dlp = self.yt_dlp().ok_or_else(|| {
             DownloadFailure::Failed("未找到 yt-dlp，请先安装或配置 MERIDIAN_YTDLP".to_string())
         })?;
-        // Download into a fresh, job-unique temporary name. yt-dlp skips
-        // existing final files by default, which made retrying a retained
-        // broken file (or confirming a duplicate) silently reuse old bytes.
+        let policy = self
+            .download_policy()
+            .await
+            .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?;
+        let metadata = self
+            .prepare_transfer(job, &stage, &policy, &yt_dlp, token)
+            .await?;
+        if token.is_cancelled() {
+            return Err(DownloadFailure::Canceled);
+        }
+        self.persist_job_stage(&job.id, "downloading").await;
         let temp_stem = Self::temp_stem(&job.id);
         let template = format!("{}.%(ext)s", media::escape_output_template(&temp_stem));
 
         let mut cmd = Command::new(&yt_dlp);
         cmd.args([
+            "--ignore-config","--continue","--part","--downloader","dash,m3u8:native","--retries","0","--extractor-retries","0",
             "--newline",
             "--no-playlist",
             "--no-warnings",
             "--no-color",
             "--socket-timeout",
-            "20",
+            &policy.socket_timeout_secs.to_string(),
             "--fragment-retries",
-            "10",
+            &policy.fragment_retries.to_string(),
             "--abort-on-unavailable-fragments",
             "--progress-delta",
             "0.35",
@@ -964,14 +636,14 @@ impl AppService {
             .arg("-N")
             .arg(job.fragment_threads.to_string())
             .arg("-P")
-            .arg(&dir_abs)
+            .arg(&stage)
             .arg("-o")
             .arg(&template);
         if let Some(ext) = job.merge_ext.as_deref().filter(|e| !e.is_empty()) {
             cmd.arg("--merge-output-format").arg(ext);
         }
-        cmd.arg(&job.url)
-            .stdin(std::process::Stdio::null())
+        cmd.args(["--load-info-json", "-"])
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
@@ -982,6 +654,14 @@ impl AppService {
         let mut child = cmd
             .spawn()
             .map_err(|e| DownloadFailure::Failed(format!("无法启动 yt-dlp：{e}")))?;
+        #[cfg(windows)]
+        let _process_tree = tools::hold_process_tree(&child)
+            .map_err(|e| DownloadFailure::Unavailable(format!("无法托管下载进程：{e}")))?;
+        let mut input = child.stdin.take().expect("piped yt-dlp input");
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = input.write_all(&metadata).await;
+        });
         let stdout = child
             .stdout
             .take()
@@ -1118,12 +798,17 @@ impl AppService {
         }
 
         let canonical_temp = self
-            .locate_final_file(final_hint, &dir_abs, &temp_stem)
+            .locate_final_file(final_hint, &stage, &temp_stem)
             .await
             .ok_or_else(|| {
                 DownloadFailure::Failed("下载进程已结束，但未找到生成的媒体文件".to_string())
             })?;
 
+        if let Some(name) = canonical_temp.file_name().and_then(|s| s.to_str()) {
+            tokio::fs::write(ready, name)
+                .await
+                .map_err(|e| DownloadFailure::Unavailable(e.to_string()))?;
+        }
         self.finalize_downloaded_file(job, token, &canonical_temp, &dir_abs)
             .await
     }
@@ -1165,9 +850,24 @@ impl AppService {
         self.persist_job_stage(&job.id, "verifying").await;
         self.publish("download");
 
+        let verify = self
+            .download_policy()
+            .await
+            .map(|p| p.verify_integrity)
+            .unwrap_or(true);
+        let replacing = job.replace_path.is_some();
         let mut verification_error: Option<String> = None;
+        if replacing
+            && !tokio::fs::metadata(canonical_temp)
+                .await
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        {
+            return Err(DownloadFailure::Failed("新文件为空，已保留原文件".into()));
+        }
         if let (Some(expected), Some(ffmpeg)) = (
-            job.duration_secs.filter(|d| d.is_finite() && *d > 0.0),
+            job.duration_secs
+                .filter(|d| (verify || replacing) && d.is_finite() && *d > 0.0)
+                .or_else(|| replacing.then_some(0.0)),
             self.ffmpeg(),
         ) {
             match tools::scan_readable_duration(
@@ -1179,6 +879,9 @@ impl AppService {
             .await
             {
                 Err(ToolRunError::Canceled) => return Err(DownloadFailure::Canceled),
+                Ok(None) | Err(_) if replacing => {
+                    verification_error = Some("无法确认新文件可读，已保留原文件".into());
+                }
                 Err(error) => {
                     tracing::warn!(?error, file = %canonical_temp.display(), "integrity scan skipped");
                 }
@@ -1199,13 +902,15 @@ impl AppService {
             }
         }
 
+        let _files = self.inner.file_mutations.lock().await;
+        let _guard = self.inner.download_control.lock().await;
         // The file has been fully verified/decided; a cancellation accepted
         // before this point should not publish it under its final name.
-        if token.is_cancelled() {
+        if token.is_cancelled() || self.inner.shutdown.is_cancelled() {
             return Err(DownloadFailure::Canceled);
         }
         let final_path = self
-            .promote_download_file(canonical_temp, dir_abs, &job.output_stem)
+            .promote_download_file(canonical_temp, dir_abs, job, verification_error.as_deref())
             .await?;
         let rel = files::rel_from_final_path(&self.inner.root, &final_path).ok_or_else(|| {
             DownloadFailure::Failed("下载产物不在共享目录内，已拒绝归档".to_string())
@@ -1217,6 +922,11 @@ impl AppService {
         let (archive_status, archive_error) = match verification_error.as_deref() {
             Some(error) => ("error", Some(error)),
             None => ("done", None),
+        };
+        let new_version = if replacing && verification_error.is_none() {
+            super::duplicate_actions::file_version(&final_path).ok()
+        } else {
+            None
         };
         let archived = self
             .archive_job_retry(
@@ -1233,6 +943,31 @@ impl AppService {
             // run_download archive it consistently as canceled.
             return Err(DownloadFailure::Canceled);
         }
+        if replacing && archive_status == "done" {
+            let note = match new_version {
+                Some(version) => match self.complete_replacement(job, &rel, &version).await {
+                    Ok(()) => "已替换旧文件".to_string(),
+                    Err(err) => {
+                        tracing::warn!(%err,job_id=%job.id,"did not complete replacement");
+                        "新文件已保存，旧文件已变化或无法删除，请检查原路径".to_string()
+                    }
+                },
+                None => "新文件已保存，但无法确认文件身份，已保留旧文件".to_string(),
+            };
+            if let Err(err) =
+                sqlx::query("UPDATE download_history SET replacement_note=? WHERE id=?")
+                    .bind(note)
+                    .bind(&job.id)
+                    .execute(&self.inner.pool)
+                    .await
+            {
+                tracing::warn!(%err,"failed to record replacement outcome");
+            }
+            let _ = self.mark_library_scan_stale().await;
+            for bucket in ["history", "files", "library"] {
+                self.publish(bucket);
+            }
+        }
         Ok(())
     }
 
@@ -1242,6 +977,7 @@ impl AppService {
         token: &CancellationToken,
         engine: &str,
         dir_abs: &Path,
+        stage: &Path,
     ) -> Result<(), DownloadFailure> {
         let (program, label) = match engine {
             "lux" => (
@@ -1270,7 +1006,7 @@ impl AppService {
         };
 
         let temp_stem = Self::temp_stem(&job.id);
-        let temp_dir = dir_abs.join(format!("{temp_stem}.dir"));
+        let temp_dir = stage.join(format!("{temp_stem}.dir"));
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         tokio::fs::create_dir_all(&temp_dir)
             .await
@@ -1304,6 +1040,9 @@ impl AppService {
         let mut child = cmd
             .spawn()
             .map_err(|error| DownloadFailure::Failed(format!("无法启动 {label}：{error}")))?;
+        #[cfg(windows)]
+        let _process_tree = tools::hold_process_tree(&child)
+            .map_err(|e| DownloadFailure::Unavailable(format!("无法托管下载进程：{e}")))?;
         let stdout = child
             .stdout
             .take()
@@ -1428,7 +1167,7 @@ impl AppService {
         let canonical_temp = tokio::fs::canonicalize(&found)
             .await
             .map_err(|error| DownloadFailure::Failed(format!("无法访问下载产物：{error}")))?;
-        if !canonical_temp.starts_with(dir_abs) || !canonical_temp.starts_with(&self.inner.root) {
+        if !canonical_temp.starts_with(&temp_dir) || !canonical_temp.starts_with(&self.inner.root) {
             return Err(DownloadFailure::Failed(
                 "下载产物位于保存目录之外，已拒绝归档".to_string(),
             ));

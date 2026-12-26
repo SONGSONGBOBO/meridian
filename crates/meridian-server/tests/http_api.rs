@@ -1723,6 +1723,7 @@ async fn remote_scope_restricts_to_configured_roots_while_local_is_unrestricted(
     let saved = server
         .service
         .update_settings(SettingsPatch {
+            parser: Default::default(),
             expected_defaults: None,
             max_concurrent_downloads: None,
             default_download_dir: None,
@@ -2553,6 +2554,14 @@ async fn device_permissions_are_enforced_live_and_survive_reopen() {
         get("clipboard").send().await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        get("parse-items/unknown/attempts")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let mut permissions = DevicePermissions {
         write: true,
         ..Default::default()
@@ -2568,6 +2577,28 @@ async fn device_permissions_are_enforced_live_and_survive_reopen() {
         StatusCode::OK
     );
     assert_eq!(remove().await.unwrap().status(), StatusCode::FORBIDDEN);
+    permissions.downloads = true;
+    store.set_permissions(&device.id, permissions).unwrap();
+    let body =
+        json!({"parseId":"unknown","downloadDir":"","path":"t.txt","duplicateToken":"missing"});
+    assert_eq!(
+        post("downloads/duplicates/refresh")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post("downloads/duplicates/replace")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     permissions.delete = true;
     permissions.clipboard = true;
     store.set_permissions(&device.id, permissions).unwrap();
@@ -2626,4 +2657,119 @@ async fn stale_file_confirmations_do_not_target_rebound_workspace() {
         b.client.delete(&url).send().await.unwrap().status(),
         StatusCode::OK
     );
+}
+
+#[tokio::test]
+async fn parse_settings_live_limits_diagnostics_and_permissions_over_http() {
+    let server = start_server(None, 20).await;
+    let local = &server.client;
+    let url = |path: &str| format!("{}/api/{path}", server.base);
+    let current: Value = local
+        .get(url("system"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current["parseConcurrency"], 3);
+    assert_eq!(current["parseSiteConcurrency"], 2);
+    assert_eq!(current["tools"]["phantomJs"]["available"], false);
+    let patch = json!({"parseConcurrency":8,"parseSiteConcurrency":4,"parseTimeoutSecs":60,
+        "parseSocketTimeoutSecs":20,"parseRetries":1,"parseRetryDelaysSecs":[1,3,5],"parseHistoryLimit":40});
+    let updated = local
+        .patch(url("settings"))
+        .json(&patch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    for endpoint in ["settings", "system"] {
+        let settings: Value = local
+            .get(url(endpoint))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for (key, want) in patch.as_object().unwrap() {
+            assert_eq!(&settings[key], want);
+        }
+    }
+    for invalid in [
+        json!({"parseConcurrency":9}),
+        json!({"parseConcurrency":0}),
+        json!({"parseSiteConcurrency":5}),
+        json!({"parseSiteConcurrency":0}),
+        json!({"parseRetries":4}),
+        json!({"parseSocketTimeoutSecs":9}),
+        json!({"parseTimeoutSecs":301}),
+        json!({"parseRetryDelaysSecs":[0,1,2]}),
+        json!({"parseRetryDelaysSecs":[1,2]}),
+        json!({"parseHistoryLimit":201}),
+        json!({"parseSiteConcurrency":2,"parseConcurrency":99}),
+    ] {
+        let result = local
+            .patch(url("settings"))
+            .json(&invalid)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    let remote = start_server_with_access(None, 20, Some(AccessScope::Remote)).await;
+    let forbidden = remote
+        .client
+        .patch(format!("{}/api/settings", remote.base))
+        .json(&patch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        server
+            .service
+            .settings()
+            .await
+            .unwrap()
+            .parser
+            .parse_site_concurrency,
+        4
+    );
+    let enqueued: Value = local
+        .post(url("parse-items"))
+        .json(&json!({"url":"https://example.invalid/network-always"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = enqueued[0]["id"].as_str().unwrap();
+    let item = server.wait_parse(id, "error").await;
+    assert_eq!(item["attempt"], 2);
+    assert_eq!(item["errorKind"], "network_timeout");
+    assert_eq!(item["parseEngine"], "yt-dlp");
+    let history: Value = local
+        .get(url(&format!("parse-items/{id}/attempts")))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 2);
+    assert_eq!(history[0]["attempt"], 2);
+    assert_eq!(history[1]["errorKind"], "network_timeout");
+    let counts: Value = local
+        .get(url("parse-items"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(counts["counts"]["retryWait"], 0);
+    assert_eq!(counts["counts"]["failed"], 1);
 }

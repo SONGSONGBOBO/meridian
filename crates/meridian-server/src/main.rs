@@ -14,9 +14,9 @@ struct Args {
     /// Directory exposed by the file browser (all access is confined to it).
     #[arg(long, env = "MERIDIAN_ROOT", default_value = ".")]
     root: PathBuf,
-    /// Address to listen on. Use 0.0.0.0 together with --token for LAN access.
-    #[arg(long, env = "MERIDIAN_HOST", default_value = "127.0.0.1")]
-    host: String,
+    /// Defaults to LAN when an access token is provided, otherwise loopback.
+    #[arg(long, env = "MERIDIAN_HOST")]
+    host: Option<String>,
     /// TCP port (0 asks the OS for a free port).
     #[arg(long, env = "MERIDIAN_PORT", default_value_t = 9001)]
     port: u16,
@@ -27,9 +27,9 @@ struct Args {
     /// Optional access token. Required as `Authorization: Bearer` or `?token=` on API/media requests.
     #[arg(long, env = "MERIDIAN_TOKEN")]
     token: Option<String>,
-    /// Concurrent metadata parse workers (1–3).
-    #[arg(long, env = "MERIDIAN_PARSE_CONCURRENCY", default_value_t = 1)]
-    parse_concurrency: usize,
+    /// Initial concurrent metadata parsers (1–8), default 3 or the saved preference.
+    #[arg(long, env = "MERIDIAN_PARSE_CONCURRENCY", value_parser = clap::value_parser!(u8).range(1..=8))]
+    parse_concurrency: Option<u8>,
     /// Extra exact CORS origins for embedded/dev WebViews. Repeat the flag for several origins.
     #[arg(long = "cors-origin", env = "MERIDIAN_CORS_ORIGIN")]
     cors_origins: Vec<String>,
@@ -42,6 +42,14 @@ struct Args {
     /// Optional legacy lan-files SQLite database to import once before serving.
     #[arg(long, env = "MERIDIAN_LEGACY_DB")]
     legacy_db: Option<PathBuf>,
+}
+
+fn default_host(authenticated: bool) -> &'static str {
+    if authenticated {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    }
 }
 
 fn init_tracing() {
@@ -84,7 +92,7 @@ async fn main() -> anyhow::Result<()> {
     };
     let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
     let mut config = CoreConfig::new(&root, &data_dir);
-    config.parse_concurrency = args.parse_concurrency.clamp(1, 3);
+    config.parse_concurrency_override = args.parse_concurrency.map(usize::from);
     config.yt_dlp_path = args.yt_dlp;
     config.ffmpeg_path = args.ffmpeg;
     config.ffprobe_path = args.ffprobe;
@@ -102,12 +110,16 @@ async fn main() -> anyhow::Result<()> {
         "http://127.0.0.1:1420".to_string(),
     ];
     cors_origins.extend(args.cors_origins);
+    let token = args.token.filter(|t| !t.trim().is_empty());
+    let host = args
+        .host
+        .unwrap_or_else(|| default_host(token.is_some()).to_owned());
     let handle = spawn_server(
         service.clone(),
         ServerOptions {
-            host: args.host,
+            host,
             port: args.port,
-            token: args.token.filter(|t| !t.is_empty()),
+            token,
             share_devices: None,
             access_mode: None,
             cors_origins,
@@ -153,5 +165,14 @@ fn tool_label(tool: &meridian_core::models::ToolInfo) -> String {
         tool.version.clone().unwrap_or_else(|| "就绪".to_string())
     } else {
         "未找到".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unauthenticated_cli_stays_local() {
+        assert_eq!(super::default_host(false), "127.0.0.1");
+        assert_eq!(super::default_host(true), "0.0.0.0");
     }
 }

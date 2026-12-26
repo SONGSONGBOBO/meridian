@@ -15,6 +15,8 @@ import { api, errorMessage } from '../../lib/api';
 import { isDesktop } from '../../lib/runtime';
 import { copyText } from '../../lib/utils';
 import { Button } from '../../components/ui/button';
+import { RecoverySettings } from '../../modules/media-vault/downloads/RecoverySettings';
+import { ParseSettingsForm } from '../../modules/media-vault/downloads/ParseSettingsForm';
 import { Card } from '../../components/ui/card';
 import { IconButton } from '../../components/ui/icon-button';
 import { StatusPill } from '../../components/ui/status-pill';
@@ -178,7 +180,9 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
   };
 
   return (
-    <section id="tools" className="scroll-mt-4">
+    <section id="tools" className="scroll-mt-4 space-y-5">
+      <Card className="p-4"><ParseSettingsForm system={system} /></Card>
+      {system.localAccess && <Card className="p-4"><RecoverySettings /></Card>}
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div className="flex min-w-0 items-start gap-3">
@@ -220,6 +224,17 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
           </div>
         </div>
 
+        <div className="border-b border-border bg-muted/30 px-4 py-3 text-xs leading-relaxed">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">网页脚本依赖 · PhantomJS</span>
+            <StatusPill tone={tools.phantomJs.available ? 'success' : 'neutral'}>
+              {tools.phantomJs.available ? tools.phantomJs.version ?? '已找到' : '未找到，可选'}
+            </StatusPill>
+          </div>
+          <p className="mt-1 text-muted-foreground">
+            仅部分网页解析会请求该组件。它已停止维护，Meridian 只检测主机环境，不会自动安装。
+          </p>
+        </div>
         <div className="divide-y divide-border">
           {rows.map((item) => {
             const rowInstalling =

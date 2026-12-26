@@ -65,6 +65,13 @@ export function FileRowActions({
   onEditText,
   canWrite = false,
 }: FileRowActionsProps) {
+  const deleteButton = canWrite && onDelete ? (
+    <IconButton label={`删除 ${entry.name}`} size="sm" onClick={() => onDelete(entry)}
+      className="hover:bg-danger-soft hover:text-danger focus-visible:text-danger">
+      <Trash2 size={14} aria-hidden="true" />
+    </IconButton>
+  ) : null;
+
   if (mode === 'table') {
     return (
       <div className="flex items-center justify-end gap-0.5">
@@ -93,6 +100,7 @@ export function FileRowActions({
             </IconButton>
             <IconButton
               label={`复制 ${entry.name} 的文件链接`}
+              className={deleteButton ? 'hidden sm:inline-flex' : undefined}
               size="sm"
               onClick={() => onCopyLink(entry)}
             >
@@ -100,6 +108,7 @@ export function FileRowActions({
             </IconButton>
           </>
         ) : null}
+        {deleteButton}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton label={`更多操作：${entry.name}`} size="sm">
@@ -170,7 +179,8 @@ export function FileRowActions({
 
   return (
     <div className="flex items-center gap-0.5">
-      {!entry.isDir ? (
+      {deleteButton}
+      {!entry.isDir && !deleteButton ? (
         <IconButton
           label={`查看 ${entry.name} 的详情`}
           size="sm"

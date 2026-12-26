@@ -32,6 +32,13 @@ pub(crate) async fn enqueue_parses(
     Ok(Json(state.service.enqueue_parses(&urls).await?))
 }
 
+pub(crate) async fn attempts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<ParseAttempt>> {
+    Ok(Json(state.service.parse_attempts(&id).await?))
+}
+
 pub(crate) async fn retry_parse(
     State(state): State<AppState>,
     Path(id): Path<String>,

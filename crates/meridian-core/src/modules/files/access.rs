@@ -153,8 +153,14 @@ pub fn managed_roots(ctx: &AccessContext) -> Vec<PathBuf> {
     roots
 }
 
+pub(crate) fn private_transfer(path: &Path) -> bool {
+    path.iter()
+        .any(|s| s.eq_ignore_ascii_case(".meridian-downloads"))
+}
 pub(crate) fn reserved(name: &str) -> bool {
-    name.eq_ignore_ascii_case("@root") || name.eq_ignore_ascii_case(LOCATIONS_PATH)
+    name.eq_ignore_ascii_case(".meridian-downloads")
+        || name.eq_ignore_ascii_case("@root")
+        || name.eq_ignore_ascii_case(LOCATIONS_PATH)
 }
 
 fn virtual_collision(ctx: &AccessContext, canonical: &Path) -> bool {
@@ -389,6 +395,9 @@ fn resolve_primary(
         "文件不存在或无法访问"
     };
     let canonical = std::fs::canonicalize(&target).map_err(|_| CoreError::not_found(missing))?;
+    if private_transfer(&canonical) {
+        return Err(CoreError::forbidden("下载暂存目录不可访问"));
+    }
     // Relative legacy paths stay confined to the primary shared root even for
     // local callers; local unrestricted access uses absolute paths instead.
     if !canonical.starts_with(&ctx.primary_root) {
@@ -439,6 +448,9 @@ fn resolve_remote_root(
         "文件不存在或无法访问"
     };
     let canonical = std::fs::canonicalize(&target).map_err(|_| CoreError::not_found(missing))?;
+    if private_transfer(&canonical) {
+        return Err(CoreError::forbidden("下载暂存目录不可访问"));
+    }
     if !canonical.starts_with(&root.path) {
         return Err(CoreError::forbidden("路径超出共享目录"));
     }
@@ -484,6 +496,9 @@ fn resolve_local_absolute(
         "文件不存在或无法访问"
     };
     let canonical = canonicalize_target(raw, missing)?;
+    if private_transfer(&canonical) {
+        return Err(CoreError::forbidden("下载暂存目录不可访问"));
+    }
     let metadata = std::fs::metadata(&canonical)?;
     if expect_dir && !metadata.is_dir() {
         return Err(CoreError::bad_request("目标不是目录"));

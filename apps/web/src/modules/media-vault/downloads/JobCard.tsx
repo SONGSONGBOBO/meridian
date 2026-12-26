@@ -1,5 +1,6 @@
-import { Ban, LoaderCircle, ShieldCheck } from 'lucide-react';
-import type { DownloadTask } from '../../../lib/types';
+import { Ban, LoaderCircle, ShieldCheck, Pause, Play, RotateCcw, Trash2 } from 'lucide-react';
+import { canPause, canResume } from './downloadPolicy';
+import type { DownloadTask, DownloadAction } from '../../../lib/types';
 import { api } from '../../../lib/api';
 import { formatBytes, formatDuration, formatEta, formatSpeed, truncate } from '../../../lib/utils';
 import { IconButton } from '../../../components/ui/icon-button';
@@ -12,10 +13,12 @@ interface JobCardProps {
   job: DownloadTask;
   position: number | null;
   canceling: boolean;
+  now: number;
+  onControl: (action: DownloadAction) => void;
   onCancel: () => void;
 }
 
-export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
+export function JobCard({ job, position, canceling, now, onControl, onCancel }: JobCardProps) {
   const knownTotal = job.totalBytes && job.totalBytes > 0 ? job.totalBytes : null;
   const percent =
     knownTotal !== null ? Math.min(100, Math.round((job.downloadedBytes / knownTotal) * 100)) : null;
@@ -30,7 +33,28 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
   let label = '准备下载';
   let pillTone: 'neutral' | 'info' | 'violet' | 'success' | 'danger' = 'info';
   let detail = '';
-  if (isCanceled) {
+  const stopped = canResume(job) || job.status === 'restart_required';
+  const waiting = job.status === 'retry_wait';
+  const fallback = job.engine && job.engine !== 'yt-dlp';
+  const saved = job.downloadedBytes > 0 ? `已保留 ${formatBytes(job.downloadedBytes)} · ` : '';
+  if (job.status === 'pausing') {
+    label = '正在暂停';
+    detail = '正在停止下载并保存进度…';
+  } else if (job.status === 'paused') {
+    label = '已暂停';
+    pillTone = 'neutral';
+    detail = saved + (fallback ? '备用引擎继续时会从头下载' : '重启后仍保持暂停');
+  } else if (job.status === 'interrupted' || job.status === 'restart_required') {
+    label = job.status === 'restart_required' ? '需重新下载' : '等待继续';
+    pillTone = job.status === 'restart_required' ? 'danger' : 'neutral';
+    detail = saved + (job.error || '点击继续，重新检查下载来源');
+  } else if (waiting) {
+    label = '等待重试';
+    detail = saved + `${Math.max(0, Math.ceil(((job.retryAt ?? now) - now) / 1000))} 秒后第 ${job.retryCount} 次重试 · ${job.error ?? ''}`;
+  } else if (job.status === 'resuming') {
+    label = '正在恢复';
+    detail = saved + '正在检查来源和断点…';
+  } else if (isCanceled) {
     label = '已取消';
     pillTone = 'neutral';
     detail = '任务已取消，正在归档…';
@@ -60,11 +84,11 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
     detail = '正在无转码扫描媒体时长，确认文件没有截断…';
   }
 
-  const meta = isTerminal || isQueued || isProcessing || isVerifying
+  const meta = job.status !== 'downloading'
     ? detail
     : `${formatBytes(job.downloadedBytes)}${knownTotal ? ` / ${formatBytes(knownTotal)}` : ' 已下载'} · 速度 ${formatSpeed(job.speedBps)} · 剩余 ${formatEta(job.etaSecs)}`;
   const indeterminate =
-    !isQueued && !isTerminal && (percent === null || isProcessing || isVerifying);
+    !stopped && !isQueued && !isTerminal && (percent === null || isProcessing || isVerifying);
   const saveLabel = job.downloadDir ? `/${job.downloadDir}` : '(共享根目录)';
 
   return (
@@ -77,8 +101,8 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
         className="w-[72px] shrink-0 self-start sm:w-24"
       />
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={job.title}>
+        <div className="flex flex-wrap items-start justify-between gap-1">
+          <div className="min-w-[5rem] flex-1 truncate text-sm font-medium text-foreground" title={job.title}>
             {job.title}
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -89,7 +113,8 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
               {isVerifying ? <ShieldCheck size={11} aria-hidden="true" /> : null}
               {label}
             </StatusPill>
-            {!isTerminal ? (
+            {canPause(job) && <IconButton label={`暂停下载 ${job.title}`} size="sm" disabled={canceling} onClick={() => onControl('pause')}><Pause size={14} /></IconButton>}
+            {!isTerminal && job.status !== 'pausing' ? (
               <IconButton
                 label={`取消下载 ${job.title}`}
                 size="sm"
@@ -111,6 +136,10 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
             保存到 {saveLabel}
           </span>
         </div>
+
+        {job.replacePath && <div className="break-all text-[11px] text-warning">
+          下载成功后替换 · {job.replacePath}
+        </div>}
 
         {!isQueued && !isTerminal ? (
           <div className="flex items-center gap-2">
@@ -143,7 +172,7 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
               <span>剩余 {formatEta(job.etaSecs)}</span>
             </>
           ) : (
-            <span className="break-words">{truncate(meta, 180)}</span>
+            <span className="min-w-0 break-all">{truncate(meta, 180)}</span>
           )}
           {job.durationSecs ? (
             <>
@@ -152,6 +181,11 @@ export function JobCard({ job, position, canceling, onCancel }: JobCardProps) {
             </>
           ) : null}
         </div>
+        {stopped && <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
+          {canResume(job) && <button type="button" disabled={canceling} onClick={() => onControl('resume')} className="inline-flex items-center gap-1 font-medium text-primary hover:underline"><Play size={12} />{waiting ? '立即重试' : '继续下载'}</button>}
+          <button type="button" disabled={canceling} onClick={() => onControl('restart')} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"><RotateCcw size={12} />从头下载</button>
+          <button type="button" disabled={canceling} onClick={() => onControl('remove')} className="inline-flex items-center gap-1 text-muted-foreground hover:text-destructive"><Trash2 size={12} />删除任务</button>
+        </div>}
       </div>
     </article>
   );

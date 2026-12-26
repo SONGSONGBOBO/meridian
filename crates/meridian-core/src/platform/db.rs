@@ -12,7 +12,7 @@ pub const DOWNLOAD_COLUMNS: &str = "id, parse_id, video_id, url, title, uploader
     thumbnail_url, duration_secs, format_key, format_label, format_selector, merge_ext, engine, \
     download_dir, status, error, downloaded_bytes, total_bytes, speed_bps, eta_secs, fragment_threads, \
     output_stem, page_url, file_name, file_rel, file_size, created_at, started_at, updated_at, \
-    finished_at, archived_at";
+    finished_at, archived_at, retry_count, retry_at, replace_path, replace_version, replacement_note";
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS settings (
@@ -330,6 +330,13 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
         sqlx::query(statement).execute(pool).await?;
     }
     migrate_file_scope(pool, config).await?;
+    let has_replacement_id: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('file_operations') WHERE name='replacement_job_id')").fetch_one(pool).await?;
+    if !has_replacement_id {
+        sqlx::query("ALTER TABLE file_operations ADD COLUMN replacement_job_id TEXT")
+            .execute(pool)
+            .await?;
+    }
+    ensure_parse_scheduler(pool).await?;
     ensure_download_queue_seq(pool).await?;
     ensure_download_engine(pool).await?;
     ensure_videos_media_kind(pool).await?;
@@ -361,6 +368,59 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
     Ok(())
 }
 
+async fn ensure_parse_scheduler(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let fields: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('parse_items')")
+            .fetch_all(&mut *tx)
+            .await?;
+    for (name, definition) in [
+        ("attempt", "INTEGER NOT NULL DEFAULT 0"),
+        ("retry_at", "INTEGER"),
+        ("deadline_at", "INTEGER"),
+        ("error_kind", "TEXT"),
+        ("parse_engine", "TEXT"),
+    ] {
+        if !fields.iter().any(|field| field == name) {
+            sqlx::query(&format!(
+                "ALTER TABLE parse_items ADD COLUMN {name} {definition}"
+            ))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    for sql in [
+        "CREATE TABLE IF NOT EXISTS parse_attempts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            parse_id TEXT NOT NULL REFERENCES parse_items(id) ON DELETE CASCADE,
+            queue_seq INTEGER NOT NULL, attempt INTEGER NOT NULL,
+            engine TEXT NOT NULL, version TEXT, status TEXT NOT NULL, error_kind TEXT, error TEXT,
+            started_at INTEGER NOT NULL, finished_at INTEGER)",
+        "CREATE INDEX IF NOT EXISTS idx_parse_attempts ON parse_attempts(parse_id,id DESC)",
+        "CREATE TRIGGER IF NOT EXISTS prune_parse_attempts AFTER UPDATE OF finished_at ON parse_attempts
+         WHEN NEW.finished_at IS NOT NULL AND
+             (SELECT json_extract(value,'$.parseHistoryLimit') FROM settings WHERE key='parse_settings') > 0
+         BEGIN
+           DELETE FROM parse_attempts WHERE id IN (
+               SELECT id FROM parse_attempts WHERE parse_id=NEW.parse_id AND finished_at IS NOT NULL
+               ORDER BY id DESC LIMIT -1 OFFSET
+               (SELECT json_extract(value,'$.parseHistoryLimit') FROM settings WHERE key='parse_settings')
+           );
+         END",
+        "CREATE TABLE IF NOT EXISTS parse_site_pauses(site TEXT PRIMARY KEY, until_ms INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS idx_parse_wait ON parse_items(deadline_at) WHERE status='retry_wait'",
+    ]{sqlx::query(sql).execute(&mut *tx).await?;}
+    // Keep the last verifiable failure when upgrading. Earlier attempts were
+    // overwritten by old versions, so do not invent an engine or attempt number.
+    if !fields.iter().any(|field| field == "attempt") {
+        sqlx::query("INSERT INTO parse_attempts(parse_id,queue_seq,attempt,engine,status,error,started_at,finished_at)
+            SELECT id,queue_seq,0,'legacy','error',error,started_at,finished_at FROM parse_items
+            WHERE status='error' AND error IS NOT NULL AND started_at IS NOT NULL AND finished_at IS NOT NULL")
+            .execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
 /// Incremental migration: add the parse/download engine column to both
 /// download tables. Existing rows are yt-dlp jobs.
 async fn ensure_download_engine(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -369,6 +429,29 @@ async fn ensure_download_engine(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
                 .fetch_all(pool)
                 .await?;
+        for (key, ty) in [
+            ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("retry_at", "INTEGER"),
+            ("replace_path", "TEXT"),
+            ("replace_version", "TEXT"),
+            ("replacement_note", "TEXT"),
+            ("transfer_root", "TEXT"),
+            ("publish_path", "TEXT"),
+            ("publish_error", "TEXT"),
+            ("publish_size", "INTEGER"),
+        ] {
+            if table == "download_history"
+                && !key.starts_with("retry_")
+                && !key.starts_with("replace")
+            {
+                continue;
+            }
+            if !columns.iter().any(|name| name == key) {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {key} {ty}"))
+                    .execute(pool)
+                    .await?;
+            }
+        }
         if !columns.iter().any(|name| name == "engine") {
             sqlx::query(&format!(
                 "ALTER TABLE {table} ADD COLUMN engine TEXT NOT NULL DEFAULT 'yt-dlp'"
@@ -487,6 +570,11 @@ pub fn download_from_row(row: &SqliteRow) -> Result<DownloadTask, sqlx::Error> {
     let file_size: Option<i64> = row.try_get("file_size")?;
     let engine: Option<String> = row.try_get("engine").unwrap_or(None);
     Ok(DownloadTask {
+        replace_path: row.try_get("replace_path")?,
+        replace_version: row.try_get("replace_version")?,
+        replacement_note: row.try_get("replacement_note")?,
+        retry_count: row.try_get::<i64, _>("retry_count")?.max(0) as u32,
+        retry_at: row.try_get("retry_at")?,
         id: row.try_get("id")?,
         parse_id: row.try_get("parse_id")?,
         video_id: row.try_get("video_id")?,

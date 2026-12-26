@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { ParseDiagnostics } from './ParseDiagnostics';
 import type { DownloadTask, ParseHistoryItem } from '../../../lib/types';
 import { api, errorMessage } from '../../../lib/api';
 import {
@@ -53,6 +54,7 @@ interface HistoryPanelProps {
   onClearDownloads: () => void;
   onRemoveParse: (id: string) => void;
   onRemoveDownload: (id: string) => void;
+  onRetryFailed: () => void;
   onRetryDownload: (task: DownloadTask) => void;
   onOpenFile: (task: DownloadTask) => void;
   onOpenDir: (task: DownloadTask) => void;
@@ -69,6 +71,12 @@ function parseStatusMeta(item: ParseHistoryItem): { label: string; tone: PillTon
       return { label: '已取消', tone: 'neutral' };
     case 'queued':
       return { label: '下载排队中', tone: 'info' };
+    case 'paused': return { label: '已暂停', tone: 'neutral' };
+    case 'pausing': return { label: '正在暂停', tone: 'neutral' };
+    case 'resuming': return { label: '检查断点', tone: 'info' };
+    case 'retry_wait': return { label: '等待重试', tone: 'info' };
+    case 'interrupted': return { label: '等待继续', tone: 'neutral' };
+    case 'restart_required': return { label: '需从头下载', tone: 'danger' };
     case 'downloading':
       return { label: '下载中', tone: 'info' };
     case 'processing':
@@ -184,6 +192,7 @@ function HistoryParseRow({
             </>
           ) : null}
         </div>
+        <ParseDiagnostics id={item.id} />
         {item.downloadStatus === 'error' && item.downloadError ? (
           <div className="break-words rounded-md border border-danger/20 bg-danger-soft px-2 py-1 text-[11px] text-danger">
             {truncate(item.downloadError, 170)}
@@ -259,6 +268,9 @@ function HistoryDownloadRow({
           >
             {task.fileRel ? `/${task.fileRel}` : `保存到 /${task.downloadDir}`}
           </div>
+          {task.replacePath && <div className="break-all text-[11px] text-muted-foreground">
+            {task.replacementNote || '旧文件已保留'} · {task.replacePath}
+          </div>}
           {task.status === 'error' ? (
             <div className="break-words rounded-md border border-danger/20 bg-danger-soft px-2 py-1 text-[11px] text-danger">
               {task.error || '下载未完成'}
@@ -313,6 +325,7 @@ export function HistoryPanel({
   pendingHistoryAction,
   pendingRetryId,
   onClearParse,
+  onRetryFailed,
   onClearDownloads,
   onRemoveParse,
   onRemoveDownload,
@@ -398,6 +411,7 @@ export function HistoryPanel({
               </p>
             </div>
           </div>
+          {downloads.items.some(item => item.status === 'error') && <Button size="sm" disabled={!!pendingRetryId} onClick={onRetryFailed}>重试本页失败任务</Button>}
           <Button
             variant="ghost"
             size="sm"

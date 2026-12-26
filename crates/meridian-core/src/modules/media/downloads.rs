@@ -17,9 +17,17 @@ fn parse_item_from_row(
 ) -> Result<ParseItem, sqlx::Error> {
     let info_json: Option<String> = row.try_get("info_json")?;
     let info = info_json.and_then(|s| serde_json::from_str::<ParsedInfo>(&s).ok());
+    let url: String = row.try_get("url")?;
     Ok(ParseItem {
+        site: super::parse_scheduler::site_key(&url),
+        attempt: row.try_get("attempt")?,
+        retry_at: row.try_get("retry_at")?,
+        site_paused_until: None,
+        error_kind: row.try_get("error_kind")?,
+        parse_engine: row.try_get("parse_engine")?,
+        deadline_at: row.try_get("deadline_at")?,
         id: row.try_get("id")?,
-        url: row.try_get("url")?,
+        url,
         status: row.try_get("status")?,
         error: row.try_get("error")?,
         video_id: row.try_get("video_id")?,
@@ -33,7 +41,7 @@ fn parse_item_from_row(
     })
 }
 
-const ACTIVE_PARSE_COLUMNS: &str = "id, url, status, error, video_id, info_json, queue_seq, \
+const ACTIVE_PARSE_COLUMNS: &str = "id, url, status, error, video_id, info_json, queue_seq, attempt, retry_at, error_kind, parse_engine, deadline_at, \
     created_at, started_at, finished_at, updated_at";
 
 fn bind_task_builder(
@@ -104,7 +112,17 @@ fn bind_task_builder(
         .push(",")
         .push_bind(job.finished_at)
         .push(",")
-        .push_bind(job.archived_at);
+        .push_bind(job.archived_at)
+        .push(",")
+        .push_bind(job.retry_count)
+        .push(",")
+        .push_bind(job.retry_at)
+        .push(",")
+        .push_bind(job.replace_path.clone())
+        .push(",")
+        .push_bind(job.replace_version.clone())
+        .push(",")
+        .push_bind(job.replacement_note.clone());
     qb
 }
 
@@ -123,10 +141,13 @@ pub(crate) async fn insert_job_tx(
     queue_seq: i64,
 ) -> Result<(), sqlx::Error> {
     let mut qb = QueryBuilder::new("INSERT INTO download_jobs (");
-    qb.push(DOWNLOAD_COLUMNS).push(", queue_seq) VALUES (");
+    qb.push(DOWNLOAD_COLUMNS)
+        .push(", queue_seq, transfer_root) VALUES (");
     let qb = bind_task_builder(qb, job);
     let mut qb = qb;
-    qb.push(",").push_bind(queue_seq).push(")");
+    qb.push(",")
+        .push_bind(queue_seq)
+        .push(", (SELECT id FROM active_root))");
     qb.build().execute(&mut **tx).await?;
     Ok(())
 }
@@ -204,6 +225,11 @@ fn task_from_bytes(job: NewDownloadJob<'_>) -> DownloadTask {
         updated_at: now,
         finished_at: None,
         archived_at: None,
+        retry_count: 0,
+        retry_at: None,
+        replace_path: None,
+        replace_version: None,
+        replacement_note: None,
     }
 }
 
@@ -265,7 +291,8 @@ impl AppService {
             match status {
                 "parsing" => 0,
                 "queued" => 1,
-                _ => 2,
+                "retry_wait" => 2,
+                _ => 3,
             }
         }
         items.sort_by(|a, b| {
@@ -278,6 +305,7 @@ impl AppService {
                     .cmp(&b.started_at.unwrap_or(b.created_at))
                     .then_with(|| a.queue_seq.cmp(&b.queue_seq)),
                 1 => a.queue_seq.cmp(&b.queue_seq),
+                2 => a.retry_at.cmp(&b.retry_at),
                 _ => b
                     .finished_at
                     .unwrap_or(b.updated_at)
@@ -305,8 +333,14 @@ impl AppService {
         for row in rows {
             items.push(parse_item_from_row(&row, None)?);
         }
+        let pauses = self.parse_pauses().await?;
+        for item in &mut items {
+            item.site_paused_until = pauses.get(&item.site).copied();
+        }
         Self::sort_parse_items(&mut items);
         let mut counts = ParseCounts {
+            retry_wait: 0,
+            failed: 0,
             parsing: 0,
             queued: 0,
             ready: 0,
@@ -316,6 +350,11 @@ impl AppService {
             match item.status.as_str() {
                 "parsing" => counts.parsing += 1,
                 "queued" => counts.queued += 1,
+                "retry_wait" => counts.retry_wait += 1,
+                "error" => {
+                    counts.ended += 1;
+                    counts.failed += 1;
+                }
                 "ready" => counts.ready += 1,
                 _ => counts.ended += 1,
             }
@@ -378,14 +417,17 @@ impl AppService {
             if let Some(row) = existing {
                 let id: String = row.try_get("id")?;
                 let status: String = row.try_get("status")?;
-                if matches!(status.as_str(), "queued" | "parsing" | "ready") {
+                if matches!(
+                    status.as_str(),
+                    "queued" | "parsing" | "retry_wait" | "ready"
+                ) {
                     ids.push(id);
                     continue;
                 }
                 // Failed or canceled links are requeued at the tail.
                 let seq = self.next_queue_seq();
                 sqlx::query(
-                    "UPDATE parse_items SET status = 'queued', error = NULL, video_id = NULL, \
+                    "UPDATE parse_items SET status = 'queued', error = NULL, error_kind=NULL, retry_at=NULL, attempt=0, deadline_at=NULL, parse_engine=NULL, video_id = NULL, \
                      info_json = NULL, queue_seq = ?, started_at = NULL, finished_at = NULL, \
                      updated_at = ? WHERE id = ? AND archived_at IS NULL",
                 )
@@ -415,7 +457,7 @@ impl AppService {
             changed = true;
         }
         if changed {
-            self.inner.parse_notify.notify_waiters();
+            self.inner.parse_notify.notify_one();
             self.publish("parse");
         }
         let mut items = Vec::new();
@@ -434,13 +476,13 @@ impl AppService {
             .fetch_active_parse_item(id)
             .await?
             .ok_or_else(|| CoreError::not_found("解析任务不存在或已进入历史"))?;
-        if !matches!(item.status.as_str(), "error" | "canceled") {
+        if !matches!(item.status.as_str(), "error" | "canceled" | "retry_wait") {
             return Err(CoreError::conflict("当前状态无需重试解析"));
         }
         let now = now_ms();
         let seq = self.next_queue_seq();
         sqlx::query(
-            "UPDATE parse_items SET status = 'queued', error = NULL, video_id = NULL, info_json = NULL, \
+            "UPDATE parse_items SET status = 'queued', error = NULL, error_kind=NULL, retry_at=NULL, attempt=0, deadline_at=NULL, parse_engine=NULL, video_id = NULL, info_json = NULL, \
              queue_seq = ?, started_at = NULL, finished_at = NULL, updated_at = ? \
              WHERE id = ? AND archived_at IS NULL",
         )
@@ -449,8 +491,13 @@ impl AppService {
         .bind(id)
         .execute(&self.inner.pool)
         .await?;
-        self.inner.parse_notify.notify_waiters();
+        self.inner.parse_notify.notify_one();
         self.publish("parse");
+        item.attempt = 0;
+        item.deadline_at = None;
+        item.retry_at = None;
+        item.error_kind = None;
+        item.parse_engine = None;
         item.status = "queued".to_string();
         item.error = None;
         item.video_id = None;
@@ -464,31 +511,33 @@ impl AppService {
     }
 
     pub async fn cancel_parse(&self, id: &str) -> Result<ParseItem, CoreError> {
-        let item = self
-            .fetch_active_parse_item(id)
-            .await?
-            .ok_or_else(|| CoreError::not_found("解析任务不存在或已进入历史"))?;
-        if !matches!(item.status.as_str(), "queued" | "parsing") {
-            return Err(CoreError::bad_request("只有排队中或解析中的任务可以取消"));
-        }
+        let _guard = self.inner.enqueue_lock.lock().await;
+        self.ensure_running()?;
+        let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = now_ms();
-        let updated = sqlx::query(
-            "UPDATE parse_items SET status = 'canceled', error = NULL, finished_at = ?, updated_at = ? \
-             WHERE id = ? AND archived_at IS NULL AND status IN ('queued', 'parsing')",
-        )
-        .bind(now)
-        .bind(now)
-        .bind(id)
-        .execute(&self.inner.pool)
-        .await?;
+        let updated=sqlx::query("UPDATE parse_items SET status='canceled', error=NULL,error_kind=NULL,retry_at=NULL,finished_at=?1,updated_at=?1
+            WHERE id=?2 AND archived_at IS NULL AND status IN ('queued','parsing','retry_wait')")
+            .bind(now).bind(id).execute(&mut *tx).await?;
         if updated.rows_affected() == 0 {
-            return Err(CoreError::conflict("解析任务状态已变化，请刷新后重试"));
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM parse_items WHERE id=? AND archived_at IS NULL)",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            return Err(if exists {
+                CoreError::bad_request("仅排队、解析或等待重试中的任务可以取消")
+            } else {
+                CoreError::not_found("解析任务不存在或已进入历史")
+            });
         }
-        let token = self.inner.parse_cancels.lock().await.get(id).cloned();
-        if let Some(token) = token {
+        sqlx::query("UPDATE parse_attempts SET status='canceled',finished_at=? WHERE parse_id=? AND finished_at IS NULL")
+            .bind(now).bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
+        if let Some(token) = self.inner.parse_cancels.lock().await.get(id) {
             token.cancel();
         }
-        self.inner.parse_notify.notify_waiters();
+        self.inner.parse_notify.notify_one();
         self.publish("parse");
         self.fetch_active_parse_item(id)
             .await?
@@ -496,6 +545,8 @@ impl AppService {
     }
 
     pub async fn remove_parse(&self, id: &str) -> Result<(), CoreError> {
+        let _guard = self.inner.enqueue_lock.lock().await;
+        self.ensure_running()?;
         let item = self
             .fetch_active_parse_item(id)
             .await?
@@ -517,6 +568,8 @@ impl AppService {
     }
 
     pub async fn clear_finished_parses(&self) -> Result<u64, CoreError> {
+        let _guard = self.inner.enqueue_lock.lock().await;
+        self.ensure_running()?;
         let result = sqlx::query(
             "DELETE FROM parse_items WHERE archived_at IS NULL AND status IN ('ready', 'error', 'canceled')",
         )
@@ -552,7 +605,7 @@ impl AppService {
         Ok(threads)
     }
 
-    async fn duplicate_report_for(
+    pub(super) async fn duplicate_report_for(
         &self,
         identity: &MediaIdentity,
         format: &FormatOption,
@@ -574,7 +627,7 @@ impl AppService {
             items.append(&mut file_items);
         }
         let rows = sqlx::query(
-            "SELECT * FROM download_jobs WHERE download_dir = ? ORDER BY queue_seq ASC, created_at ASC, id ASC",
+            "SELECT * FROM download_jobs WHERE transfer_root=(SELECT id FROM active_root) AND download_dir = ? ORDER BY queue_seq ASC, created_at ASC, id ASC",
         )
         .bind(dir_rel)
         .fetch_all(&self.inner.pool)
@@ -592,6 +645,7 @@ impl AppService {
                     _ => "进行中",
                 };
                 items.push(DuplicateItem {
+                    file_version: None,
                     kind: "queue".to_string(),
                     confidence: "high".to_string(),
                     reason_code: "queue_same_source".to_string(),
@@ -643,6 +697,13 @@ impl AppService {
         &self,
         req: StartDownloadRequest,
     ) -> Result<DownloadTask, CoreError> {
+        self.start_with_target(req, None).await
+    }
+    pub(super) async fn start_with_target(
+        &self,
+        req: StartDownloadRequest,
+        target: Option<&str>,
+    ) -> Result<DownloadTask, CoreError> {
         let _guard = self.inner.start_lock.lock().await;
         self.ensure_running()?;
         let threads = Self::validate_threads(req.fragment_threads)?;
@@ -680,7 +741,7 @@ impl AppService {
         }
         let now = now_ms();
         let job_id = format!("dl_{}", uuid::Uuid::new_v4().simple());
-        let job = task_from_bytes(NewDownloadJob {
+        let mut job = task_from_bytes(NewDownloadJob {
             id: job_id.clone(),
             url: &item.url,
             info: &info,
@@ -696,6 +757,7 @@ impl AppService {
             fragment_threads: threads,
             now,
         });
+        self.bind_replacement(&mut job, target, &report, req.duplicate_token.as_deref())?;
         let queue_seq = self.next_download_queue_seq();
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_job_tx(&mut tx, &job, queue_seq).await?;
@@ -727,6 +789,14 @@ impl AppService {
         history_id: &str,
         req: RetryDownloadRequest,
     ) -> Result<DownloadTask, CoreError> {
+        self.retry_with_target(history_id, req, None).await
+    }
+    pub(super) async fn retry_with_target(
+        &self,
+        history_id: &str,
+        req: RetryDownloadRequest,
+        target: Option<&str>,
+    ) -> Result<DownloadTask, CoreError> {
         let _guard = self.inner.start_lock.lock().await;
         self.ensure_running()?;
         let row = sqlx::query("SELECT * FROM download_history WHERE id = ?")
@@ -751,26 +821,14 @@ impl AppService {
         }
         files::ensure_directory(&self.inner.root, &dir)?;
         let identity = MediaIdentity::from_task(&history);
-        let format = FormatOption {
-            key: history.format_key.clone(),
-            label: history.format_label.clone(),
-            detail: String::new(),
-            selector: history.format_selector.clone(),
-            merge_ext: history.merge_ext.clone(),
-            ext: None,
-            kind: "video".to_string(),
-            height: None,
-            fps: None,
-            filesize: None,
-            needs_merge: history.merge_ext.is_some(),
-        };
+        let format = Self::history_format(&history);
         let report = self.duplicate_report_for(&identity, &format, &dir).await?;
         if !report.items.is_empty() && req.duplicate_token.as_deref() != Some(report.token.as_str())
         {
             return Err(CoreError::Duplicate(Box::new(report)));
         }
         let now = now_ms();
-        let new_job = DownloadTask {
+        let mut new_job = DownloadTask {
             id: format!("dl_{}", uuid::Uuid::new_v4().simple()),
             parse_id: None,
             video_id: history.video_id,
@@ -808,7 +866,18 @@ impl AppService {
             updated_at: now,
             finished_at: None,
             archived_at: None,
+            retry_count: 0,
+            retry_at: None,
+            replace_path: None,
+            replace_version: None,
+            replacement_note: None,
         };
+        self.bind_replacement(
+            &mut new_job,
+            target,
+            &report,
+            req.duplicate_token.as_deref(),
+        )?;
         let queue_seq = self.next_download_queue_seq();
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_job_tx(&mut tx, &new_job, queue_seq).await?;
@@ -819,7 +888,7 @@ impl AppService {
     }
 
     pub(crate) async fn fetch_job(&self, id: &str) -> Result<Option<DownloadTask>, CoreError> {
-        let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM download_jobs WHERE id = ?");
+        let sql = format!("SELECT {DOWNLOAD_COLUMNS} FROM download_jobs WHERE id = ? AND (transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root))");
         let row = sqlx::query(&sql)
             .bind(id)
             .fetch_optional(&self.inner.pool)
@@ -832,8 +901,8 @@ impl AppService {
 
     pub async fn list_downloads(&self) -> Result<DownloadList, CoreError> {
         let sql = format!(
-            "SELECT {DOWNLOAD_COLUMNS} FROM download_jobs ORDER BY \
-             CASE status WHEN 'downloading' THEN 0 WHEN 'processing' THEN 1 WHEN 'verifying' THEN 2 ELSE 3 END, \
+            "SELECT {DOWNLOAD_COLUMNS} FROM download_jobs WHERE transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root) ORDER BY \
+             CASE status WHEN 'resuming' THEN 0 WHEN 'downloading' THEN 0 WHEN 'processing' THEN 1 WHEN 'verifying' THEN 2 ELSE 3 END, \
              queue_seq ASC, created_at ASC, id ASC"
         );
         let rows = sqlx::query(&sql).fetch_all(&self.inner.pool).await?;
@@ -848,6 +917,8 @@ impl AppService {
     /// receives the cancellation signal, kills the child and archives it. If
     /// no worker owns it yet, archive synchronously.
     pub async fn cancel_download(&self, id: &str) -> Result<DownloadTask, CoreError> {
+        let _guard = self.inner.download_control.lock().await;
+        self.ensure_running()?;
         let job = self
             .fetch_job(id)
             .await?
@@ -855,7 +926,7 @@ impl AppService {
         let now = now_ms();
         let updated = sqlx::query(
             "UPDATE download_jobs SET status = 'canceled', updated_at = ? \
-             WHERE id = ? AND status IN ('queued', 'downloading', 'processing', 'verifying')",
+             WHERE id = ? AND status != 'canceled'",
         )
         .bind(now)
         .bind(id)
@@ -881,6 +952,7 @@ impl AppService {
         }
         self.archive_job(id, "canceled", Some("已取消"), None, None)
             .await?;
+        self.discard_transfer(id).await;
         let mut canceled = job;
         canceled.status = "canceled".to_string();
         canceled.error = Some("已取消".to_string());
@@ -1019,5 +1091,23 @@ impl AppService {
             .await?;
         self.publish("history");
         Ok(result.rows_affected())
+    }
+}
+
+impl AppService {
+    pub(super) fn history_format(history: &DownloadTask) -> FormatOption {
+        FormatOption {
+            key: history.format_key.clone(),
+            label: history.format_label.clone(),
+            detail: String::new(),
+            selector: history.format_selector.clone(),
+            merge_ext: history.merge_ext.clone(),
+            ext: None,
+            kind: "video".to_string(),
+            height: None,
+            fps: None,
+            filesize: None,
+            needs_merge: history.merge_ext.is_some(),
+        }
     }
 }

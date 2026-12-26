@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! Meridian Desktop — a thin Tauri 2 shell around the same Rust core and Axum
-//! API used by the web build. The embedded server only listens on loopback and
-//! always requires a random per-launch token.
+//! API used by the web build. The local runtime and the authenticated LAN
+//! listener use separate tokens and access scopes.
 
 use meridian_core::platform::legacy;
-use meridian_core::platform::local_db::{load_desktop_root, save_desktop_root};
+use meridian_core::platform::local_db::{
+    desktop_share_enabled, load_desktop_root, save_desktop_root, save_desktop_share_enabled,
+};
 use meridian_core::platform::share::{ShareDevice, ShareDeviceStore};
 use meridian_core::{AppService, CoreConfig};
 use meridian_server::{spawn_server, ServerHandle, ServerOptions};
@@ -35,6 +37,7 @@ struct DesktopState {
     runtime: RwLock<RuntimeInfo>,
     server: Mutex<Option<ServerHandle>>,
     lan_server: Mutex<Option<ServerHandle>>,
+    lan_error: Mutex<Option<String>>,
     service: Mutex<Option<AppService>>,
     current_root: Mutex<PathBuf>,
     data_dir: PathBuf,
@@ -184,6 +187,7 @@ impl DesktopState {
                         eprintln!(
                             "[meridian-desktop] warning: 网络共享在切换共享目录后未能重启：{error}"
                         );
+                        self.set_lan_error(Some(error));
                     }
                 }
             }
@@ -204,6 +208,25 @@ impl DesktopState {
         Ok(runtime)
     }
 
+    fn set_lan_error(&self, error: Option<String>) {
+        *self.lan_error.lock().unwrap_or_else(|err| err.into_inner()) = error;
+    }
+
+    async fn restore_network_share(&self, port: u16, fallback_root: bool) {
+        let result = match desktop_share_enabled(&self.data_dir) {
+            Ok(false) => return,
+            Ok(true) if fallback_root => {
+                Err("原共享目录不可用，请确认当前目录后手动开启共享".into())
+            }
+            Ok(true) => self.enable_network_share_on(port).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            eprintln!("[meridian-desktop] {error}");
+            self.set_lan_error(Some(error));
+        }
+    }
+
     fn network_share_state(&self) -> NetworkShareState {
         let guard = self
             .lan_server
@@ -212,12 +235,18 @@ impl DesktopState {
         match guard.as_ref() {
             Some(handle) => NetworkShareState {
                 enabled: true,
+                error: None,
                 port: handle.meta.port,
                 urls: handle.meta.lan_urls.clone(),
                 local_url: Some(handle.base_url.clone()),
             },
             None => NetworkShareState {
                 enabled: false,
+                error: self
+                    .lan_error
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone(),
                 port: DEFAULT_SHARE_PORT,
                 urls: Vec::new(),
                 local_url: None,
@@ -243,7 +272,10 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or_else(|| "内嵌服务尚未就绪，无法开启网络共享".to_string())?;
-        let handle = spawn_lan_server(service, &self.share_devices, port).await?;
+        let handle = spawn_lan_server(service, &self.share_devices, port)
+            .await
+            .inspect_err(|e| self.set_lan_error(Some(e.clone())))?;
+        self.set_lan_error(None);
         *self
             .lan_server
             .lock()
@@ -251,7 +283,27 @@ impl DesktopState {
         Ok(self.network_share_state())
     }
 
+    async fn set_network_share(
+        &self,
+        enabled: bool,
+        port: u16,
+    ) -> Result<NetworkShareState, String> {
+        if enabled {
+            let state = self.enable_network_share_on(port).await?;
+            if let Err(e) = save_desktop_share_enabled(&self.data_dir, true) {
+                self.disable_network_share().await?;
+                return Err(e);
+            }
+            Ok(state)
+        } else {
+            let state = self.disable_network_share().await?;
+            save_desktop_share_enabled(&self.data_dir, false)?;
+            Ok(state)
+        }
+    }
+
     async fn disable_network_share(&self) -> Result<NetworkShareState, String> {
+        self.set_lan_error(None);
         let handle = self
             .lan_server
             .lock()
@@ -297,7 +349,6 @@ fn config_for_root(
     auto_import_legacy: bool,
 ) -> CoreConfig {
     let mut config = CoreConfig::new(root_dir, data_dir);
-    config.parse_concurrency = 1;
     config.discover_tools = discover_tools;
     config.auto_import_legacy = auto_import_legacy;
     config
@@ -317,6 +368,7 @@ struct PickedDownloadDir {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NetworkShareState {
+    error: Option<String>,
     enabled: bool,
     port: u16,
     urls: Vec<String>,
@@ -539,7 +591,7 @@ fn write_clipboard_text(text: String) -> Result<(), String> {
 #[tauri::command]
 async fn enable_network_share(state: State<'_, DesktopState>) -> Result<NetworkShareState, String> {
     let _switch_guard = state.switch_lock.lock().await;
-    state.enable_network_share_on(DEFAULT_SHARE_PORT).await
+    state.set_network_share(true, DEFAULT_SHARE_PORT).await
 }
 
 #[tauri::command]
@@ -547,7 +599,7 @@ async fn disable_network_share(
     state: State<'_, DesktopState>,
 ) -> Result<NetworkShareState, String> {
     let _switch_guard = state.switch_lock.lock().await;
-    state.disable_network_share().await
+    state.set_network_share(false, DEFAULT_SHARE_PORT).await
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
@@ -798,10 +850,11 @@ fn main() {
                     eprintln!("[meridian-desktop] warning: {error}");
                 }
             }
-            app.manage(DesktopState {
+            let state=DesktopState {
                 runtime: RwLock::new(runtime),
                 server: Mutex::new(Some(server)),
                 lan_server: Mutex::new(None),
+            lan_error: Mutex::new(None),
                 service: Mutex::new(Some(service)),
                 current_root: Mutex::new(effective_root),
                 data_dir,
@@ -810,7 +863,9 @@ fn main() {
                 discover_tools: true,
                 auto_import_legacy: true,
                 switch_lock: tokio::sync::Mutex::new(()),
-            });
+            };
+            tauri::async_runtime::block_on(state.restore_network_share(DEFAULT_SHARE_PORT,!startup.warnings.is_empty()));
+            app.manage(state);
 
             // Local clipboard history watcher. Captured entries are local-only
             // by default; sharing with remote devices is an explicit action.
@@ -878,8 +933,16 @@ fn main() {
             read_clipboard_text,
             write_clipboard_text
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Meridian desktop application");
+        .build(tauri::generate_context!())
+        .expect("failed to build Meridian desktop application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app.try_state::<DesktopState>() {
+                    let service = state.service.lock().unwrap_or_else(|err| err.into_inner()).clone();
+                    if let Some(service) = service { tauri::async_runtime::block_on(service.shutdown()); }
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1107,6 +1170,7 @@ mod tests {
             }),
             server: Mutex::new(Some(server)),
             lan_server: Mutex::new(None),
+            lan_error: Mutex::new(None),
             service: Mutex::new(Some(service)),
             current_root: Mutex::new(effective_root),
             data_dir: fs::canonicalize(data_dir).unwrap(),
@@ -1119,6 +1183,7 @@ mod tests {
     }
 
     async fn shutdown_test_state(state: &DesktopState) {
+        state.disable_network_share().await.unwrap();
         let service = state
             .service
             .lock()
@@ -1336,6 +1401,54 @@ mod tests {
             Some("")
         );
         assert!(relative_path_within(&canonical_root, &canonical_outside).is_none());
+    }
+
+    #[tokio::test]
+    async fn startup_share_defaults_on_and_remembers_manual_changes() {
+        let tmp = TempDir::new("lan-pref");
+        let data = tmp.path.join("data");
+        let root = tmp.path.join("share");
+        let state = build_test_state(&root, &data).await;
+        state.restore_network_share(0, false).await;
+        let initial = state.network_share_state();
+        assert!(initial.enabled);
+        assert!(
+            get_status(initial.local_url.as_deref().unwrap(), "/api/files", None)
+                .await
+                .contains("401")
+        );
+        state.set_network_share(false, 0).await.unwrap();
+        shutdown_test_state(&state).await;
+        let next = build_test_state(&root, &data).await;
+        next.restore_network_share(0, false).await;
+        assert!(!next.network_share_state().enabled);
+        assert!(next.set_network_share(true, 0).await.unwrap().enabled);
+        assert!(desktop_share_enabled(&data).unwrap());
+        shutdown_test_state(&next).await;
+    }
+
+    #[tokio::test]
+    async fn share_failure_keeps_local_server_available() {
+        let tmp = TempDir::new("lan-busy");
+        let state = build_test_state(&tmp.path.join("root"), &tmp.path.join("data")).await;
+        let occupied = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        state.restore_network_share(port, false).await;
+        assert!(state.network_share_state().error.is_some());
+        assert!(!state.network_share_state().enabled);
+        assert!(get_health(&state.current_runtime().api_base)
+            .await
+            .contains("200"));
+        drop(occupied);
+        state.restore_network_share(0, true).await;
+        assert!(!state.network_share_state().enabled);
+        assert!(state
+            .set_network_share(true, 0)
+            .await
+            .unwrap()
+            .error
+            .is_none());
+        shutdown_test_state(&state).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

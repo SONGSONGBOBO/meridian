@@ -87,7 +87,7 @@ export function Composer({ value, onChange, onSubmit, submitting }: ComposerProp
           <h2 className="text-sm font-semibold tracking-tight text-foreground">解析视频链接</h2>
           <Badge variant="neutral">支持多条链接</Badge>
           <span className="text-[11px] text-muted-foreground">
-            YouTube、哔哩哔哩、抖音等 yt-dlp 支持的站点；按提交顺序串行解析。
+            支持 YouTube、哔哩哔哩、抖音等站点。多条链接按可用名额并行解析。
           </span>
         </div>
 

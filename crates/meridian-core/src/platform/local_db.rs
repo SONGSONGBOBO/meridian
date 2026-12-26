@@ -37,6 +37,35 @@ pub(crate) fn open(data_dir: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// Fresh installations and databases predating this preference default to
+/// authenticated sharing. A host's explicit opt-out survives restarts.
+pub fn desktop_share_enabled(data_dir: &Path) -> Result<bool, String> {
+    let stored: Option<String> = open(data_dir)?
+        .query_row(
+            "SELECT value FROM settings WHERE key='desktop_share_enabled'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("无法读取局域网共享偏好：{e}"))?;
+    match stored.as_deref() {
+        None | Some("1") => Ok(true),
+        Some("0") => Ok(false),
+        _ => Err("无法识别共享偏好，请手动开启局域网共享".into()),
+    }
+}
+
+pub fn save_desktop_share_enabled(data_dir: &Path, enabled: bool) -> Result<(), String> {
+    open(data_dir)?
+        .execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES('desktop_share_enabled',?,?)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![if enabled { "1" } else { "0" }, crate::models::now_ms()],
+        )
+        .map_err(|e| format!("无法保存局域网共享偏好：{e}"))?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct LegacyDesktopConfig {
     #[serde(rename = "rootDir")]

@@ -17,6 +17,11 @@ fn json_escape(input: &str) -> String {
 }
 
 fn last_url(args: &[String]) -> String {
+    if let Some(filename) = arg_value(args, "--load-info-json") {
+        assert_eq!(filename, "-");
+        let raw: serde_json::Value = serde_json::from_reader(io::stdin()).unwrap();
+        return raw["webpage_url"].as_str().unwrap().to_owned();
+    }
     args.iter()
         .rev()
         .find(|a| a.starts_with("http://") || a.starts_with("https://"))
@@ -80,6 +85,22 @@ fn dump_mode(args: &[String]) -> i32 {
             thread::sleep(Duration::from_millis(ms));
         }
     }
+    if url.contains("network-always")
+        || (url.contains("network-once")
+            && env::var_os("FAKE_NETWORK_MARKER")
+                .is_some_and(|path| fs::File::create_new(path).is_ok()))
+    {
+        eprintln!("ERROR: [demo] curl: (28) Connection timed out");
+        return 1;
+    }
+    if url.contains("missing-dependency") {
+        eprintln!("ERROR: [demo] PhantomJS not found");
+        return 1;
+    }
+    if url.contains("rate-limited") {
+        eprintln!("ERROR: [demo] HTTP Error 429: Too Many Requests");
+        return 1;
+    }
     if url.contains("parse-fail") {
         eprintln!("ERROR: [demo] This link cannot be parsed");
         return 1;
@@ -100,6 +121,9 @@ fn dump_mode(args: &[String]) -> i32 {
 
 fn lux_mode(args: &[String]) -> i32 {
     let url = last_url(args);
+    if url.contains("slow-lux-ok") {
+        thread::sleep(Duration::from_millis(1600));
+    }
     if url.contains("lux-fail") || url.contains("youget-ok") {
         eprintln!("[lux] unsupported URL");
         return 1;
@@ -181,11 +205,25 @@ fn download_mode(args: &[String]) -> i32 {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(80);
+    if url.contains("retry-download-once")
+        && env::var_os("FAKE_DOWNLOAD_MARKER").is_some_and(|p| fs::File::create_new(p).is_ok())
+    {
+        eprintln!("ERROR: HTTP Error 503: Service Unavailable");
+        return 1;
+    }
+    let checkpoint = dir.join(template.replace("%(ext)s", &ext).replace("%%", "%") + ".part");
     let total: u64 = 1_000_000;
+    let start = fs::metadata(&checkpoint).map(|m| m.len()).unwrap_or(0);
     let steps = (delay / 100).max(1);
     for i in 1..=steps {
         thread::sleep(Duration::from_millis(delay / steps));
-        let downloaded = total * i / steps;
+        let downloaded = start + (total - start) * i / steps;
+        if url.contains("checkpoint") {
+            fs::File::create(&checkpoint)
+                .unwrap()
+                .set_len(downloaded)
+                .unwrap();
+        }
         let speed = 512_000.0;
         let eta = ((total - downloaded) as f64 / speed) as u64;
         println!("__MERIDIAN_P__|downloading|{downloaded}|{total}|NA|{speed:.1}|{eta}");

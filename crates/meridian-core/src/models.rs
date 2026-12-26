@@ -181,6 +181,8 @@ pub struct ToolsInfo {
     #[serde(default)]
     pub you_get: ToolInfo,
     #[serde(default)]
+    pub phantom_js: ToolInfo,
+    #[serde(default)]
     pub plugins: PluginInfo,
 }
 
@@ -205,7 +207,8 @@ pub struct SystemInfo {
     pub share_root_name: String,
     pub share_root: String,
     pub data_dir: String,
-    pub parse_concurrency: usize,
+    #[serde(flatten)]
+    pub parser: ParseSettings,
     pub max_concurrent_downloads: u32,
     pub default_download_dir: String,
     pub tools: ToolsInfo,
@@ -439,12 +442,73 @@ pub fn default_engine() -> String {
     "yt-dlp".to_string()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ParseSettings {
+    pub parse_concurrency: usize,
+    pub parse_site_concurrency: usize,
+    pub parse_socket_timeout_secs: u64,
+    pub parse_timeout_secs: u64,
+    pub parse_retries: u32,
+    pub parse_retry_delays_secs: [u64; 3],
+    /// Completed engine invocations per item. Zero keeps every attempt.
+    pub parse_history_limit: u32,
+}
+
+impl Default for ParseSettings {
+    fn default() -> Self {
+        Self {
+            parse_concurrency: 3,
+            parse_site_concurrency: 2,
+            parse_socket_timeout_secs: 30,
+            parse_timeout_secs: 90,
+            parse_retries: 2,
+            parse_retry_delays_secs: [2, 5, 10],
+            parse_history_limit: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ParseSettingsPatch {
+    pub parse_concurrency: Option<usize>,
+    pub parse_site_concurrency: Option<usize>,
+    pub parse_socket_timeout_secs: Option<u64>,
+    pub parse_timeout_secs: Option<u64>,
+    pub parse_retries: Option<u32>,
+    pub parse_retry_delays_secs: Option<[u64; 3]>,
+    pub parse_history_limit: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseAttempt {
+    pub id: i64,
+    pub queue_seq: i64,
+    pub attempt: u32,
+    pub engine: String,
+    pub version: Option<String>,
+    pub status: String,
+    pub error_kind: Option<String>,
+    pub error: Option<String>,
+    pub started_at: Millis,
+    pub finished_at: Option<Millis>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParseItem {
+    pub attempt: u32,
+    pub retry_at: Option<Millis>,
+    pub site_paused_until: Option<Millis>,
+    pub error_kind: Option<String>,
+    pub parse_engine: Option<String>,
+    pub deadline_at: Option<Millis>,
+    pub site: String,
     pub id: String,
     pub url: String,
-    /// queued | parsing | ready | error | canceled
+    /// queued | parsing | retry_wait | ready | error | canceled
     pub status: String,
     pub error: Option<String>,
     pub video_id: Option<i64>,
@@ -460,6 +524,8 @@ pub struct ParseItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParseCounts {
+    pub retry_wait: u32,
+    pub failed: u32,
     pub parsing: u32,
     pub queued: u32,
     pub ready: u32,
@@ -507,6 +573,16 @@ pub struct ParseHistoryPage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadTask {
+    #[serde(default)]
+    pub replace_path: Option<String>,
+    #[serde(skip)]
+    pub replace_version: Option<String>,
+    #[serde(default)]
+    pub replacement_note: Option<String>,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub retry_at: Option<Millis>,
     pub id: String,
     pub parse_id: Option<String>,
     pub video_id: Option<i64>,
@@ -524,7 +600,7 @@ pub struct DownloadTask {
     #[serde(default = "default_engine")]
     pub engine: String,
     pub download_dir: String,
-    /// jobs: queued | downloading | processing | verifying
+    /// jobs: queued | resuming | downloading | processing | verifying | pausing | paused | interrupted | retry_wait
     /// history: done | error | canceled
     pub status: String,
     pub error: Option<String>,
@@ -561,6 +637,8 @@ pub struct DownloadHistoryPage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateItem {
+    #[serde(skip)]
+    pub(crate) file_version: Option<String>,
     /// file | queue
     pub kind: String,
     /// high | medium | low
@@ -589,6 +667,18 @@ pub struct DuplicateReport {
     pub highest_confidence: Option<String>,
     pub checked_files: usize,
     pub probe_available: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateFileRequest {
+    pub parse_id: Option<String>,
+    pub history_id: Option<String>,
+    pub format_key: Option<String>,
+    pub download_dir: String,
+    pub fragment_threads: Option<u32>,
+    pub duplicate_token: String,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -722,6 +812,8 @@ pub struct LibraryScanResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(flatten)]
+    pub parser: ParseSettings,
     pub max_concurrent_downloads: u32,
     pub default_download_dir: String,
     pub remote_roots: Vec<SharedRootInfo>,
@@ -730,6 +822,8 @@ pub struct Settings {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
+    #[serde(flatten)]
+    pub parser: ParseSettingsPatch,
     #[serde(default)]
     pub expected_defaults: Option<(u32, String)>,
     pub max_concurrent_downloads: Option<u32>,
@@ -779,4 +873,47 @@ pub struct Overview {
     pub recent_downloads: Vec<DownloadTask>,
     pub recent_ready: Vec<ParseItem>,
     pub weekly: Vec<ActivityDay>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct DownloadPolicy {
+    pub resume_enabled: bool,
+    pub restore_on_launch: bool,
+    pub keep_on_exit: bool,
+    pub max_retries: u32,
+    pub retry_delays: [u32; 5],
+    pub fragment_retries: u32,
+    pub socket_timeout_secs: u32,
+    pub refresh_expired: bool,
+    pub verify_integrity: bool,
+    pub restart_invalid: bool,
+    pub orphan_days: u32,
+}
+
+impl Default for DownloadPolicy {
+    fn default() -> Self {
+        Self {
+            resume_enabled: true,
+            restore_on_launch: true,
+            keep_on_exit: true,
+            max_retries: 5,
+            retry_delays: [5, 15, 30, 60, 120],
+            fragment_retries: 10,
+            socket_timeout_secs: 30,
+            refresh_expired: true,
+            verify_integrity: true,
+            restart_invalid: false,
+            orphan_days: 30,
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferStorage {
+    pub active_bytes: u64,
+    pub orphan_bytes: u64,
+    pub orphan_count: u32,
+    pub removed_bytes: u64,
 }

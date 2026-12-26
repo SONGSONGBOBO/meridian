@@ -205,7 +205,8 @@ async fn files_tags_filters_sorting_and_search() {
 #[tokio::test]
 async fn parse_queue_is_serial_cancellable_persistent_and_retryable() {
     let temp = TempDir::new().unwrap();
-    let config = base_config(&temp, 260, 30);
+    let mut config = base_config(&temp, 260, 30);
+    config.parse_concurrency = 1;
     let svc = AppService::new(config).await.unwrap();
     svc.start_background().await.unwrap();
 
@@ -700,12 +701,14 @@ async fn concurrent_partial_settings_updates_do_not_lose_fields() {
         let dir = format!("Batch/Dir-{round}");
         let (a, b) = tokio::join!(
             svc.update_settings(SettingsPatch {
+                parser: Default::default(),
                 expected_defaults: None,
                 max_concurrent_downloads: Some(max),
                 default_download_dir: None,
                 remote_roots: None,
             }),
             svc.update_settings(SettingsPatch {
+                parser: Default::default(),
                 expected_defaults: None,
                 max_concurrent_downloads: None,
                 default_download_dir: Some(dir.clone()),
@@ -1012,6 +1015,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     // Saving the shared root itself is allowed and persists as an empty string.
     let saved = svc
         .update_settings(SettingsPatch {
+            parser: Default::default(),
             expected_defaults: None,
             max_concurrent_downloads: None,
             default_download_dir: Some(String::new()),
@@ -1029,6 +1033,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
         .join("/");
     let saved = svc
         .update_settings(SettingsPatch {
+            parser: Default::default(),
             expected_defaults: None,
             max_concurrent_downloads: None,
             default_download_dir: Some(deep.clone()),
@@ -1052,6 +1057,7 @@ async fn download_directories_allow_root_and_deep_paths_and_reject_invalid() {
     ] {
         let error = svc
             .update_settings(SettingsPatch {
+                parser: Default::default(),
                 expected_defaults: None,
                 max_concurrent_downloads: None,
                 default_download_dir: Some(bad.to_string()),
@@ -1951,4 +1957,425 @@ async fn remote_roots_use_table_and_migrate_legacy_settings_json() {
             .unwrap();
     assert!(legacy_left.is_none());
     reopened.shutdown().await;
+}
+
+async fn recovery_job(svc: &AppService, name: &str) -> DownloadTask {
+    let p = svc
+        .enqueue_parses(&[format!("https://example.com/v/{name}")])
+        .await
+        .unwrap();
+    wait_parse_status(svc, &p[0].id, "ready").await;
+    svc.start_download(start_req(&p[0].id, "Downloads", None))
+        .await
+        .unwrap()
+}
+async fn wait_for_download(svc: &AppService, id: &str, expected: &str) -> DownloadTask {
+    for _ in 0..400 {
+        if let Some(j) = svc
+            .list_downloads()
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|j| {
+                j.id == id
+                    && j.status == expected
+                    && (expected != "downloading" || j.downloaded_bytes > 0)
+            })
+        {
+            return j;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "missing {expected} for {id}: {:?}",
+        svc.list_downloads().await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn checkpoints_survive_shutdown_and_manual_pause_is_not_auto_resumed() {
+    let temp = TempDir::new().unwrap();
+    let mut cfg = base_config(&temp, 0, 4000);
+    cfg.initial_max_downloads = 1;
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let a = recovery_job(&svc, "checkpointA").await;
+    let b = recovery_job(&svc, "checkpointB").await;
+    svc.control_download(&b.id, "pause").await.unwrap();
+    wait_for_download(&svc, &a.id, "downloading").await;
+    svc.control_download(&a.id, "pause").await.unwrap();
+    let paused = wait_for_download(&svc, &a.id, "paused").await;
+    assert!(paused.downloaded_bytes > 0);
+    let internal = format!(
+        ".meridian-downloads/{}/.meridian-tmp-{}.mp4.part",
+        a.id, a.id
+    );
+    assert!(cfg.root_dir.join(&internal).is_file());
+    assert!(svc.resolve_file_for_read(&internal).await.is_err());
+    assert!(svc
+        .list_files(".meridian-downloads", None, None, None)
+        .await
+        .is_err());
+    let stats = svc.transfer_storage(Some(0)).await.unwrap();
+    assert_eq!(stats.removed_bytes, 0);
+    assert!(stats.active_bytes >= paused.downloaded_bytes);
+    svc.shutdown().await;
+    cfg.tool_env
+        .insert("FAKE_YTDLP_DOWNLOAD_DELAY_MS".into(), "300".into());
+    let next = AppService::new(cfg.clone()).await.unwrap();
+    next.start_background().await.unwrap();
+    assert_eq!(
+        wait_for_download(&next, &a.id, "paused")
+            .await
+            .downloaded_bytes,
+        paused.downloaded_bytes
+    );
+    assert_eq!(
+        wait_for_download(&next, &b.id, "paused")
+            .await
+            .downloaded_bytes,
+        0
+    );
+    next.control_download(&b.id, "remove").await.unwrap();
+    next.control_download(&a.id, "resume").await.unwrap();
+    assert_eq!(wait_history(&next, &a.id).await.status, "done");
+    next.shutdown().await;
+    assert!(!cfg.root_dir.join(internal).exists());
+    assert_eq!(next.download_history(10).await.unwrap().items.len(), 1);
+}
+
+#[tokio::test]
+async fn download_retry_plan_persists_and_does_not_occupy_a_slot() {
+    let temp = TempDir::new().unwrap();
+    let mut cfg = base_config(&temp, 0, 40);
+    cfg.initial_max_downloads = 1;
+    cfg.tool_env.insert(
+        "FAKE_DOWNLOAD_MARKER".into(),
+        temp.path().join("retry").to_string_lossy().into(),
+    );
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let policy = DownloadPolicy {
+        retry_delays: [60; 5],
+        ..Default::default()
+    };
+    svc.save_download_policy(policy.clone()).await.unwrap();
+    let a = recovery_job(&svc, "retry-download-once").await;
+    let wait = wait_for_download(&svc, &a.id, "retry_wait").await;
+    assert_eq!(wait.retry_count, 1);
+    let b = recovery_job(&svc, "goodB").await;
+    assert_eq!(wait_history(&svc, &b.id).await.status, "done");
+    svc.shutdown().await;
+    let next = AppService::new(cfg).await.unwrap();
+    next.start_background().await.unwrap();
+    assert_eq!(policy, next.download_policy().await.unwrap());
+    assert_eq!(
+        wait_for_download(&next, &a.id, "retry_wait").await.retry_at,
+        wait.retry_at
+    );
+    next.control_download(&a.id, "resume").await.unwrap();
+    assert_eq!(wait_history(&next, &a.id).await.status, "done");
+    assert!(next
+        .save_download_policy(DownloadPolicy {
+            max_retries: 21,
+            ..Default::default()
+        })
+        .await
+        .is_err());
+    next.shutdown().await;
+}
+
+#[tokio::test]
+async fn disabled_restore_and_manual_cancel_keep_the_original_root_isolated() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 5000);
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    svc.save_download_policy(DownloadPolicy {
+        restore_on_launch: false,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let job = recovery_job(&svc, "checkpointC").await;
+    wait_for_download(&svc, &job.id, "downloading").await;
+    svc.shutdown().await;
+    let stage = cfg.root_dir.join(".meridian-downloads").join(&job.id);
+    assert!(stage.is_dir());
+    let mut other = cfg.clone();
+    other.root_dir = temp.path().join("different");
+    let switched = AppService::new(other).await.unwrap();
+    switched.start_background().await.unwrap();
+    assert!(switched.list_downloads().await.unwrap().items.is_empty());
+    assert!(switched.control_download(&job.id, "resume").await.is_err());
+    assert!(switched.cancel_download(&job.id).await.is_err());
+    switched.shutdown().await;
+    let next = AppService::new(cfg).await.unwrap();
+    next.start_background().await.unwrap();
+    assert!(
+        wait_for_download(&next, &job.id, "interrupted")
+            .await
+            .downloaded_bytes
+            > 0
+    );
+    next.cancel_download(&job.id).await.unwrap();
+    assert_eq!(wait_history(&next, &job.id).await.status, "canceled");
+    assert!(!stage.exists());
+    next.shutdown().await;
+}
+
+#[tokio::test]
+async fn changed_identity_blocks_resume_and_restart_discards_only_owned_files() {
+    let temp = TempDir::new().unwrap();
+    let mut cfg = base_config(&temp, 0, 3000);
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let job = recovery_job(&svc, "checkpointD").await;
+    wait_for_download(&svc, &job.id, "downloading").await;
+    svc.shutdown().await;
+    let cache = cfg.root_dir.join(".meridian-downloads");
+    let stage = cache.join(&job.id);
+    std::fs::write(stage.join(".identity"), "incompatible").unwrap();
+    let foreign = cache.join(format!("dl_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join(".owner"), "other").unwrap();
+    cfg.tool_env
+        .insert("FAKE_YTDLP_DOWNLOAD_DELAY_MS".into(), "100".into());
+    let next = AppService::new(cfg).await.unwrap();
+    next.start_background().await.unwrap();
+    wait_for_download(&next, &job.id, "restart_required").await;
+    assert!(next.control_download(&job.id, "resume").await.is_err());
+    let orphan = cache.join(format!("dl_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::copy(stage.join(".owner"), orphan.join(".owner")).unwrap();
+    let stats = next.transfer_storage(Some(0)).await.unwrap();
+    assert!(stats.removed_bytes > 0);
+    assert!(!orphan.exists());
+    assert!(stage.exists() && foreign.exists());
+    let fresh = next.control_download(&job.id, "restart").await.unwrap();
+    assert_eq!(fresh.downloaded_bytes, 0);
+    assert_eq!(wait_history(&next, &job.id).await.status, "done");
+    next.shutdown().await;
+}
+
+async fn duplicate_fixture(svc: &AppService, source: &str) -> DuplicateFileRequest {
+    let parse = svc
+        .enqueue_parses(&[format!("https://example.com/v/{source}")])
+        .await
+        .unwrap();
+    let id = parse[0].id.clone();
+    wait_parse_status(svc, &id, "ready").await;
+    let report = svc
+        .check_duplicates(CheckDuplicatesRequest {
+            parse_id: id.clone(),
+            format_key: None,
+            download_dir: "Downloads".into(),
+        })
+        .await
+        .unwrap();
+    assert!(!report.items.is_empty());
+    DuplicateFileRequest {
+        parse_id: Some(id),
+        history_id: None,
+        format_key: None,
+        download_dir: "Downloads".into(),
+        fragment_threads: Some(2),
+        duplicate_token: report.token,
+        path: format!("Downloads/Old [{source}].mp4"),
+    }
+}
+
+#[tokio::test]
+async fn refresh_duplicate_repairs_missing_metadata_without_downloading_or_changing_the_file() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 50);
+    // Match by title, without a bracketed source ID or a pre-existing link.
+    let rel = "Downloads/Demo clip lost.mp4";
+    let path = cfg.root_dir.join(rel);
+    std::fs::write(&path, b"original").unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let svc = AppService::new(cfg).await.unwrap();
+    svc.start_background().await.unwrap();
+    let mut req = duplicate_fixture(&svc, "lost").await;
+    req.path = rel.into();
+    svc.add_file_tag(rel, "keep").await.unwrap();
+    sqlx::query("DELETE FROM videos WHERE source_id='lost'")
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    let id = svc.refresh_duplicate(req.clone()).await.unwrap();
+    assert_eq!(svc.refresh_duplicate(req.clone()).await.unwrap(), id);
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        modified
+    );
+    let listing = svc.list_files("Downloads", None, None, None).await.unwrap();
+    let video = listing.entries[0].video.as_ref().unwrap();
+    assert_eq!(video.video_id, id);
+    assert_eq!(video.uploader.as_deref(), Some("Meridian Demo"));
+    assert_eq!(listing.entries[0].tags[0].name, "keep");
+    assert!(svc.list_downloads().await.unwrap().items.is_empty());
+    assert_eq!(svc.download_history(10).await.unwrap().total, 0);
+    assert_eq!(
+        svc.list_parse_items().await.unwrap().items[0].video_id,
+        Some(id)
+    );
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn replacement_persists_through_pause_restart_and_only_removes_selected_duplicate() {
+    let temp = TempDir::new().unwrap();
+    let mut cfg = base_config(&temp, 0, 5000);
+    let old = cfg.root_dir.join("Downloads/Old [checkpointSwap].mp4");
+    let other = cfg.root_dir.join("Downloads/Second [checkpointSwap].webm");
+    std::fs::write(&old, b"keep until done").unwrap();
+    std::fs::write(&other, b"other").unwrap();
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let req = duplicate_fixture(&svc, "checkpointSwap").await;
+    svc.refresh_duplicate(req.clone()).await.unwrap();
+    svc.add_file_tag(&req.path, "favorite").await.unwrap();
+    let job = svc.replace_duplicate(req.clone()).await.unwrap();
+    wait_for_download(&svc, &job.id, "downloading").await;
+    svc.control_download(&job.id, "pause").await.unwrap();
+    wait_for_download(&svc, &job.id, "paused").await;
+    svc.shutdown().await;
+    assert_eq!(std::fs::read(&old).unwrap(), b"keep until done");
+    cfg.tool_env
+        .insert("FAKE_YTDLP_DOWNLOAD_DELAY_MS".into(), "50".into());
+    let next = AppService::new(cfg.clone()).await.unwrap();
+    next.start_background().await.unwrap();
+    let paused = wait_for_download(&next, &job.id, "paused").await;
+    assert_eq!(paused.replace_path, Some(req.path.clone()));
+    next.control_download(&job.id, "resume").await.unwrap();
+    let archived = wait_history(&next, &job.id).await;
+    assert_eq!(archived.status, "done", "{:?}", archived.error);
+    next.shutdown().await;
+    let finished = wait_history(&next, &job.id).await;
+    let final_rel = finished.file_rel.unwrap();
+    assert_eq!(final_rel, req.path);
+    assert_eq!(
+        finished.file_name.as_deref(),
+        Some("Old [checkpointSwap].mp4")
+    );
+    assert_ne!(std::fs::read(&old).unwrap(), b"keep until done");
+    assert!(!cfg
+        .root_dir
+        .join("Downloads/Old [checkpointSwap] (2).mp4")
+        .exists());
+    assert_eq!(std::fs::read(other).unwrap(), b"other");
+    assert_eq!(
+        next.get_file_tags(&final_rel).await.unwrap().tags[0].name,
+        "favorite"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM file_links WHERE file_rel=?")
+            .bind(&req.path)
+            .fetch_one(next.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wait_history(&next, &job.id)
+            .await
+            .replacement_note
+            .as_deref(),
+        Some("已替换旧文件")
+    );
+}
+
+#[tokio::test]
+async fn duplicate_actions_require_a_fresh_report_and_recheck_identity_before_delete() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 700);
+    let old = cfg.root_dir.join("Downloads/Old [update].mp4");
+    std::fs::write(&old, b"v1").unwrap();
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let mut req = duplicate_fixture(&svc, "update").await;
+    let mut bad = req.clone();
+    bad.path = "Downloads/../other.mp4".into();
+    assert!(svc.refresh_duplicate(bad.clone()).await.is_err());
+    assert!(svc.replace_duplicate(bad).await.is_err());
+    std::fs::rename(&old, old.with_extension("bak")).unwrap();
+    std::fs::write(&old, b"v2").unwrap();
+    assert!(matches!(
+        svc.refresh_duplicate(req.clone()).await,
+        Err(CoreError::Duplicate(_))
+    ));
+    match svc.replace_duplicate(req.clone()).await.unwrap_err() {
+        CoreError::Duplicate(r) => req.duplicate_token = r.token,
+        e => panic!("{e}"),
+    }
+    let job = svc.replace_duplicate(req).await.unwrap();
+    std::fs::write(&old, b"changed while in queue").unwrap();
+    assert_eq!(wait_history(&svc, &job.id).await.status, "done");
+    svc.shutdown().await;
+    assert_eq!(std::fs::read(&old).unwrap(), b"changed while in queue");
+    let done = wait_history(&svc, &job.id).await;
+    assert!(cfg.root_dir.join(done.file_rel.unwrap()).exists());
+    assert!(done.replacement_note.unwrap().contains("无法删除"));
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_replacements_leave_the_old_file_and_history_retry_is_explicit() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 400);
+    let old = cfg.root_dir.join("Downloads/Old [fail-download].mp4");
+    std::fs::write(&old, b"safe").unwrap();
+    let svc = AppService::new(cfg).await.unwrap();
+    svc.start_background().await.unwrap();
+    let mut req = duplicate_fixture(&svc, "fail-download").await;
+    let failed = svc.replace_duplicate(req.clone()).await.unwrap();
+    assert_eq!(wait_history(&svc, &failed.id).await.status, "error");
+    assert_eq!(std::fs::read(&old).unwrap(), b"safe");
+    let report = svc
+        .retry_download(
+            &failed.id,
+            RetryDownloadRequest {
+                download_dir: None,
+                fragment_threads: None,
+                duplicate_token: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    let CoreError::Duplicate(report) = report else {
+        panic!("expected duplicate")
+    };
+    req.duplicate_token = report.token;
+    req.history_id = Some(failed.id);
+    req.parse_id = None;
+    svc.refresh_duplicate(req.clone()).await.unwrap();
+    let retry = svc.replace_duplicate(req).await.unwrap();
+    svc.cancel_download(&retry.id).await.unwrap();
+    assert_eq!(wait_history(&svc, &retry.id).await.status, "canceled");
+    assert_eq!(std::fs::read(&old).unwrap(), b"safe");
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn replacement_keeps_the_custom_stem_but_uses_the_new_container() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 40);
+    let old = cfg.root_dir.join("Downloads/演示 [format].webm");
+    std::fs::write(&old, b"old").unwrap();
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    svc.start_background().await.unwrap();
+    let mut req = duplicate_fixture(&svc, "format").await;
+    req.path = "Downloads/演示 [format].webm".into();
+    let job = svc.replace_duplicate(req).await.unwrap();
+    wait_history(&svc, &job.id).await;
+    svc.shutdown().await;
+    let finished = wait_history(&svc, &job.id).await;
+    assert_eq!(
+        finished.file_rel.as_deref(),
+        Some("Downloads/演示 [format].mp4")
+    );
+    assert!(cfg.root_dir.join("Downloads/演示 [format].mp4").exists());
+    assert!(!old.exists());
 }

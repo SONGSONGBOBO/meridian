@@ -228,7 +228,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
           description: next.urls[0] ?? `监听端口 ${next.port}`,
         });
       } else {
-        toast.success('网络共享已关闭', { description: '已恢复仅本机 127.0.0.1 访问' });
+        toast.success('网络共享已关闭', { description: '已切换为仅本机访问，下次启动保持关闭' });
       }
     } catch (error) {
       const message =
@@ -477,7 +477,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                         </StatusPill>
                         <span className="text-[11px] text-muted-foreground">
                           端口 <code className="font-mono">{shareState.port}</code>
-                          {shareState.enabled ? '' : ' · 开启后局域网设备可访问'}
+                          {shareState.enabled ? ' · 启动时自动开启' : ' · 手动关闭后保持关闭'}
                         </span>
                       </div>
                       {shareState.enabled ? (
@@ -546,6 +546,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                         </div>
                       ) : (
                         <div className="space-y-2">
+                          {shareState.error && <p role="alert" className="break-words text-xs text-warning">{shareState.error}</p>}
                           <Button
                             variant="primary"
                             size="sm"
@@ -615,6 +616,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                   <span>
                     解析并发{' '}
                     <span className="tabular-nums text-foreground">{system.parseConcurrency}</span>
+                    ，同站点最多 {Math.min(system.parseSiteConcurrency, system.parseConcurrency)} 条
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>

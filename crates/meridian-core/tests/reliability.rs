@@ -343,7 +343,7 @@ async fn pending_metadata_intent_recovers_after_disk_rename() {
     let svc = open(&temp, "root").await;
     fs::write(svc.root().join("a.txt"), "hello").unwrap();
     svc.add_file_tag("a.txt", "keep").await.unwrap();
-    sqlx::query("INSERT INTO file_operations VALUES('pending',(SELECT id FROM active_root),'a.txt','b.txt')").execute(svc.pool()).await.unwrap();
+    sqlx::query("INSERT INTO file_operations(id,root_id,old_path,new_path) VALUES('pending',(SELECT id FROM active_root),'a.txt','b.txt')").execute(svc.pool()).await.unwrap();
     fs::rename(svc.root().join("a.txt"), svc.root().join("b.txt")).unwrap();
     let next = open(&temp, "root").await;
     next.start_background().await.unwrap();
@@ -445,4 +445,45 @@ async fn legacy_scan_only_database_never_exposes_unknown_old_paths() {
         svc.get_library_item(-1).await,
         Err(CoreError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn interrupted_replacement_repairs_history_and_tags_without_replaying_a_rename() {
+    for already_moved in [false, true] {
+        let temp = TempDir::new().unwrap();
+        let svc = open(&temp, "root").await;
+        let old = "片名.mp4";
+        let new = "片名 (2).mp4";
+        fs::write(svc.root().join(old), b"old").unwrap();
+        fs::write(svc.root().join(new), b"new").unwrap();
+        svc.add_file_tag(new, "kept").await.unwrap();
+        sqlx::query("INSERT INTO download_history (id,url,title,extractor,source_id,format_key,format_label,format_selector,download_dir,status,output_stem,file_name,file_rel,replace_path,created_at,updated_at)
+            VALUES('swap','demo','title','test','1','best','best','best','','done','name',?1,?1,?2,1,1)")
+            .bind(new).bind(old).execute(svc.pool()).await.unwrap();
+        sqlx::query("INSERT INTO file_operations(id,root_id,old_path,new_path,replacement_job_id) VALUES('op',(SELECT id FROM active_root),?,?,'swap')")
+            .bind(new).bind(old).execute(svc.pool()).await.unwrap();
+        if already_moved {
+            fs::rename(svc.root().join(new), svc.root().join(old)).unwrap();
+        }
+        let next = open(&temp, "root").await;
+        next.start_background().await.unwrap();
+        let expected = if already_moved { old } else { new };
+        let item = next.download_history(1).await.unwrap().items.pop().unwrap();
+        assert_eq!(item.file_name.as_deref(), Some(expected));
+        assert_eq!(item.file_rel.as_deref(), Some(expected));
+        assert_eq!(tag(&next, expected).await, ["kept"]);
+        assert_eq!(
+            fs::read(next.root().join(old)).unwrap(),
+            if already_moved { b"new" } else { b"old" }
+        );
+        assert_eq!(next.root().join(new).exists(), !already_moved);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM file_operations")
+                .fetch_one(next.pool())
+                .await
+                .unwrap(),
+            0
+        );
+        next.shutdown().await;
+    }
 }

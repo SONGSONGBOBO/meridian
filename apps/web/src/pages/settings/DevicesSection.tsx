@@ -132,12 +132,14 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
     }
   };
 
-  const updatePermission = async (device: ShareDevice, key: keyof ShareDevice['permissions'], enabled: boolean) => {
+  const updatePermission = async (device: ShareDevice, key: keyof ShareDevice['permissions'] | 'files', enabled: boolean) => {
     if (busyAction) return;
     setBusyAction('permissions');
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const permissions = { ...device.permissions, [key]: enabled };
+      const permissions = key === 'files'
+        ? { ...device.permissions, write: enabled, delete: enabled }
+        : { ...device.permissions, [key]: enabled };
       if (!permissions.write) permissions.delete = false;
       const saved = await invoke<ShareDevice>('set_share_permissions', { id: device.id, permissions });
       setDevices((current) => current.map((item) => item.id === saved.id ? saved : item));
@@ -232,7 +234,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
           description: next.urls[0] ?? `监听端口 ${next.port}`,
         });
       } else {
-        toast.success('网络共享已关闭', { description: '已恢复仅本机 127.0.0.1 访问' });
+        toast.success('网络共享已关闭', { description: '已切换为仅本机访问，下次启动保持关闭' });
       }
     } catch (error) {
       toast.error('切换网络共享失败', { description: errorText(error) });
@@ -307,8 +309,8 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                 </StatusPill>
                 <span className="text-[11px] text-muted-foreground">
                   {shareState?.enabled
-                    ? `监听端口 ${shareState.port} · 可用地址 ${shareUrls.length} 个`
-                    : '开启后手机等设备才能通过局域网访问；设备令牌可提前创建'}
+                    ? `启动时自动开启 · 端口 ${shareState.port} · 可用地址 ${shareUrls.length} 个`
+                    : (shareState?.error || '手动关闭后，下次启动仍保持关闭。开启后可扫码配对。')}
                 </span>
               </div>
               <Button
@@ -583,8 +585,18 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
 
                     <fieldset className="space-y-2 rounded-lg border border-border p-3 text-xs">
                       <legend className="px-1 font-medium">设备权限</legend>
-                      <p className="text-muted-foreground">默认可浏览和读取共享文件。修改后立即生效。</p>
-                      {([['write', '创建、编辑和重命名文件'], ['delete', '删除文件和文件夹'],
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium">
+                          {selectedDevice.permissions.write
+                            ? selectedDevice.permissions.delete ? '文件可增删' : '文件可写入' : '文件只读'}
+                        </span>
+                        <Button size="sm" variant="secondary" disabled={!!busyAction}
+                          onClick={() => void updatePermission(selectedDevice, 'files', !selectedDevice.permissions.delete)}>
+                          {selectedDevice.permissions.delete ? '设为文件只读' : '允许文件增删'}
+                        </Button>
+                      </div>
+                      <p className="leading-relaxed text-muted-foreground">新设备默认只读。允许增删会同时开放上传、编辑、重命名和删除，请仅授权可信设备。</p>
+                      {([['write', '上传、新建、编辑和重命名'], ['delete', '删除文件和文件夹'],
                         ['downloads', '管理解析、下载和历史'], ['clipboard', '读写共享剪贴板']] as const).map(([key, label]) => (
                         <label key={key} className="flex items-center gap-2">
                           <input type="checkbox" checked={selectedDevice.permissions[key]}

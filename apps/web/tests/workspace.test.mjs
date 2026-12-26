@@ -56,3 +56,33 @@ test('a revoked or missing directory must not render cached rows or write contro
     client.clear();
   }
 });
+
+import { explainError, waitSeconds } from '../src/modules/media-vault/downloads/parsePolicy.ts';
+
+test('parse countdown respects the site cooldown and never shows negative seconds', () => {
+  assert.equal(waitSeconds(1000, 2001), 2);
+  assert.equal(waitSeconds(1000, 3000, 31000), 30);
+  assert.equal(waitSeconds(3000, 2000, null), 0);
+  assert.equal(waitSeconds(0), 0);
+});
+
+test('diagnostics distinguish missing helpers from network errors and preserve older errors', () => {
+  assert.equal(explainError('network_timeout')[0], '获取网页超时');
+  assert.equal(explainError(null, 'ERROR: PhantomJS not found')[0], '缺少 PhantomJS');
+  assert.equal(explainError('missing_dependency', 'missing engine')[0], '缺少解析依赖');
+  assert.equal(explainError('unknown-kind')[0], '解析失败');
+});
+
+import { canPause, canResume, hasCheckpoint, isRunning } from '../src/modules/media-vault/downloads/downloadPolicy.ts';
+
+test('download controls distinguish active work, backoff, retained checkpoints and incompatible data', () => {
+  for (const status of ['queued', 'processing', 'verifying', 'resuming', 'downloading', 'retry_wait']) assert.ok(canPause({status}));
+  for (const status of ['paused','interrupted','retry_wait']) {
+    assert.ok(canResume({status}));
+    assert.ok(!isRunning({status}));
+    assert.ok(hasCheckpoint({status, engine:'yt-dlp', downloadedBytes:123}));
+  }
+  for (const status of ['restart_required', 'canceled', 'done', 'pausing']) assert.ok(!canResume({status}));
+  assert.ok(!hasCheckpoint({status:'paused',engine:'lux',downloadedBytes:100}));
+  assert.ok(!hasCheckpoint({status:'paused',engine:'yt-dlp',downloadedBytes:0}));
+});

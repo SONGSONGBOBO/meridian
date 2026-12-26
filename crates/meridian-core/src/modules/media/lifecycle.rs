@@ -18,12 +18,10 @@ impl AppService {
     }
 
     fn launch_workers(&self, lease: File) -> Workers {
-        let mut tasks = Vec::new();
-        for worker_id in 0..self.inner.config.parse_concurrency.clamp(1, 3) {
-            let service = self.clone();
-            tasks.push(tokio::spawn(service.parse_worker_loop(worker_id)));
-        }
-        tasks.push(tokio::spawn(self.clone().download_scheduler_loop()));
+        let tasks = vec![
+            tokio::spawn(self.clone().parse_scheduler_loop()),
+            tokio::spawn(self.clone().download_scheduler_loop()),
+        ];
         self.publish("refresh");
         Workers { lease, tasks }
     }
@@ -71,8 +69,9 @@ impl AppService {
             if old.is_none() || new.is_some() || next.inner.shutdown.is_cancelled() {
                 return Err("无法移交后台任务".into());
             }
-            let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM download_jobs)
-                OR EXISTS(SELECT 1 FROM parse_items WHERE archived_at IS NULL AND status IN ('queued','parsing'))")
+            let control = self.inner.download_control.lock().await;
+            let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM download_jobs WHERE (transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root)) AND status NOT IN ('paused','interrupted','restart_required'))
+                OR EXISTS(SELECT 1 FROM parse_items WHERE archived_at IS NULL AND status IN ('queued','parsing','retry_wait'))")
                 .fetch_one(&self.inner.pool).await.map_err(|e|e.to_string())?;
             if busy {
                 return Err("请先等待解析和下载完成，或取消任务后再切换共享目录".into());
@@ -92,6 +91,11 @@ impl AppService {
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = current;
             *next.inner.clipboard_config.write().await = None;
+            *next
+                .inner
+                .parse_settings
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = self.parser_options();
             next.inner.library_dirty.store(true, Ordering::Release);
             next.repair_file_operations()
                 .await
@@ -104,8 +108,10 @@ impl AppService {
                 self.inner.download_queue_seq.load(Ordering::SeqCst),
                 Ordering::SeqCst,
             );
+            next.recover_transfers().await.map_err(|e| e.to_string())?;
             persist()?;
             self.inner.shutdown.cancel();
+            drop(control);
             let workers = old.take().expect("checked while locked");
             for task in workers.tasks {
                 let _ = task.await;

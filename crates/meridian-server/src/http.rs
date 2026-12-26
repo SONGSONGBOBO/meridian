@@ -124,12 +124,33 @@ pub fn build_router(
             "/api/parse-items/clear-finished",
             post(parse::clear_finished_parses),
         )
+        .route("/api/parse-items/{id}/attempts", get(parse::attempts))
         .route("/api/parse-items/{id}/retry", post(parse::retry_parse))
         .route("/api/parse-items/{id}/cancel", post(parse::cancel_parse))
         .route("/api/parse-items/{id}", delete(parse::remove_parse))
         .route("/api/downloads", get(downloads::list_downloads))
+        .route(
+            "/api/downloads/policy",
+            get(downloads::policy).put(downloads::save_policy),
+        )
+        .route(
+            "/api/downloads/storage",
+            get(downloads::storage).delete(downloads::clean_storage),
+        )
+        .route(
+            "/api/downloads/{id}/control/{action}",
+            post(downloads::control),
+        )
         .route("/api/downloads/check", post(downloads::check_duplicates))
         .route("/api/downloads/start", post(downloads::start_download))
+        .route(
+            "/api/downloads/duplicates/refresh",
+            post(downloads::refresh_duplicate),
+        )
+        .route(
+            "/api/downloads/duplicates/replace",
+            post(downloads::replace_duplicate),
+        )
         .route(
             "/api/downloads/{id}/cancel",
             post(downloads::cancel_download),

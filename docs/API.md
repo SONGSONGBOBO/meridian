@@ -29,12 +29,12 @@
 
 ## 工作区与设备权限
 
-**写入前置条件** 先从 `GET /api/system` 取得 `workspaceId`。对 `/api/files` 及其子路由的写操作、手动扫描、开始下载及重试下载，请加请求头 `X-Meridian-Workspace`，值为打开页面时取得的标识。标识缺失或工作区已变更时返回 409 和 `workspace_changed`。主机重启或切换目录后需重新获取列表并由用户确认操作，不应自动重试旧写入。桌面 LAN 监听器的回环连接也按远程范围处理。
+**写入前置条件** 先从 `GET /api/system` 取得 `workspaceId`。对 `/api/files` 及其子路由的写操作、手动扫描、开始下载、重试、处理重复文件、取消、控制任务、保存下载策略及清理缓存，请加请求头 `X-Meridian-Workspace`，值为打开页面时取得的标识。标识缺失或工作区已变更时返回 409 和 `workspace_changed`。主机重启或切换目录后需重新获取列表并由用户确认操作，不应自动重试旧写入。桌面 LAN 监听器的回环连接也按远程范围处理。
 
 主共享目录下的 `@root` 与 `@locations` 保留给虚拟位置，禁止用它们创建或替换普通条目。原有同名目录通过本机绝对路径读取。
 
 
-设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理与 PATCH 设置要求本机访问。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
+设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，主机可以一键为选中设备设置文件增删权限，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理与 PATCH 设置要求本机访问。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
 
 `GET /api/files` 支持 `limit`（1–500）与 `offset`。省略 limit 保持全量兼容。返回 total 为原目录数，matched 为筛选后条目数。请求 `navigation=true` 才附加同一排序和筛选下的 previewPaths。资料库 `overview=true` 只返回总数和分类等统计，不展开本地文件。
 
@@ -43,7 +43,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查（无需令牌）：`{status,name,version}` |
-| GET | `/api/system` | 版本、OS / 架构、主共享根 / 数据目录、解析并发、默认下载设置、工具状态 `{ytDlp,ffmpeg,ffprobe,lux,youGet,plugins:{dir,dirs,plugins}}`、额外远程可访问路径 `remoteRoots:[{id,name,path}]`、当前请求是否本机 `localAccess`、服务端 `{host,port,lanUrls,tokenRequired}` |
+| GET | `/api/system` | 版本、OS / 架构、主共享根 / 数据目录、解析并发、默认下载设置、工具状态 `{ytDlp,ffmpeg,ffprobe,lux,youGet,phantomJs,plugins:{dir,dirs,plugins}}`、额外远程可访问路径 `remoteRoots:[{id,name,path}]`、当前请求是否本机 `localAccess`、服务端 `{host,port,lanUrls,tokenRequired}` |
 | POST | `/api/tools/detect` | 重新扫描工具路径（显式配置、环境变量、`<data-dir>/tools/bin`、资源目录、PATH、WinGet）并探测 yt-dlp / ffmpeg / ffprobe / lux / you-get 版本与插件目录；返回最新 `ToolsInfo` 并立即更新运行时（后续解析/下载使用新工具）。需要请求头令牌。 |
 | POST | `/api/tools/install` | body `{tool}`，`tool` ∈ `yt-dlp` / `ffmpeg`（也接受 `ytdlp` / `ffprobe` / `ffmpeg+ffprobe`，后三者下载 ffmpeg+ffprobe 压缩包）；下载并安装到 `<data-dir>/tools/bin`，立即启用并返回更新后的 `ToolsInfo`。可用 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖下载地址。需要请求头令牌。 |
 
@@ -80,22 +80,41 @@
 
 ## 解析队列
 
+### 解析参数
+
+`GET /api/system`、`GET /api/settings` 及 `PATCH /api/settings` 使用下列顶层字段。只有主机能修改，支持部分更新，越界返回 400。
+
+| 字段 | 默认 | 取值 |
+| --- | --- | --- |
+| `parseConcurrency` | 3 | 整数 1–8 |
+| `parseSiteConcurrency` | 2 | 整数 1–4 |
+| `parseSocketTimeoutSecs` | 30 | yt-dlp 网络超时 10–90 秒 |
+| `parseTimeoutSecs` | 90 | 从首次领取至最后一次尝试的总预算 30–300 秒 |
+| `parseRetries` | 2 | 0–3 次，首次调用不计入 |
+| `parseRetryDelaysSecs` | [2,5,10] | 三个整数，每项 1–60 秒 |
+| `parseHistoryLimit` | 0 | 每条解析任务保留最近 1–200 条已结束的引擎调用，0 表示不限。调小会清理旧记录 |
+
+网络、DNS、连接失败可自动重试。遇到限流，同站点暂停至少 30 秒。若剩余预算不足以再次尝试，直接结束。调低并发不取消活跃任务。调低自动重试次数时，已用完次数的等待任务停止重试。每个新任务在首次领取时确定总预算。手动重试保留历史并分配新队列号。
+
+### 队列接口
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/parse-items` | 当前未归档解析列表：`{items:[ParseItem], counts:{parsing,queued,ready,ended}}`；排序：parsing → queued（FIFO，带 `position` 1..n）→ 已结束（最近完成在前） |
-| POST | `/api/parse-items` | body `{urls:[...]}` 或 `{url:"..."}`（HTTP/HTTPS）；返回入队 / 复用后的 `ParseItem[]`。已存在未归档且 queued/parsing/ready 的链接直接复用；失败 / 取消的链接重置回队尾；一次最多 30 条 |
-| POST | `/api/parse-items/{id}/retry` | 只允许未归档的 error/canceled → 重新排队（队尾） |
-| POST | `/api/parse-items/{id}/cancel` | 只允许 queued/parsing → canceled；解析中会发送取消信号 |
+| GET | `/api/parse-items` | 当前未归档解析列表：`{items:[ParseItem], counts:{parsing,queued,retryWait,ready,failed,ended}}`；排序：parsing → queued（带 `position` 1..n）→ retry_wait → 已结束（最近完成在前） |
+| POST | `/api/parse-items` | body `{urls:[...]}` 或 `{url:"..."}`（HTTP/HTTPS）；返回入队 / 复用后的 `ParseItem[]`。已存在未归档且 queued/parsing/retry_wait/ready 的链接直接复用；失败 / 取消的链接重置回队尾；一次最多 30 条 |
+| GET | `/api/parse-items/{id}/attempts` | 按时间倒序返回调用记录数组，每项包括 id、queueSeq、attempt、engine、version、status、errorKind、error、startedAt、finishedAt。设备令牌需下载权限，已删除记录返回 404 |
+| POST | `/api/parse-items/{id}/retry` | 只允许未归档的 error/canceled/retry_wait → 重新排队（队尾） |
+| POST | `/api/parse-items/{id}/cancel` | 只允许 queued/parsing/retry_wait → canceled；解析中会发送取消信号 |
 | DELETE | `/api/parse-items/{id}` | 非解析中的当前记录可移除；返回 204。videos 档案保留 |
 | POST | `/api/parse-items/clear-finished` | 删除当前列表中 ready/error/canceled 的记录；返回 `{removed}` |
 
-`ParseItem`：`{id,url,status,error,videoId,queueSeq,position,createdAt,startedAt,finishedAt,updatedAt,info}`。`info` 为 `ParsedInfo | null`。
+`ParseItem`：`{id,url,site,status,error,errorKind,attempt,parseEngine,retryAt,sitePausedUntil,deadlineAt,videoId,queueSeq,position,createdAt,startedAt,finishedAt,updatedAt,info}`。`info` 为 `ParsedInfo | null`。
 
 `ParsedInfo`：`{title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,uploadDate,viewCount,description,isLive,webpageUrl,formats:[FormatOption],suggestedStem,engine}`。`engine` ∈ `yt-dlp` / `lux` / `you-get`（缺省 `yt-dlp`，旧数据反序列化保持兼容）。
 
 `FormatOption`：`{key,label,detail,selector,mergeExt,ext,kind,height,fps,filesize,needsMerge}`。yt-dlp 结果默认三个预设：`best-mp4`、`best`、`best-audio`，加最多 4 个来源候选格式（`format-N`）；Lux / You-Get 结果为规范化后的最多 8 个流格式（`lux-*` / `you-get-*`，`selector` 为对应引擎的流 ID，You-Get 默认流为空字符串）。
 
-**解析回退顺序**：先调用 yt-dlp（带 `--plugin-dirs`）；若失败或未安装，依次尝试已配置/已发现的 `lux -j URL` 与 `you-get --json URL`。若所有可用引擎都失败，错误信息保留主引擎错误（单引擎时原样返回，多个引擎时按 `引擎: 错误` 拼接）。解析超时与取消同样作用于备用引擎进程树。
+**解析回退与诊断** 优先 yt-dlp。未安装或无法识别链接时可尝试 Lux 和 You-Get。错误类型包括 `network_timeout`、`dns_error`、`connection_failed`、`rate_limited`、`missing_dependency`、`authentication_required`、`unsupported_url`、`media_unavailable`、`extractor_error`、`process_timeout`、`interrupted` 和 `internal_error`。当前结果展示最后一个引擎的错误，历史调用可在诊断接口查看。时间字段均为 Unix 毫秒。
 
 ## 下载与查重
 
@@ -103,17 +122,37 @@
 | --- | --- | --- |
 | GET | `/api/downloads` | 当前未结束任务：`{items:[DownloadTask]}`（活跃优先，其后 queued 按单调 `queue_seq` FIFO；同毫秒提交顺序稳定） |
 | POST | `/api/downloads/check` | body `{parseId,formatKey?,downloadDir}` → `DuplicateReport`。只读，不创建目录；`downloadDir` 可为 `""`（共享根）或任意深度相对路径；已归档但仍有 info 的解析也可查（用于过渡态） |
+| POST | `/api/downloads/duplicates/refresh` | 为命中的单个磁盘文件补齐资料库关联，返回 `{videoId}`。设备令牌需下载及写入权限 |
+| POST | `/api/downloads/duplicates/replace` | 下载后替换选中的单个磁盘文件，返回 `DownloadTask`。设备令牌需下载、写入和删除权限 |
 | POST | `/api/downloads/start` | body `{parseId,formatKey?,downloadDir,fragmentThreads?,duplicateToken?}`。`downloadDir` 可为 `""`（共享根）或深层相对路径（无 8 层限制，层级在下载时按需创建）。成功返回 `DownloadTask`（queued，入队分配单调队列序号）。若报告非空且 `duplicateToken` 不等于当前 token → `409 duplicate_detected`，`details` 是新报告。会校验目录、在需要时创建目录、查重、事务创建 job 并归档解析快照 |
-| POST | `/api/downloads/{id}/cancel` | 取消 queued / downloading / processing / verifying；返回状态为 canceled 的 `DownloadTask` 或 409（已结束）。终止整个 yt-dlp 子进程树；已取消状态不会被稍后到达的 done/error 归档覆盖 |
+| POST | `/api/downloads/{id}/cancel` | 取消未结束的下载并删除断点；返回状态为 canceled 的 `DownloadTask` 或 409（已结束）。终止整个 yt-dlp 子进程树；已取消状态不会被稍后到达的 done/error 归档覆盖 |
 | POST | `/api/downloads/{id}/retry` | `{id}` 是历史下载记录 id；仅 error/canceled 可重试。body `{downloadDir?,fragmentThreads?,duplicateToken?}`；目录规则同上（`""` 为根）；新任务排到下载队尾；返回新 `DownloadTask`；可能 409 duplicate_detected；不改动旧历史记录 |
+| POST | `/api/downloads/{id}/control/{action}` | action 可用 `pause`、`resume`、`restart`、`remove`。返回任务快照。暂停中的任务先变为 pausing，停止写入后变为 paused。resume 允许 paused、interrupted 和 retry_wait。restart 也接受 restart_required，先删除原断点。remove 可删除排队或已停止的任务及其断点。状态冲突返回 409 |
+| GET / PUT | `/api/downloads/policy` | 限本机。读取或整体替换下载恢复策略，返回保存的对象。建议先 GET 再修改并 PUT |
+| GET / DELETE | `/api/downloads/storage` | 限本机。查询用量或清理本工作区没有活动记录的缓存。返回 `{activeBytes,orphanBytes,orphanCount,removedBytes}` |
 
-下载按解析结果的 `engine` 分派：yt-dlp 写到保存目录下的任务私有暂存名 `.meridian-tmp-{jobId}.%(ext)s`；Lux / You-Get 下载到保存目录下的任务私有临时目录 `.meridian-tmp-{jobId}.dir/`（`lux -o ... -O ... -f <selector>` / `you-get -o ... -O ... --no-caption -F <selector>`），完成后取产物并走统一的重封装、校验与重命名流程。最终名按 `作者 - 标题 [来源ID].扩展名` 计算；若同名文件已存在（例如保留的坏成品或确认重复后的旧文件），旧文件保持不变，新文件依次使用 ` (2)`、` (3)` 等后缀。取消或失败会清理本任务暂存文件/目录（并终止对应引擎进程树）；完整性失败的成品会以最终名保留供排查并记入历史 `error`。备用引擎通常会自行调用 ffmpeg 合并多段/音视频，Meridian 会把已解析到的 ffmpeg 所在目录前置到子进程 PATH。
+两个重复文件接口使用相同请求体，必须包含 `X-Meridian-Workspace`。新解析传入 `parseId` 及查重时的 `formatKey`，历史重试传入 `historyId`，两个 ID 只能提供一个。其余字段为 `downloadDir`、可选的 `fragmentThreads`、查重报告的 `duplicateToken` 与选中文件的相对 `path`。服务器重新查重，不接受队列项或报告之外的路径。若令牌失效，重新核对返回的 409 报告后再选择文件。替换后从历史记录的 `replacementNote` 读取实际结果。
+
+恢复策略默认值如下。
+
+```json
+{
+  "resumeEnabled": true, "restoreOnLaunch": true, "keepOnExit": true,
+  "maxRetries": 5, "retryDelays": [5,15,30,60,120], "fragmentRetries": 10,
+  "socketTimeoutSecs": 30, "refreshExpired": true, "verifyIntegrity": true,
+  "restartInvalid": false, "orphanDays": 30
+}
+```
+
+任务重试 0–20 次，分片重试 0–50 次，超时 10–120 秒。每次延迟 1–3600 秒，第五次以后沿用第五项。保留期限 0–3650 天，0 表示不自动清理。修改设置不会打断已经启动的下载进程。keepOnExit 仅决定正常退出时是否保留正在传输的进度。
+
+下载在共享根目录下的 `.meridian-downloads/{id}` 暂存。暂停、网络失败和重启保留可恢复数据。取消、从头下载和移除会删除断点。校验失败的成品保留并记入历史 error，再次下载时不会被复用。同名成品自动追加数字后缀。Lux 和 You-Get 重新开始传输。
 
 `DuplicateReport`：`{items:[DuplicateItem],token,highestConfidence,checkedFiles,probeAvailable}`。
 
 `DuplicateItem`：`{kind:"file"|"queue",confidence:"high"|"medium"|"low",reasonCode,reason,fileName,path,jobId,title,sizeBytes,durationSecs,expectedDurationSecs,width,height,videoCodec,audioCodec,modifiedAt}`。
 
-`DownloadTask`：`{id,parseId,videoId,url,title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,formatKey,formatLabel,formatSelector,mergeExt,engine,downloadDir,status,error,downloadedBytes,totalBytes,speedBps,etaSecs,fragmentThreads,outputStem,pageUrl,fileName,fileRel,fileSize,createdAt,startedAt,updatedAt,finishedAt,archivedAt}`。`engine` ∈ `yt-dlp` / `lux` / `you-get`（缺省 `yt-dlp`）；当前任务 status ∈ `queued,downloading,processing,verifying`；历史 ∈ `done,error,canceled`。
+`DownloadTask`：`{id,parseId,videoId,url,title,uploader,extractor,sourceId,thumbnailUrl,durationSecs,formatKey,formatLabel,formatSelector,mergeExt,engine,downloadDir,status,error,replacePath,replacementNote,retryCount,retryAt,downloadedBytes,totalBytes,speedBps,etaSecs,fragmentThreads,outputStem,pageUrl,fileName,fileRel,fileSize,createdAt,startedAt,updatedAt,finishedAt,archivedAt}`。`engine` ∈ `yt-dlp` / `lux` / `you-get`（缺省 `yt-dlp`）；当前任务 status ∈ `queued,resuming,downloading,processing,verifying,pausing,paused,retry_wait,interrupted,restart_required`；历史 ∈ `done,error,canceled`。
 
 ## 剪贴板
 

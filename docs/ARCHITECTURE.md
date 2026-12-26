@@ -40,7 +40,11 @@ crates/
         parse.rs    yt-dlp / Lux / You-Get 元数据 → ParsedInfo（含 engine）/ 格式选项 / 文件名
         downloads.rs 解析/下载入队、查重、开始/重试/取消、历史分页
         duplicates.rs 查重规则、确认令牌、文件扫描、有界 LRU probe 缓存
-        workers.rs  解析/下载 worker（含多引擎回退与分派）、调度器、取消、归档、重启恢复
+        workers.rs  下载调度、合并、校验和归档
+        transfers.rs  暂停、重试策略和任务恢复
+        checkpoints.rs  暂存目录、断点校验和缓存清理
+        parse_scheduler.rs  解析调度、站点名额、重试、引擎回退与总预算
+        parse_diagnostics.rs  解析错误分类与逐次诊断记录
         library.rs  媒体档案查询、关联本地文件检查与共享目录扫描索引
         service.rs  概览与近 7 天活动
     service.rs      AppService 薄门面（保留现有公开方法签名）
@@ -69,7 +73,7 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 | --- | --- | --- |
 | `videos` | 长期媒体档案 | `UNIQUE(extractor, source_id)`；标题、作者、时长、上传日期、观看数、完整简介、页面地址、封面、`metadata_json`、`formats_count`、`parsed_count`、`first_seen_at`、`last_parsed_at`；作者 / 来源 / 日期 / 最近解析均建索引 |
 | `parse_items` | 当前解析队列 + 历史解析 | `id`、`url`、`status`、`error`、`video_id`、`info_json`（紧凑 `ParsedInfo`）、`queue_seq`、时间戳、`archived_at`、`download_job_id`；`archived_at IS NULL` 表示当前列表 |
-| `download_jobs` | 未结束的下载任务 | 与历史同构的 32 列 + `queue_seq`（单调队列序号）；状态 `queued / downloading / processing / verifying`；包含进度字段、格式、目录、分片线程、输出 stem、`file_*`；索引 `(status, queue_seq)` |
+| `download_jobs` | 当前下载任务 | 记录单调序号 `queue_seq`、原目录 `transfer_root`、进度、`retry_count`、`retry_at` 以及发布前写入的目标路径、文件长度和校验结果 |
 | `download_history` | 终态下载归档 | 状态 `done / error / canceled`；`file_name / file_rel / file_size`、`error`、`finished_at`、`archived_at`；历史解析通过 `download_job_id` 左连接读取关联状态 |
 | `tags` / `file_tags` | 标签字典与文件标签 | `tags.key UNIQUE`（规范化小写）；`file_tags PK(file_key, tag_id)`；`file_rel` 保存展示路径；移除最后一个引用后删除字典项 |
 | `video_tags` | 预留的视频档案标签 | 与原会话设计一致，本期没有管理界面 |
@@ -99,6 +103,7 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 ```text
 parse_items(archived_at IS NULL):
   queued ──claim──▶ parsing ──ok──▶ ready
+    │                 ├─transient─▶ retry_wait ──到期重新领取──▶ parsing
     │                 ├─err/timeout─▶ error
     │                 └─cancel─────▶ canceled
     ├─cancel/remove──▶ canceled / 删除
@@ -107,10 +112,12 @@ parse_items(archived_at IS NULL):
   ready ──start_download(成功)──▶ archived_at 非空，进入历史解析
 
 download_jobs:
-  queued ──claim──▶ downloading ──yt-dlp finished──▶ processing ──进程退出 0──▶ verifying ──▶ 归档 done / error
-    │                    │                               │
-    └─cancel─────────────┴───────────────────────────────┴──▶ 归档 canceled
-  任一阶段失败（退出码非 0、超时、找不到产物、不完整）──▶ 归档 error
+  queued → resuming / downloading → processing → verifying → 归档 done / error
+  运行中 → pausing → paused → queued
+  暂时失败 → retry_wait → 到期领取或手动继续
+  重试用尽或需要确认 → interrupted → 手动继续
+  断点不兼容 → restart_required → 从头下载或移除
+  取消 → 归档 canceled
 ```
 
 `download_history` 中的 `id` 与原 job id 相同，所以历史解析的 `download_job_id` 不需要改写。
@@ -119,28 +126,27 @@ download_jobs:
 
 ### 解析队列
 
-- 启动 `parse_concurrency`（1–3，默认 1）个 worker；`queue_seq` 由进程内原子计数器分配（启动时从 `MAX(queue_seq)` 恢复），确保 FIFO 与唯一。
-- 启动关键路径只做路径解析与快速工具可用性判断；`yt-dlp/ffmpeg/ffprobe --version` 在后台探测，完成后更新 `tool_info` 并发布 `settings` 事件，不阻塞窗口/HTTP 服务就绪；Windows 上媒体工具与探测子进程统一 `CREATE_NO_WINDOW`，桌面 GUI 不会弹出 cmd 窗口。
-- worker 通过单条 `UPDATE … WHERE id = (SELECT … LIMIT 1) AND status='queued' RETURNING id` 原子领取任务，多个 worker 不会重复领取。
-- `yt-dlp --dump-single-json --no-playlist --no-warnings --skip-download --socket-timeout 15 --extractor-retries 1`；每条默认 60 秒超时；stdout/stderr 并行读取避免管道阻塞；超时或取消调用 `tools::kill_process_tree` 终止整个子进程树并回收（Windows `taskkill /PID … /T /F`；Unix 为 yt-dlp 建独立进程组后 `kill -KILL -<pgid>`）。
-- 取消解析时先把行标为 `canceled` 并触发 `CancellationToken`；worker 的最终写入带 `WHERE status='parsing'` 守卫，不会覆盖取消。
-- 启动恢复：上次遗留的 `parsing` 行标为 `error`，提示「服务重启，解析被中断，请点击重试」；`queued` 行自动被新 worker 领取。
+- 每个数据库所有者启动一个调度循环，Tokio JoinSet 按当前可用名额并行执行解析进程。全局并发默认 3，可设 1–8。同站点默认 2，可设 1–4。通过公共后缀列表计算可注册域名，IP 地址独立分组。按 queue_seq 选择最早满足条件的任务，已达站点上限的任务不会阻塞其他站点。
+- 解析配置保存于 SQLite 的 `settings.parse_settings`。提交后刷新内存快照、唤醒调度并发出 settings 事件。调低并发仅暂停领取，桌面切换工作区移交同一份最新配置。
+- 领取时校验 id、入队序号和状态。任务完成与取消均受事务保护，旧进程无法覆盖重新排队的同一任务。取消、超时会回收子进程树，单条总超时从首次领取开始，默认 90 秒，所有引擎与退避共用。yt-dlp 网络超时默认 30 秒，内部请求重试由应用层的分类重试策略接管。
+- `retry_wait` 记录下次可执行时间，不占并发。HTTP 429 记录站点暂停时间。重启时保留队列与退避时间，未完成的解析和调用记录标为中断。手动重试开启新轮次。切根检查也覆盖等待重试中的任务。
+- 媒体工具版本在后台探测，设置页另行显示 PATH 中可选的 PhantomJS。诊断逐次保存到 `parse_attempts`，删掉解析记录时级联删除。升级旧库只保留仍有实际时间和错误信息的旧失败快照。
 
 ### 下载队列
 
 - 单调度循环维护 `JoinSet`；每次填充空槽前读取最新 `max_concurrent_downloads`，所以设置修改立即生效。
 - 入队（开始 / 重试）在创建任务事务前分配进程内单调 `queue_seq`（启动时从 `MAX(download_jobs.queue_seq)` 恢复），随 job 一起写入；同毫秒提交也按提交顺序稳定。
-- 领取是单条原子 `UPDATE … WHERE id = (SELECT id FROM download_jobs WHERE status='queued' ORDER BY queue_seq ASC, created_at ASC, id ASC LIMIT 1) AND status='queued' RETURNING id`；列表展示同样先活跃后按 `queue_seq`；worker 注册取消令牌后再次确认任务存在，关闭「刚领取即取消」竞态。
+- 领取通过原子 UPDATE 选择当前共享目录下排队或到达重试时间的任务。领取并登记令牌、暂停、继续、取消及提交成品共用 `download_control` 互斥锁，网络传输和完整性扫描在锁外执行。
 - 保存目录允许 `""`（共享根目录本身）和任意深度相对路径：不再有 8 层限制；仍校验总长度 ≤4096、单段 ≤255、`..`、绝对路径、盘符/冒号、控制字符与 Windows 保留名/结尾点空格。下载 worker 在空目录时直接以共享根为 `dir_abs`，非空时按组件创建目录并复查 canonical 边界。
-- 取消协议：
-  1. 先把行状态更新为 `canceled`；
-  2. **更新后**再读取消令牌表——存在则 `cancel()`，由 worker 杀进程并归档；不存在则说明 worker 尚未接管，由取消接口直接归档（稍后启动的 worker 因行已消失而退出）。
-  3. 这套「先更新 DB，再读令牌；worker 先注册令牌，再检查 DB」的对称顺序保证取消不会出现无人归档或后台继续下载的漏网情况；worker 收到信号后用 `kill_process_tree` 结束 yt-dlp 与 ffmpeg 后代、等待读取任务结束，再归档。
+- 暂停时先写 pausing，取消时先写 canceled。结束进程树后，worker 再决定保留断点还是归档并清理。进度写入只接受仍在运行的状态。Windows 把下载进程放进带 KILL_ON_JOB_CLOSE 的 Job Object，异常退出也会终止其子进程。
+- 新任务使用原任务 ID 作为持续传输标识，写入共享根下的 `.meridian-downloads/{id}`。暂存目录检查所有权和真实路径，统计和清理只处理本数据目录创建的任务。自动清理以目录修改时间为准。
+- 重新获取 yt-dlp 选中格式的元数据，比较来源 ID、提取器以及流和分片信息的摘要。HTTP 对比断点前最多 8192 字节，HLS 对比去掉临时参数的点播清单，分片下载验证 .ytdl 和 .part。检查通过后从标准输入传入新元数据，使用 --continue、--part 和原生分片下载器。断点检查是兼容性判断，不保证源站内容完全相同。
+- 网络故障按下载策略安排下一次尝试，不占下载名额。HTTP 429 至少等 30 秒。到达上限后保留任务供人工处理。手动继续重置重试次数。
 - 任务进度由 `--progress-template` 输出 `__MERIDIAN_P__|status|downloaded|total|total_estimate|speed|eta`，约每 450ms 批量落库并发布 SSE；yt-dlp `finished`（downloading 阶段结束，可能进入合并）→ 阶段切 `processing`；进程退出 0 → `verifying`。最终文件由 `--print after_move:filepath` 提供，丢失时按输出 stem 扫描最新非临时产物兜底。
-- 输出隔离与文件名：目标 stem 由 `build_output_stem` 生成（清洗非法字符并做 UTF-8 字节截断：作者 48、标题 120、来源 ID 64，末尾 `…`）；传给 yt-dlp 的模板始终是任务私有暂存 `.meridian-tmp-{job.id}.%(ext)s`（`%` 转义为 `%%`），因此 yt-dlp 不会跳过/复用已有成品。进程正常结束并完成校验判定后，把暂存文件以 `hard_link`（不覆盖；文件系统不支持则 `rename`）移到目标名；目标已存在时依次尝试 ` (2)`、` (3)`…，保留旧文件。取消或进程失败由外层清理本任务暂存文件。
+- 输出隔离与文件名：目标 stem 由 `build_output_stem` 生成（清洗非法字符并做 UTF-8 字节截断：作者 48、标题 120、来源 ID 64，末尾 `…`）；传给 yt-dlp 的模板始终是任务私有暂存 `.meridian-tmp-{job.id}.%(ext)s`（`%` 转义为 `%%`），因此 yt-dlp 不会跳过/复用已有成品。进程正常结束并完成校验判定后，把暂存文件以 `hard_link`（不覆盖；文件系统不支持则 `rename`）移到目标名；目标已存在时依次尝试 ` (2)`、` (3)`…，保留旧文件。暂存文件在成功归档或显式放弃断点后清理。
 - 分片 MP4 规范化：HLS/DASH 片段经 `-c copy` 合并后可能保留 `moof` 分片结构，部分播放器会显示错误时长或拖动到后半段卡死。worker 在定位暂存成品后、完整性扫描前检测顶层 `moof` box（`is_fragmented_mp4`）；若为 `.mp4/.m4v/.mov` 则用 ffmpeg `-c copy -movflags +faststart -f mp4` 无转码重封装（隐藏控制台、支持取消/超时、先写 `.remux.mp4` 校验非分片且非空后再安全替换，失败则保留原文件并记录 warning）。普通标准 MP4 不触发生成额外开销。
 - 归档：`archive_job` 在 `BEGIN IMMEDIATE` 事务中复制到历史、删除活动行、写 `file_links`（仅 done）。若活动行已被取消请求置为 `canceled`，迟到的 done/error 归档返回 `false`，由取消路径归档为 canceled。归档失败最多 5 次指数退避并记录 error 日志；持续数据库不可用仍依赖重启恢复回收活动行。
-- 启动恢复：所有 leftover `download_jobs` 行被归档为 `error`（「服务重启，下载被中断，请重试」）；未完成任务不自动续传。
+- 启动仅恢复原共享目录的任务。保留处于暂停或等待用户选择的状态和未到期的重试时间。已下载的文件根据 `.ready` 重新校验。若程序在发布到归档之间中止，通过发布记录及文件长度补归档。旧版任务没有可靠的目录标识，按中断归档。
 
 ## 5. 重复下载检测
 
@@ -160,16 +166,22 @@ download_jobs:
 
 ### 确认令牌
 
-`SHA-256("meridian-duplicate-v1\n" + identity(source_id, extractor, title, uploader, url, duration) + dir + format.key + 排序后的重复项签名)`。重复项签名包含类型、级别、原因码、文件名 / job id、大小、路径、实际时长。任何变化（新重复文件、队列任务状态变化导致签名变化、目录 / 格式变化）都会得到不同令牌，旧确认被服务端拒绝并返回最新报告（409）。
+`SHA-256("meridian-duplicate-v2\n" + identity(source_id, extractor, title, uploader, url, duration) + dir + format.key + 排序后的重复项签名)`。重复项签名包含类型、级别、原因码、文件名 / job id、大小、路径、实际时长、修改时间和文件身份摘要。任何变化（新重复文件、队列任务状态变化导致签名变化、目录 / 格式变化）都会得到不同令牌，旧确认被服务端拒绝并返回最新报告（409）。
 
 `/api/downloads/start` 在 `start_lock` 互斥下重新取解析行、创建目录、查重、校验令牌、创建 job、归档解析，全部在一个数据库事务中提交。`/api/downloads/check` 也允许对已归档但仍有 `info_json` 的解析行做只读检查，避免界面刚提交下载、列表尚未刷新时产生无意义的 404。
 
+### 重复文件操作
+
+`duplicate_actions.rs` 按查重报告中的文件处理。刷新时使用解析快照或重试任务元数据，按来源定位或补建 `videos`，更新原共享目录下的 `file_links`，移除重复的扫描项并通知文件列表及资料库。该操作不写媒体内容，不消费解析记录。
+
+替换将路径和文件版本写入任务。版本包含长度、修改时间及平台文件标识。先独立保存并归档新成品，再在文件互斥锁内复核新旧文件并复制标签。同格式以单次重命名覆盖所选路径，在同一事务内修正历史名称、路径、标签和资料库关联。`file_operations.replacement_job_id` 用于重启后补记已完成的重命名。当新旧文件都还存在时不重放覆盖。跨格式则保留原名主体，使用成品扩展名，完成后仅删除选中的原件。若清理失败或应用在提交时崩溃，启动时不会凭历史记录补删文件。状态说明保存在 `replacement_note`。
+
 ## 6. 完整性校验
 
-- 仅当任务有已知 `duration_secs > 0` 且 ffmpeg 可用时执行；直播 / 时长未知 / 工具缺失时跳过（不阻塞正常下载）。
+- 普通下载仅当任务有已知 `duration_secs > 0` 且 ffmpeg 可用时执行；直播 / 时长未知 / 工具缺失时跳过（不阻塞正常下载）。
 - 方式：`ffmpeg -hide_banner -loglevel error -nostdin -progress pipe:1 -i <file> -map 0 -c copy -f null -`，无转码、不解码帧，读取 demux 到的最大 `out_time_us`。这能发现「容器头声称 30:52、实际可读数据只有 24:06」的截断文件，而不是只信 `format.duration`。
 - 失败策略：`actual + max(3s, expected × 2%) < expected` 判为不完整，将本次产物移到最终文件名（同名取 ` (2)` 等后缀），写入历史 `error`，保留 `file_rel/file_size` 与原文件，不建立 `file_links`，不删除、不自动重试。用户点击重试会重新下载到新的任务私有暂存文件，不复用损坏成品；校验通过的新文件与旧坏文件并存。
-- 扫描进程失败 / 异常 / 超过 300 秒超时：记录 warning 并跳过，**不会**把可能的好文件误判为坏文件。取消令牌可以中断扫描。
+- 普通下载遇到扫描失败或超时会跳过。替换任务要求输出非空，FFmpeg 可用时执行扫描，包括时长未知的文件。扫描失败、超时或无法读出时长时保留旧文件并标记新下载失败。未安装 FFmpeg 时使用下载器的成功退出状态和非空检查。
 - 下载参数同时带 `--fragment-retries 10 --abort-on-unavailable-fragments`。
 - 旧的已下载文件不会自动重验。此项检查只验证容器里可读媒体时间范围，不逐帧解码检错。
 - 已用真实 ffmpeg 9.1 完成端到端验证：截断到约 2.5 秒的媒体（解析期望 6.5 秒）被判失败并保留；换回完整 4.0 秒素材重试并确认重复后生成 ` (2).mp4` 且 done，详见 `docs/evidence/e2e/LEAD-E2E.md`。
@@ -201,7 +213,7 @@ download_jobs:
   - `Remote` 作用域：拒绝本机绝对路径（403）；除主共享根相对路径外，只允许 `@root/<id>/<相对路径>` 访问配置的额外共享根；每个目标都必须 canonicalize 并位于对应根内；`@locations` 仅列出已配置路径。
   - 额外共享路径存储在 SQLite `remote_roots` 表（`id,name,path,created_at,updated_at`）；`AppService::new` 读取表、迁移并删除旧 `settings.remote_roots` JSON 值，并合并 `MERIDIAN_SHARED_PATHS`（`split_paths`，仅内存追加）；`update_settings_scoped` 仅允许 `Local` 请求修改（`Remote` 403），验证路径存在、绝对、为目录、不等于主共享根、不重复、不包含也不位于数据目录内，并在事务中对 `remote_roots` 表做全量替换；修改后立即更新 `AppInner.remote_roots`（LAN 共享服务共用同一 `AppService`，无需重启）。`/api/system` 返回 `remoteRoots` 与当前请求的 `localAccess` 供前端区分可编辑/只读。
   - `listing.rs`、`tags.rs`、`thumbs.rs` 与服务层改为支持 `scope` 的 `*_scoped` 变体；旧方法保留为 `Remote` 主共享根兼容包装（保持既有安全测试）。文件标签与缩略图缓存使用逻辑路径 / canonical 绝对路径作为 key，本机绝对路径使用 `abs:` 前缀避免与旧相对 key 冲突。
-- **多引擎解析与规则扩展**：解析 worker 先调用 yt-dlp `--dump-single-json`（追加 `--plugin-dirs`：始终包含启动时创建的 `<data-dir>/yt-dlp-plugins`，以及 `CoreConfig.yt_dlp_plugin_dirs` / `MERIDIAN_YTDLP_PLUGIN_DIRS` 中存在的目录）；失败时依次回退到可选 `lux -j URL` 与 `you-get --json URL`（由 `ResolveTools` 从显式路径、环境变量 `MERIDIAN_LUX`/`MERIDIAN_YOU_GET`、`<data-dir>/tools/bin`、资源目录与 PATH 发现）。插件目录语义与 yt-dlp 一致：`--plugin-dirs` 指向容器目录，其子项必须是包含 `yt_dlp_plugins` 的插件文件夹或根目录含 `yt_dlp_plugins` 的 `.zip`/`.whl`/`.egg` 包；`plugin_info` 只列出这些有效插件项。`parse_lux_info` / `parse_youget_info` 将各自 JSON 规范化为 `ParsedInfo`（`engine` 字段持久化到 parse_items.info_json；Lux 支持 `parts`/`urls`、You-Get 支持 `streams` 对象/数组与 `__default__`），并生成最多 8 个流格式；`ParsedInfo.engine` 决定下载分派。下载 worker 对 yt-dlp 保持原有命令与暂存文件；对 Lux/You-Get 在保存目录下创建 `.meridian-tmp-{jobId}.dir` 临时目录，调用 `lux -o <dir> -O <stem> -f <stream>` 或 `you-get --no-caption -o <dir> -O <stem> -F <stream>`，按目录体积轮询进度，完成后取最大产物进入统一的 MP4 重封装、完整性校验、去重命名与归档流程；取消/失败调用同一进程树终止与临时目录清理逻辑，并把已解析的 ffmpeg 目录前置到子进程 PATH。`download_jobs`/`download_history` 新列 `engine`（默认 `yt-dlp`，迁移时补列），`ParsedInfo`/`DownloadTask` 反序列化对旧数据默认 `yt-dlp`。设置页「媒体工具」探测 5 个工具版本并展示插件目录与已发现插件；桌面端 `open_plugin_dir` 命令负责创建并在系统文件管理器中打开受控目录。
+- **多引擎解析与规则扩展**：解析 worker 先调用 yt-dlp `--dump-single-json`（追加 `--plugin-dirs`：始终包含启动时创建的 `<data-dir>/yt-dlp-plugins`，以及 `CoreConfig.yt_dlp_plugin_dirs` / `MERIDIAN_YTDLP_PLUGIN_DIRS` 中存在的目录）；链接不受支持或提取失败时依次回退到可选 `lux -j URL` 与 `you-get --json URL`（由 `ResolveTools` 从显式路径、环境变量 `MERIDIAN_LUX`/`MERIDIAN_YOU_GET`、`<data-dir>/tools/bin`、资源目录与 PATH 发现）。插件目录语义与 yt-dlp 一致：`--plugin-dirs` 指向容器目录，其子项必须是包含 `yt_dlp_plugins` 的插件文件夹或根目录含 `yt_dlp_plugins` 的 `.zip`/`.whl`/`.egg` 包；`plugin_info` 只列出这些有效插件项。`parse_lux_info` / `parse_youget_info` 将各自 JSON 规范化为 `ParsedInfo`（`engine` 字段持久化到 parse_items.info_json；Lux 支持 `parts`/`urls`、You-Get 支持 `streams` 对象/数组与 `__default__`），并生成最多 8 个流格式；`ParsedInfo.engine` 决定下载分派。下载 worker 对 yt-dlp 保持原有命令与暂存文件；对 Lux/You-Get 在保存目录下创建 `.meridian-tmp-{jobId}.dir` 临时目录，调用 `lux -o <dir> -O <stem> -f <stream>` 或 `you-get --no-caption -o <dir> -O <stem> -F <stream>`，按目录体积轮询进度，完成后取最大产物进入统一的 MP4 重封装、完整性校验、去重命名与归档流程；取消/失败调用同一进程树终止与临时目录清理逻辑，并把已解析的 ffmpeg 目录前置到子进程 PATH。`download_jobs`/`download_history` 新列 `engine`（默认 `yt-dlp`，迁移时补列），`ParsedInfo`/`DownloadTask` 反序列化对旧数据默认 `yt-dlp`。设置页「媒体工具」探测 5 个工具版本并展示插件目录与已发现插件；桌面端 `open_plugin_dir` 命令负责创建并在系统文件管理器中打开受控目录。
 - **剪贴板子系统**：`modules/clipboard.rs` 维护 SQLite `clipboard_items`（按来源和共享范围使用 SHA-256 去重、可置顶、共享标记、来源设备、`max_items`/`retention_days` 裁剪）与 `settings` 表中的剪贴板配置（`clipboard_sharing_enabled` 默认 false、`clipboard_auto_capture` 默认 true、`clipboard_max_items` 默认 200、`clipboard_retention_days` 默认 30）。`require_token` 中间件解析固定令牌或设备令牌后写入 `ClientIdentity` 扩展（设备 id/名称、是否本机），供剪贴板接口归属来源与权限判断：本机可读写全部历史、修改设置、置顶/删除/清空；远程仅在开启共享后读取 `shared=true` 条目并写入强制共享的新条目，其余修改/删除/清空/设置 PATCH 返回 403。剪贴板接口位于鉴权层内，query token 不被允许；写入发布 SSE `kind:"clipboard"` 事件，前端失效 `['clipboard']` 查询。桌面端 Tauri 后台任务每约 900ms 检查 `autoCapture` 设置并读取系统剪贴板文本（`arboard`），去掉空值与超大内容后写入本机历史（`shared=false`）；`write_clipboard_text` 命令供 WebView 在 Clipboard API 不可用时写系统剪贴板。前端新增 `/clipboard` 历史页、顶栏快速剪贴板弹层、设置「共享与访问 → 剪贴板」区块，以及下载页「粘贴并解析」在本机剪贴板失败/无链接时回退读取共享剪贴板。
 - **文件写入与目录扫描**：文件增删改都是受认证的写 API（`POST /api/files/mkdir`、`POST /api/files/upload`、`GET/POST /api/files/text`、`POST /api/files/rename`、`DELETE /api/files`），与读取共享同一 `AccessScope` 与 `managed_roots` 边界，不接受 query token；上传路由单独放宽 `DefaultBodyLimit` 至 256MB，其他 JSON 接口仍受默认体限制。资料库 `POST /api/library/scan` 可被任意已授权设备触发（只读扫描共享根，不修改文件）；资料库扫描索引只存在 SQLite，不写入共享目录。文件页与资料库卡片前端在 `FileListing.writable=false`、搜索模式或 `@locations` 下隐藏写操作。
 - CORS：仅精确放行 `http://localhost:1420`、`http://127.0.0.1:1420`、`tauri://localhost`、`http(s)://tauri.localhost` 与显式 `--cors-origin`；不使用通配符；`allow_headers / methods` 为 Any，但没有 `allow_credentials`。
@@ -210,7 +222,7 @@ download_jobs:
 - 危险内容防护：HTML / JS / SVG / 可执行文件永远不会被 inline 为可执行类型——HTML/JS 等文本类一律 `text/plain; charset=utf-8` 并放在 `<pre>` 中（前端通过 fetch 后以文本渲染）；SVG / 可执行等归类 `other` 走附件下载；PDF / 视频 / 图片仅用对应的专用元素 / 内嵌查看器展示。
 - 嵌入 SPA 的 CSP：`default-src 'self'`、`script-src 'self'`、`style-src 'self' 'unsafe-inline'`（Motion / 内联样式需要）、`img-src` 允许 `https:` 与 `http:`（局域网远程缩略图兼容）、`connect-src 'self'`、`frame-ancestors 'none'`、`object-src 'none'`、`base-uri 'self'`、`form-action 'self'`；没有 `unsafe-eval`。Tauri 窗口另有独立 CSP，`connect-src` 仅允许自身 + `http://127.0.0.1:*` + IPC，同样启用 `frame-ancestors 'none'` 等限制。
 - SQL 全部参数绑定；LIKE 搜索转义 `% _ \`；严格校验查询/JSON 提取失败并映射统一 JSON 错误信封；Io/Database/Json 等内部错误只向客户端返回 `500 {"code":"internal_error","message":"服务器内部错误，请稍后重试","details":null}`，详细错误仅写服务端日志。
-- 资源上限：一次最多 30 条链接、单条 URL ≤4096、标签 ≤24 字符、每文件 ≤20 标签、解析队列 UI 仅保留当前记录（数据库归档历史可清理）、历史接口 limit 1–500（默认 200）、同时下载 1–8、分片线程 1–16、解析 60 秒超时、完整性扫描 300 秒超时。
+- 资源上限：一次最多 30 条链接、单条 URL ≤4096、标签 ≤24 字符、每文件 ≤20 标签、解析队列 UI 仅保留当前记录（数据库归档历史可清理）、历史接口 limit 1–500（默认 200）、同时下载 1–8、分片线程 1–16、解析默认总超时 90 秒、完整性扫描 300 秒超时。
 - 历史分页：`/api/history/parse` 与 `/api/history/downloads` 支持 `offset`（默认 0），响应仍含 `total`；排序保持 archivedAt/finishedAt 倒序。
 - 压缩：`tower-http` `CompressionLayer` 按 `Accept-Encoding` 对静态资源（HTML/CSS/JS/SVG 等）和 JSON 响应启用 gzip / brotli；SSE（`text/event-stream`）、206 部分响应、原始媒体流、已编码与错误响应被谓词排除，不影响流式/范围响应。
 
@@ -251,11 +263,11 @@ download_jobs:
 - **规则目录**：`open_plugin_dir` 在 `<data-dir>/yt-dlp-plugins` 创建规则目录并调用系统文件管理器（Windows explorer、macOS open、Linux xdg-open）；插件目录作为 `--plugin-dirs` 传入 yt-dlp 解析/下载命令，前端「媒体工具」显示目录路径、插件清单与检测入口。
 - **剪贴板监听与写入**：`read_clipboard_text`（已有）与 `write_clipboard_text` 使用 `arboard` 访问系统剪贴板；setup 后启动后台 tokio 循环，从 `DesktopState` 取当前 `AppService`（共享根切换后自动跟随）并约每 900ms 轮询剪贴板文本，受 `clipboard_auto_capture` 开关控制，`capture_clipboard_local` 写入本机历史并触发 SSE 刷新。
 - **macOS 适配与打包**：`tools.rs` 的工具探测在 macOS 额外包含 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`（Finder 启动不继承登录 shell PATH）；`tauri.macos.conf.json` 打包 `resources/bin/yt-dlp` 到 `Contents/Resources/bin/yt-dlp` 并生成 `.app` + `.dmg`。`scripts/package-release-macos.sh` 在 macOS 上构建前端、`meridian-server`、Tauri `.app`/`.dmg`，自动执行 `pnpm setup:tools` 获取 `yt-dlp_macos`，汇集到 `dist/Meridian-<version>-macos-<arch>/`、生成 `SHA256SUMS.txt` 与 zip；未签名包首次启动需右键打开或移除 quarantine 属性。
-- **校验与运行时切换**：所选目录必须存在、为可读目录，经 `canonicalize` 后不得与当前根相同（相同则直接返回当前 runtime），且数据目录 canonical 路径不得位于新根内（与 `AppService::new` 规则一致）。通过后用同一 `data_dir`、`parse_concurrency = 1` 构建新 `AppService` 并 `start_background()`，以同一 token 在 `127.0.0.1:0` 启动新 server，再原子持久化配置；随后在同一把切换锁内替换 `server` / `service` / `current_root` 与 `runtime`（先是新 server 已可用，旧服务在新 server 成功前一直保持服务）。成功后取消旧 service 的后台 worker，并在后台任务里等待旧 `ServerHandle::shutdown()`（其优雅关闭会等待长连接 SSE 在页面刷新时断开，因此不阻塞命令返回）；前端收到新 runtime 后调用 `window.location.reload()` 重新 `initRuntime()` 读取新端口与令牌。任一步失败都会关闭已创建的新 server / 新 service 并返回错误，旧运行时保留（配置写入在替换前失败时同样回滚）；切换期间旧服务上运行中的解析/下载会被新服务的启动恢复标记中断，可在历史中重试。
+- **校验与运行时切换** 新根通过校验后，在同一数据目录下准备候选服务和监听器。旧服务在设置锁和入队锁保护下检查任务，排队、等待重试、解析或下载中均拒绝切根。空闲时重新读取共享范围、移交最新解析设置和调度器所有权，成功持久化后停止旧调度器。前端随后重新加载端口和工作区标识，旧页面的文件写入确认失效。
 - **下载目录原生选择**：`pick_download_directory` 供下载默认值表单的「选择…」调用，允许选择本机任意文件夹：位于当前共享根内返回相对保存路径；位于共享根外时通过同一运行时切换流程把所选目录设为新共享根（数据保留、持久化配置）并把保存目录设为根（前端持久化空保存目录并刷新）。Web 模式继续使用共享根内的自定义 `DirectoryPicker`。
 - **视频封面**：`modules/media/thumbs.rs` 提供 `/api/files/thumb`（本地视频 `ffmpeg` 抽帧，按路径+大小+mtime 缓存）与 `/api/videos/{id}/thumb`（按 `webpage_url` 站点 Referer 代理抓取来源封面并缓存）；列表/网格/预览 `poster`、解析/下载/历史卡片与资料库卡片统一使用（资料库优先本地文件抽帧，代理封面回退）；两个端点接受查询令牌以支持 `<img>`。`routes/files.rs`、`routes/library.rs`、`http.rs` 与 `middleware.rs` 已同步注册，数据目录 `thumb-cache/` 为纯缓存可删除。
 - **粘贴并解析**：下载页 `Composer.tsx` 新增按钮，调用 `readClipboardText`（Web 用 `navigator.clipboard.readText()`，桌面端失败/为空时回退 Tauri 命令 `read_clipboard_text`，由 `arboard` 读取系统剪贴板），再用 `extractShareUrls` 从整段分享文案提取并去重 `http(s)` 链接，写回输入框并立即调用 `submitComposer(urlsText)`；手动提交也统一通过 `extractShareUrls` 提取链接，避免标题/口令文本被当作链接提交。
-- **局域网共享开关**：`DesktopState` 持有可选的 `lan_server: Mutex<Option<ServerHandle>>`；`get_network_share_state` / `enable_network_share` / `disable_network_share` 三个 Tauri 命令由设置页调用。开启时用同一 `AppService` 与共享设备存储 `ShareDeviceStore` 在 `0.0.0.0:9001` 启动第二套内嵌 Axum 服务（与回环 WebView 服务分离），返回 `{enabled, port, urls, localUrl}`；关闭调用 `ServerHandle::abort()` 立即中止任务并释放端口（不等待 SSE 长连接），不能用优雅 shutdown 否则端口会被挂起。切换共享目录时若共享开启，会先 abort 旧 LAN server，再用新 `AppService` 在同一端口重绑；重绑失败记录 warning 并保持关闭。首次开启可能触发 Windows 防火墙授权。独立 Web 服务端 `--port` 默认值也改为 **9001**（`MERIDIAN_PORT` 默认 9001，`scripts/demo.mjs` 与 Vite 开发代理同步）。
+- **局域网共享开关**：`DesktopState` 持有可选的 `lan_server: Mutex<Option<ServerHandle>>`；`get_network_share_state` / `enable_network_share` / `disable_network_share` 三个 Tauri 命令由设置页调用。桌面端默认开启，手动开关保存在 SQLite 的 `settings.desktop_share_enabled`。目录回退、读取偏好失败或端口冲突时不自动暴露共享空间，本机仍可用。开启时用同一 `AppService` 与共享设备存储 `ShareDeviceStore` 在 `0.0.0.0:9001` 启动第二套内嵌 Axum 服务（与回环 WebView 服务分离），返回 `{enabled, port, urls, localUrl, error}`；关闭调用 `ServerHandle::abort()` 立即中止任务并释放端口（不等待 SSE 长连接），不能用优雅 shutdown 否则端口会被挂起。切换共享目录时若共享开启，会先 abort 旧 LAN server，再用新 `AppService` 在同一端口重绑；重绑失败记录 warning 并保持关闭。首次开启可能触发 Windows 防火墙授权。独立 Web 服务端 `--port` 默认值也改为 **9001**（`MERIDIAN_PORT` 默认 9001，`scripts/demo.mjs` 与 Vite 开发代理同步）。
 - **设备令牌 / 二维码 / 记住设备**：`platform/share.rs` 的 `ShareDeviceStore` 在 SQLite `share_devices` 表持久化每台授权设备（独立 64 位令牌、名称、创建/最近使用时间），内存缓存用于请求校验，增删改与节流的 `last_used_at` 都会同步落库；首次打开会迁移旧 `<data-dir>/share-devices.json`（每台设备）与旧 `<data-dir>/desktop-share-token`（迁移为「旧版共享设备（已迁移）」）并删除旧文件。桌面端 Tauri 命令 `list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device` 供设置页「授权设备」管理；LAN 服务的 `AuthState.share_devices` 动态校验设备令牌，刷新/吊销立即生效且无需重启共享服务。`DevicesSection.tsx` 用 `qrcode.react` 渲染当前设备的 `http://<局域网 IP>:9001/?token=<device-token>&remember=1`（可切换多个地址）并提供复制配对链接/设备令牌、内联重命名、确认吊销与刷新令牌。前端 `runtime.ts` 的 `initRuntime` 在非桌面模式读取 `?token=&remember=`，按 `remember` 写入 localStorage 或 sessionStorage 后从地址栏移除；解锁页提供「记住此设备」勾选（默认勾选）。本机 WebView 回环 runtime 仍使用每次启动随机令牌。
 - **前端入口与设置分区**：桌面侧栏 `Sidebar.tsx` 把设置与系统入口放在独立底部区域（滚动导航区之外），不随主导航滚动；`SettingsPage.tsx` 按 hash 渲染分组子菜单（通用：外观 / 下载默认值；共享与访问：共享空间 / 授权设备；媒体与工具：媒体工具），每次只显示一个分区。`WorkspaceSection.tsx` 保留「更改共享目录…」（仅在 `isDesktop()` 启用，`@tauri-apps/api/core` 动态 `import`；成功后比对新旧 `apiBase` 判断是否刷新）、服务地址、数据目录、网络共享开关与地址；令牌/二维码迁至 `DevicesSection.tsx`。下载默认值表单在桌面端直接调用 `pick_download_directory`。
 - **资料库分类**：`videos.media_kind`（`video | image | audio | other`）由 `modules/media/parse.rs::classify_media_kind` 根据 yt-dlp 元数据（视频/音频编码器、扩展名、`_type`）决定；`db.rs` 启动迁移新增列与索引并一次性回填旧行（`schema_meta.videos_media_kind_v1`），解析成功时同步写入 `upsert_video`。`/api/library` 支持 `category` 过滤并返回 `categories` 计数；`LibraryPage.tsx` 默认先展示分类卡片（全部/视频/图片/音频/其他），以 `?category=` 进入列表、可返回或切换分类。

@@ -8,7 +8,8 @@ import type {
   DirListing,
   DownloadHistoryPage,
   DownloadList,
-  DownloadTask,
+  DownloadTask, DownloadPolicy, DownloadAction, TransferStorage,
+  DuplicateFileRequest,
   DuplicateReport,
   FileFacets,
   FileDeleteResponse,
@@ -22,6 +23,7 @@ import type {
   LibraryScanResult,
   Overview,
   ParseHistoryPage,
+  ParseAttempt,
   ParseItem,
   ParseList,
   RetryDownloadRequest,
@@ -65,7 +67,7 @@ export function apiUrl(path: string, params?: Record<string, QueryValue>): strin
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
   body?: unknown;
   rawBody?: Blob | ArrayBuffer;
   signal?: AbortSignal;
@@ -247,6 +249,7 @@ export const api = {
     },
   },
   parse: {
+    attempts: (id: string) => request<ParseAttempt[]>('/api/parse-items/' + encodeURIComponent(id) + '/attempts'),
     list: () => request<ParseList>('/api/parse-items'),
     enqueue: (urls: string[]) =>
       request<ParseItem[]>('/api/parse-items', { method: 'POST', body: { urls } }),
@@ -258,7 +261,17 @@ export const api = {
       request<{ removed: number }>('/api/parse-items/clear-finished', { method: 'POST' }),
   },
   downloads: {
+    policy: () => request<DownloadPolicy>('/api/downloads/policy'),
+    savePolicy: (body: DownloadPolicy) => request<DownloadPolicy>('/api/downloads/policy', {method: 'PUT', body}),
+    storage: () => request<TransferStorage>('/api/downloads/storage'),
+    clean: () => request<TransferStorage>('/api/downloads/storage', {method:'DELETE'}),
+    control: (id: string, action: DownloadAction) =>
+      request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/control/${action}`, {method: 'POST'}),
     list: () => request<DownloadList>('/api/downloads'),
+    refreshDuplicate: (body: DuplicateFileRequest) =>
+      request<{ videoId: number }>('/api/downloads/duplicates/refresh', { method: 'POST', body }),
+    replaceDuplicate: (body: DuplicateFileRequest) =>
+      request<DownloadTask>('/api/downloads/duplicates/replace', { method: 'POST', body }),
     check: (body: CheckDuplicatesRequest) =>
       request<DuplicateReport>('/api/downloads/check', { method: 'POST', body }),
     start: (body: StartDownloadRequest) =>

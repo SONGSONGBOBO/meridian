@@ -158,6 +158,7 @@ export default function FilesPage() {
     setSearchParams(next, { replace: options.replace ?? true, state: options.state });
   };
 
+  const [dragging, setDragging] = useState(false);
   const [blockedPath, setBlockedPath] = useState<string | null>(null);
   const blocked = blockedPath === path;
   useEffect(() => setBlockedPath(null), [path]);
@@ -634,15 +635,49 @@ export default function FilesPage() {
   };
 
   return (
-    <div className="space-y-4">
+    <div
+      className="relative space-y-4"
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        const allowed = writable && !uploading;
+        event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+        setDragging(allowed);
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+          setDragging(false);
+        }
+      }}
+      onDrop={event => {
+        event.preventDefault();
+        setDragging(false);
+        if (!writable || uploading) return;
+        if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+          toast.error('请拖入文件，暂不支持整文件夹上传');
+          return;
+        }
+        void uploadFiles(Array.from(event.dataTransfer.files));
+      }}
+    >
+      {dragging && writable && (
+        <div className="pointer-events-none absolute inset-0 z-30 rounded-lg border-2 border-dashed border-accent bg-background/90">
+          <div className="sticky top-8 flex flex-col items-center gap-2 p-8 text-center text-sm font-medium">
+            <Upload size={24} className="text-accent" aria-hidden="true" />
+            <span className="break-all">松开以上传到 {path || '共享根目录'}</span>
+          </div>
+        </div>
+      )}
       <PageHeader
         title="文件"
         description={
           system?.localAccess === false
-            ? `共享文件 · ${rootName || '共享目录'}。文件操作以主机授予的权限为准。`
+            ? `共享文件 · ${rootName || '共享目录'} · ${!system.permissions || system.permissions.write
+                ? system.permissions?.delete === false ? '可上传和编辑' : '可上传、编辑和删除'
+                : '只读，增删文件需主机授权'}`
             : isLocationsView
               ? '本机位置 · 可访问全部磁盘、根目录、个人目录与配置的共享路径；仅共享空间与已配置共享路径内支持增删改。'
-              : `文件系统 · ${rootName || '共享空间'}。共享空间内支持新建文件夹、上传、编辑文本、重命名与删除；共享根之外的浏览保持只读。`
+              : `文件系统 · ${rootName || '共享空间'}。可拖入文件上传，在文件行点击垃圾桶删除。共享目录之外只读。`
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">

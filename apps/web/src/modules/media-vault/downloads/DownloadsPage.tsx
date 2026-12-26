@@ -17,13 +17,14 @@ import { api, duplicateReportFromError, errorMessage } from '../../../lib/api';
 import { normalizeDownloadDir, parentRel, validateDownloadDir } from '../../../lib/files';
 import { usePreferences } from '../../../lib/store';
 import type {
+  DownloadAction,
   DownloadTask,
   DuplicateReport,
   ParseHistoryItem,
   ParseItem,
   SystemInfo,
 } from '../../../lib/types';
-import { extractShareUrls } from '../../../lib/utils';
+import { extractShareUrls, formatBytes } from '../../../lib/utils';
 import { useDebouncedValue, useNow } from '../../../hooks/useNow';
 import { PageHeader } from '../../../components/ui/page-header';
 import { Badge } from '../../../components/ui/badge';
@@ -35,6 +36,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui
 import { StatusPill } from '../../../components/ui/status-pill';
 import { Composer } from './Composer';
 import { ParseCard } from './ParseCard';
+import { canPause, canResume, hasCheckpoint, isRunning } from './downloadPolicy';
 import { JobCard } from './JobCard';
 import { HistoryPanel, type HistorySectionState } from './HistoryPanel';
 import { DownloadSettingsPopover } from './DownloadSettingsPopover';
@@ -116,6 +118,7 @@ export default function DownloadsPage() {
   const [clearing, setClearing] = useState<'parse' | 'downloads' | 'current' | null>(null);
   const [pendingHistoryAction, setPendingHistoryAction] = useState<string | null>(null);
   const [pendingRetryId, setPendingRetryId] = useState<string | null>(null);
+  const [controlling, setControlling] = useState(false);
   const [pendingCancelId, setPendingCancelId] = useState<string | null>(null);
   const [parseOffset, setParseOffset] = useState(0);
   const [downloadOffset, setDownloadOffset] = useState(0);
@@ -189,6 +192,9 @@ export default function DownloadsPage() {
 
   const parseItems = parseQ.data?.items ?? [];
   const jobs = downloadsQ.data?.items ?? [];
+  const pausable = jobs.filter(canPause);
+  const resumable = jobs.filter(canResume);
+  const checkpoints = jobs.filter(hasCheckpoint);
   const parseHistoryItems = parseHistoryQ.data?.items ?? [];
   const historyItems = historyQ.data?.items ?? [];
   const parseHistoryTotal = parseHistoryQ.data?.total ?? 0;
@@ -199,7 +205,8 @@ export default function DownloadsPage() {
   const activeCount =
     (parseQ.data?.counts.parsing ?? 0) +
     (parseQ.data?.counts.queued ?? 0) +
-    jobs.filter((job) => job.status !== 'queued').length;
+    (parseQ.data?.counts.retryWait ?? 0) +
+    jobs.filter(isRunning).length;
   const canClearList = parseItems.some((item) =>
     ['ready', 'error', 'canceled'].includes(item.status),
   );
@@ -389,6 +396,50 @@ export default function DownloadsPage() {
     void retryHistoryDownload(task.id, normalizedDir, fragmentThreads);
   };
 
+  const handleDuplicateFile = async (action: 'refresh' | 'replace', path: string) => {
+    if (!dup || dupBusy) return;
+    setDupBusy(true);
+    const body = {
+      ...(dup.kind === 'parse' ? { parseId: dup.parseId, formatKey: dup.formatKey } : { historyId: dup.historyId }),
+      downloadDir: dup.dir,
+      fragmentThreads: dup.threads,
+      duplicateToken: dup.report.token,
+      path,
+    };
+    try {
+      if (action === 'refresh') {
+        await api.downloads.refreshDuplicate(body);
+        toast.success('已刷新文件信息', { description: `已关联资料库，原文件未改动 · ${path}` });
+        invalidate([['library'], ['files'], ['parse'], ['overview']]);
+      } else {
+        await api.downloads.replaceDuplicate(body);
+        toast.success('已加入替换队列', { description: `下载成功后将按原文件名替换 · ${path}` });
+        if (dup.kind === 'parse') {
+          setFormatChoices(current => {
+            const next = { ...current };
+            delete next[dup.parseId];
+            return next;
+          });
+        }
+        setTab('current');
+        refreshQueues();
+      }
+      setDup(null);
+    } catch (error) {
+      const report = duplicateReportFromError(error);
+      if (report) {
+        setDup({ ...dup, report });
+        toast.info('文件或队列已变化，请重新确认。');
+      } else {
+        setDup(null);
+        toast.error(errorMessage(error));
+        void queryClient.invalidateQueries({ queryKey: ['downloads', 'check'] });
+      }
+    } finally {
+      setDupBusy(false);
+    }
+  };
+
   const confirmDuplicate = () => {
     if (!dup || dupBusy) return;
     setDupBusy(true);
@@ -399,7 +450,48 @@ export default function DownloadsPage() {
     void action.finally(() => setDupBusy(false));
   };
 
+  const controlJobs = async (tasks: DownloadTask[], action: DownloadAction) => {
+    if (controlling || !tasks.length) return;
+    if (action === 'restart' && !window.confirm('从头下载会丢弃此任务的已有进度。确认继续吗？')) return;
+    if (action === 'remove' && !window.confirm('将删除此任务和断点，已归档的文件不受影响。确认删除吗？')) return;
+    setControlling(true);
+    try {
+      let failures = 0;
+      // Stop queued jobs first so freed slots cannot start them mid-batch.
+      const ordered = action === 'pause' ? [...tasks].sort((a,b) => Number(isRunning(a)) - Number(isRunning(b))) : tasks;
+      for (const job of ordered) {
+        try { await api.downloads.control(job.id, action); }
+        catch (err) { failures++; if (tasks.length === 1) toast.error(errorMessage(err)); }
+      }
+      if (tasks.length > 1) {
+        if (failures) toast.warning(`${failures} 个任务操作未成功，请查看最新队列`);
+        else toast.success(`已提交 ${tasks.length} 个任务的${action === 'pause' ? '暂停' : '继续'}请求`);
+      }
+      refreshQueues();
+    } finally { setControlling(false); }
+  };
+
+  const retryFailed = async () => {
+    const failed = historyItems.filter(task => task.status === 'error');
+    if (pendingRetryId || !failed.length || !window.confirm(`按原目录和格式重新下载本页 ${failed.length} 个失败任务？疑似重复的任务将跳过。`)) return;
+    setPendingRetryId('batch');
+    let success = 0;
+    try {
+      for (const task of failed) {
+        try {
+          await api.downloads.retry(task.id, {downloadDir: task.downloadDir, fragmentThreads: task.fragmentThreads});
+          success++;
+        } catch (error) {
+          if (!duplicateReportFromError(error)) toast.error(errorMessage(error));
+        }
+      }
+      toast.info(`已重新入队 ${success} 个，跳过 ${failed.length - success} 个`);
+      refreshQueues();
+    } finally { setPendingRetryId(null); }
+  };
+
   const cancelJob = async (job: DownloadTask) => {
+    if (job.downloadedBytes && !window.confirm('取消后将删除断点。若想稍后继续，请选择暂停。确认取消下载吗？')) return;
     if (pendingCancelId) return;
     setPendingCancelId(job.id);
     try {
@@ -607,7 +699,13 @@ export default function DownloadsPage() {
                       {readyCount > 0 ? <Badge variant="accent">{readyCount} 条待下载</Badge> : null}
                     </div>
                     <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                      解析完成后，选择格式再点击「下载此视频」。
+                      同时解析 {parseQ.data?.counts.parsing ?? 0} / {system.parseConcurrency} · 同站点最多 {Math.min(system.parseSiteConcurrency, system.parseConcurrency)} 条
+                    </p>
+                    <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground" role="status">
+                      <span>排队 {parseQ.data?.counts.queued ?? 0}</span>
+                      <span className={parseQ.data?.counts.retryWait ? 'text-warning' : ''}>等待重试 {parseQ.data?.counts.retryWait ?? 0}</span>
+                      <span>成功 {readyCount}</span>
+                      <span className={parseQ.data?.counts.failed ? 'text-danger' : ''}>失败 {parseQ.data?.counts.failed ?? 0}</span>
                     </p>
                   </div>
                 </div>
@@ -654,6 +752,7 @@ export default function DownloadsPage() {
                         key={item.id}
                         item={item}
                         now={now}
+                        retries={system.parseRetries}
                         formatKey={formatChoices[item.id] ?? item.info?.formats[0]?.key ?? 'best-mp4'}
                         onFormatChange={(key) =>
                           setFormatChoices((current) => ({ ...current, [item.id]: key }))
@@ -691,6 +790,12 @@ export default function DownloadsPage() {
                 </div>
               </div>
               <div className="p-3 sm:p-4">
+                {jobs.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                  {pausable.length > 0 && <Button size="sm" disabled={controlling} onClick={() => void controlJobs(pausable,'pause')}>全部暂停</Button>}
+                  {resumable.length > 0 && <Button size="sm" disabled={controlling} onClick={() => void controlJobs(resumable,'resume')}>全部继续</Button>}
+                  {checkpoints.length > 0 && checkpoints.length < resumable.length && <Button size="sm" variant="ghost" disabled={controlling} onClick={() => void controlJobs(checkpoints,'resume')}>仅继续有断点的任务</Button>}
+                  {resumable.length > 0 && <span className="ml-1 text-[11px] text-muted-foreground">{resumable.length} 个待继续 · 已保留 {formatBytes(resumable.reduce((sum,job) => sum + job.downloadedBytes,0))}</span>}
+                </div>}
                 {downloadsQ.isPending ? (
                   <QueueSkeleton rows={2} />
                 ) : downloadsQ.isError ? (
@@ -713,7 +818,9 @@ export default function DownloadsPage() {
                         key={job.id}
                         job={job}
                         position={queuedPositions.get(job.id) ?? null}
-                        canceling={pendingCancelId === job.id}
+                        now={now}
+                        onControl={action => void controlJobs([job],action)}
+                        canceling={controlling || pendingCancelId === job.id}
                         onCancel={() => void cancelJob(job)}
                       />
                     ))}
@@ -735,6 +842,7 @@ export default function DownloadsPage() {
             onClearDownloads={() => void clearDownloadHistory()}
             onRemoveParse={(id) => void removeParseHistory(id)}
             onRemoveDownload={(id) => void removeDownloadHistory(id)}
+            onRetryFailed={() => void retryFailed()}
             onRetryDownload={handleRetryClick}
             onOpenFile={openFile}
             onOpenDir={openDir}
@@ -751,7 +859,11 @@ export default function DownloadsPage() {
         report={dup?.report ?? null}
         targetDir={dup?.dir}
         busy={dupBusy}
-        actionLabel={dup?.kind === 'retry' ? '仍然重试' : '仍然下载'}
+        key={dup?.report.token}
+        actionLabel={dup?.kind === 'retry' ? '保留原件并重试' : '保留原件并下载'}
+        canRefresh={system.permissions?.write !== false && system.permissions?.downloads !== false}
+        canReplace={system.permissions?.write !== false && system.permissions?.delete !== false && system.permissions?.downloads !== false}
+        onFileAction={(action, path) => void handleDuplicateFile(action, path)}
         onConfirm={confirmDuplicate}
       />
     </div>

@@ -1,7 +1,9 @@
 //! Service defaults, settings persistence and system information.
 
 use crate::error::CoreError;
-use crate::models::{now_ms, AccessScope, Settings, SettingsPatch, SystemInfo};
+use crate::models::{
+    now_ms, AccessScope, ParseSettings, ParseSettingsPatch, Settings, SettingsPatch, SystemInfo,
+};
 use crate::modules::files::access;
 use crate::service::AppService;
 
@@ -16,7 +18,94 @@ pub(crate) fn display_path(path: &std::path::Path) -> String {
     }
 }
 
+impl ParseSettings {
+    fn apply(&mut self, patch: ParseSettingsPatch) -> Result<(), CoreError> {
+        if let Some(v) = patch.parse_concurrency {
+            if !(1..=8).contains(&v) {
+                return Err(CoreError::bad_request("解析并发应为 1–8"));
+            }
+            self.parse_concurrency = v;
+        }
+        if let Some(v) = patch.parse_site_concurrency {
+            if !(1..=4).contains(&v) {
+                return Err(CoreError::bad_request("同站点并发应为 1–4"));
+            }
+            self.parse_site_concurrency = v;
+        }
+        if let Some(v) = patch.parse_socket_timeout_secs {
+            if !(10..=90).contains(&v) {
+                return Err(CoreError::bad_request("网络超时应为 10–90 秒"));
+            }
+            self.parse_socket_timeout_secs = v;
+        }
+        if let Some(v) = patch.parse_timeout_secs {
+            if !(30..=300).contains(&v) {
+                return Err(CoreError::bad_request("整体解析超时应为 30–300 秒"));
+            }
+            self.parse_timeout_secs = v;
+        }
+        if let Some(v) = patch.parse_retries {
+            if v > 3 {
+                return Err(CoreError::bad_request("自动重试应为 0–3 次"));
+            }
+            self.parse_retries = v;
+        }
+        if let Some(v) = patch.parse_retry_delays_secs {
+            if v.iter().any(|n| !(1..=60).contains(n)) {
+                return Err(CoreError::bad_request("每次重试间隔应为 1–60 秒"));
+            }
+            self.parse_retry_delays_secs = v;
+        }
+        if let Some(v) = patch.parse_history_limit {
+            if v > 200 {
+                return Err(CoreError::bad_request(
+                    "每条任务可保留 1–200 条诊断记录，0 表示全部保留",
+                ));
+            }
+            self.parse_history_limit = v;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn load_parse_settings(
+    pool: &sqlx::SqlitePool,
+    config: &crate::CoreConfig,
+) -> Result<ParseSettings, CoreError> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='parse_settings'")
+            .fetch_optional(pool)
+            .await?;
+    let mut settings = ParseSettings {
+        parse_concurrency: config.parse_concurrency.clamp(1, 8),
+        parse_timeout_secs: config.parse_timeout_secs.clamp(1, 300),
+        ..Default::default()
+    };
+    if let Some(raw) = raw {
+        let mut stored: ParseSettingsPatch = serde_json::from_str(&raw)?;
+        // Embedded test/services may set a shorter initial budget than the UI minimum.
+        if settings.parse_timeout_secs < 30
+            && stored.parse_timeout_secs == Some(settings.parse_timeout_secs)
+        {
+            stored.parse_timeout_secs = None;
+        }
+        settings.apply(stored)?;
+    }
+    if let Some(v) = config.parse_concurrency_override {
+        settings.parse_concurrency = v.clamp(1, 8);
+    }
+    Ok(settings)
+}
+
 impl AppService {
+    pub(crate) fn parser_options(&self) -> ParseSettings {
+        *self
+            .inner
+            .parse_settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub async fn settings(&self) -> Result<Settings, CoreError> {
         let max: Option<String> =
             sqlx::query_scalar("SELECT value FROM settings WHERE key = 'max_concurrent_downloads'")
@@ -34,6 +123,7 @@ impl AppService {
         let default_download_dir =
             dir.unwrap_or_else(|| self.inner.config.default_download_dir.clone());
         Ok(Settings {
+            parser: self.parser_options(),
             max_concurrent_downloads,
             default_download_dir,
             remote_roots: self.remote_root_infos(),
@@ -65,6 +155,13 @@ impl AppService {
             None
         };
         let mut current = self.settings().await?;
+        let parser_changed = patch.parser != ParseSettingsPatch::default();
+        if parser_changed {
+            if scope != AccessScope::Local {
+                return Err(CoreError::forbidden("仅主机可修改解析设置"));
+            }
+            current.parser.apply(patch.parser)?;
+        }
         if let Some((max, dir)) = patch.expected_defaults {
             if max != current.max_concurrent_downloads || dir != current.default_download_dir {
                 return Err(CoreError::conflict(
@@ -115,6 +212,22 @@ impl AppService {
             .execute(&mut *tx)
             .await?;
         }
+        if parser_changed {
+            sqlx::query(
+                "INSERT INTO settings(key,value,updated_at) VALUES('parse_settings',?,?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            )
+            .bind(serde_json::to_string(&current.parser)?)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            if current.parser.parse_history_limit > 0 {
+                sqlx::query("DELETE FROM parse_attempts WHERE id IN (
+                  SELECT id FROM (SELECT id, row_number() OVER(PARTITION BY parse_id ORDER BY id DESC) n
+                  FROM parse_attempts WHERE finished_at IS NOT NULL) WHERE n>?)")
+                  .bind(current.parser.parse_history_limit).execute(&mut *tx).await?;
+            }
+        }
         if let Some(roots) = &new_remote_roots {
             sqlx::query("DELETE FROM remote_roots")
                 .execute(&mut *tx)
@@ -155,6 +268,14 @@ impl AppService {
                 .await?;
         }
         tx.commit().await?;
+        if parser_changed {
+            *self
+                .inner
+                .parse_settings
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = current.parser;
+            self.inner.parse_notify.notify_one();
+        }
         if let Some(roots) = new_remote_roots {
             *self
                 .inner
@@ -207,7 +328,7 @@ impl AppService {
             share_root_name: root_name,
             share_root: display_path(&self.inner.root),
             data_dir: display_path(&data_dir),
-            parse_concurrency: self.inner.config.parse_concurrency.clamp(1, 3),
+            parser: settings.parser,
             max_concurrent_downloads: settings.max_concurrent_downloads,
             default_download_dir: settings.default_download_dir,
             remote_roots: settings.remote_roots,

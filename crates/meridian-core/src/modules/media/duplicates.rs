@@ -190,6 +190,7 @@ fn probe_fields(item: &mut DuplicateItem, probe: Option<&ProbeInfo>) {
 
 fn duplicate_item_shell(identity: &MediaIdentity, file_name: &str, path: &str) -> DuplicateItem {
     DuplicateItem {
+        file_version: None,
         kind: "file".to_string(),
         confidence: "low".to_string(),
         reason_code: String::new(),
@@ -348,7 +349,10 @@ pub async fn find_file_duplicates(
         let Ok(canonical) = tokio::fs::canonicalize(&path).await else {
             continue;
         };
-        if !canonical.starts_with(root) {
+        if !canonical.starts_with(root)
+            || canonical != path
+            || crate::modules::files::access::private_transfer(&canonical)
+        {
             continue;
         }
         let Ok(meta) = tokio::fs::metadata(&canonical).await else {
@@ -373,6 +377,7 @@ pub async fn find_file_duplicates(
         };
         item.size_bytes = Some(size);
         item.modified_at = Some(modified_at);
+        item.file_version = super::duplicate_actions::file_version(&path).ok();
         item.path = rel_from_final_path(root, &canonical)
             .or_else(|| Some(canonical.to_string_lossy().to_string()));
         out.push(item);
@@ -412,7 +417,7 @@ pub fn build_duplicate_token(
     items: &[DuplicateItem],
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"meridian-duplicate-v1\n");
+    hasher.update(b"meridian-duplicate-v2\n");
     hasher.update(format!(
         "{}|{}|{}|{}|{}|{}|{:?}|{}\n",
         identity.source_id.to_lowercase(),
@@ -428,7 +433,7 @@ pub fn build_duplicate_token(
         .iter()
         .map(|i| {
             format!(
-                "{}|{}|{}|{}|{}|{}|{}|{:?}",
+                "{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
                 i.kind,
                 i.confidence,
                 i.reason_code,
@@ -436,7 +441,9 @@ pub fn build_duplicate_token(
                 i.job_id.as_deref().unwrap_or(""),
                 i.size_bytes.unwrap_or(0),
                 i.path.as_deref().unwrap_or(""),
-                i.duration_secs
+                i.duration_secs,
+                i.modified_at,
+                i.file_version
             )
         })
         .collect();
