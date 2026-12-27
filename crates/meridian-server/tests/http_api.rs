@@ -2773,3 +2773,101 @@ async fn parse_settings_live_limits_diagnostics_and_permissions_over_http() {
     assert_eq!(counts["counts"]["retryWait"], 0);
     assert_eq!(counts["counts"]["failed"], 1);
 }
+
+#[tokio::test]
+async fn background_library_scans_return_a_snapshot_and_share_one_worker() {
+    let server = start_server(None, 0).await;
+    let root = &server.root;
+    std::fs::write(root.join("old.txt"), "old").unwrap();
+    server.service.scan_library().await.unwrap();
+    for i in 0..235 {
+        std::fs::write(root.join(format!("new-{i}.jpg")), "new").unwrap();
+    }
+    let scan_url = format!("{}/api/library/scan", server.base);
+    let background = format!("{scan_url}?background=true");
+    let listing = format!("{}/api/library?background=true&overview=true", server.base);
+    let bad = Client::new().post(&background).send().await.unwrap();
+    assert_eq!(bad.status(), StatusCode::CONFLICT);
+    // A writer delays the first batch. Neither starting the scan nor reading
+    // the current WAL snapshot should have to wait for it.
+    let lock = server
+        .service
+        .pool()
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let first = server
+        .client
+        .post(&background)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let progress: Value = first.json().await.unwrap();
+    assert_eq!(progress["running"], true);
+    let second: Value = server
+        .client
+        .post(&background)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(progress["runId"], second["runId"]);
+    let snapshot: Value = server
+        .client
+        .get(&listing)
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["total"], 1);
+    assert_eq!(snapshot["scan"]["running"], true);
+    assert_eq!(snapshot["scan"]["runId"], progress["runId"]);
+    let live: Value = server
+        .client
+        .get(&scan_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live["running"], true);
+    assert_eq!(live["indexed"], 0);
+    lock.rollback().await.unwrap();
+    let result = server.service.ensure_library_scanned().await.unwrap();
+    assert_eq!(result.files, 236);
+    let done: Value = server
+        .client
+        .get(&scan_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["runId"], progress["runId"]);
+    assert_eq!(done["running"], false);
+    assert_eq!(done["indexed"], 236);
+    assert_eq!(done["totalFiles"], 236);
+    assert_eq!(done["mediaFiles"], 235);
+    assert!(done["contentRevision"].as_u64().unwrap() > progress["revision"].as_u64().unwrap());
+    let after: Value = server
+        .client
+        .get(&listing)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["total"], 236);
+    assert_eq!(after["scan"], done);
+    server.service.shutdown().await;
+}

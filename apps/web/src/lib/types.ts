@@ -457,6 +457,7 @@ export interface LibraryFacet {
 }
 
 export interface LibraryResponse {
+  scan: LibraryScanProgress;
   truncated: boolean;
   items: LibraryItem[];
   total: number;
@@ -467,6 +468,20 @@ export interface LibraryResponse {
   categories: LibraryCategoryFacet[];
   scannedFiles: number;
   lastScannedAt: number | null;
+}
+
+export interface LibraryScanProgress {
+  runId: number;
+  revision: number;
+  contentRevision: number;
+  running: boolean;
+  visited: number;
+  discovered: number;
+  indexed: number;
+  mediaFiles: number;
+  totalFiles: number | null;
+  lastResult: LibraryScanResult | null;
+  error: string | null;
 }
 
 export interface LibraryScanResult {

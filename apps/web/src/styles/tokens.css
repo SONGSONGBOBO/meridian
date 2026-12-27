@@ -127,6 +127,7 @@
   --animate-slide-in-right: slide-in-right 200ms ease-out;
   --animate-pop-in: pop-in 140ms ease-out;
   --animate-fade-in: fade-in 160ms ease-out;
+  --animate-library-scan: library-scan 1.35s ease-in-out infinite alternate;
   --animate-progress-slide: progress-slide 1.35s ease-in-out infinite;
 }
 
@@ -192,6 +193,11 @@
     opacity: 1;
     translate: 0 0;
   }
+}
+
+@keyframes library-scan {
+  from { transform: translateX(0); }
+  to { transform: translateX(200%); }
 }
 
 @keyframes progress-slide {

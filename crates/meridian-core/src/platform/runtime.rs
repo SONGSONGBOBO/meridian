@@ -43,6 +43,7 @@ pub(crate) struct AppInner {
     pub(crate) file_mutations: Mutex<()>,
     pub(crate) uploads: tokio::sync::Semaphore,
     pub(crate) library_dirty: AtomicBool,
-    pub(crate) library_scan_lock: Mutex<Option<crate::models::LibraryScanResult>>,
+    pub(crate) library_scan_lock: Mutex<()>,
+    pub(crate) library_scan: tokio::sync::watch::Sender<crate::models::LibraryScanProgress>,
     pub(crate) probe_cache: ProbeCache,
 }

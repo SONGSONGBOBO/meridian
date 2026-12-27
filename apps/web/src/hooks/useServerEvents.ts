@@ -57,6 +57,9 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           schedule('files', [['files'], ['overview']], 90);
           schedule('dedup', [['downloads', 'check']], 240);
           break;
+        case 'library-scan':
+          if (!timers.has('library-scan')) schedule('library-scan', [['library-scan']], 90);
+          break;
         case 'library':
           schedule('library', [['library'], ['files', 'facets'], ['overview']], 120);
           break;
@@ -77,6 +80,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['overview'],
               ['files'],
               ['library'],
+              ['library-scan'],
               ['system'],
               ['clipboard'],
             ],

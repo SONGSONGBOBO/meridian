@@ -40,6 +40,9 @@ import { Select, type SelectOption } from '../../../components/ui/select';
 import { EmptyState } from '../../../components/ui/empty-state';
 import { ErrorState } from '../../../components/ui/error-state';
 import { Skeleton } from '../../../components/ui/skeleton';
+import { Progress } from '../../../components/ui/progress';
+import { scanLabel, scanPercentage } from './scanPolicy';
+import { useLibraryScan } from './useLibraryScan';
 import { LibraryCard } from './LibraryCard';
 import { LibraryDetailSheet } from './LibraryDetailSheet';
 import { PreviewDialog } from '../files/PreviewDialog';
@@ -183,7 +186,6 @@ export default function LibraryPage() {
   const [selected, setSelected] = useState<LibraryItem | null>(null);
   const [reparsingId, setReparsingId] = useState<number | null>(null);
   const [tagEntry, setTagEntry] = useState<FileEntry | null>(null);
-  const [scanning, setScanning] = useState(false);
   const debouncedQ = useDebouncedValue(searchInput.trim(), 320);
   const previewRel = searchParams.get('preview') ?? '';
   const previewLibraryRaw = searchParams.get('library');
@@ -201,6 +203,7 @@ export default function LibraryPage() {
     queryKey: ['library', 'overview'],
     queryFn: () => api.library.list({ overview: true }),
     enabled: !isListing,
+    refetchInterval: 90_000,
   });
 
   const libraryQ = useQuery({
@@ -226,9 +229,15 @@ export default function LibraryPage() {
         offset,
       }),
     enabled: isListing,
+    refetchInterval: 90_000,
     placeholderData: keepPreviousData,
   });
 
+  const currentQuery = isListing ? libraryQ : overviewQ;
+  const { scan, scanning, start: scanDirectories, visible: showProgress } = useLibraryScan(
+    system.workspaceId, currentQuery.data?.scan, currentQuery.isFetching,
+  );
+  const progress = scanPercentage(scan);
   const data = libraryQ.data;
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -237,10 +246,10 @@ export default function LibraryPage() {
   const currentPage = Math.min(totalPages, Math.floor(offset / PAGE_SIZE) + 1);
 
   useEffect(() => {
-    if (data && data.items.length === 0 && data.total > 0 && offset > 0) {
+    if (data && !libraryQ.isPlaceholderData && data.items.length === 0 && offset > 0) {
       setOffset(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE));
     }
-  }, [data, offset]);
+  }, [data, offset, libraryQ.isPlaceholderData]);
 
   const uploaderOptions: SelectOption[] = useMemo(
     () => [
@@ -344,24 +353,6 @@ export default function LibraryPage() {
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['library'] });
-  };
-
-  const scanDirectories = async () => {
-    if (scanning) return;
-    setScanning(true);
-    try {
-      const result = await api.library.scan();
-      toast.success(`已扫描 ${result.files} 个文件`, {
-        description: result.truncated
-          ? `包含 ${result.mediaFiles} 个音视频 / 图片文件；文件数量较多，已按上限截断。`
-          : `来自 ${result.roots} 个共享目录，其中音视频 / 图片 ${result.mediaFiles} 个。`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['library'] });
-    } catch (error) {
-      toast.error('扫描目录失败', { description: errorMessage(error) });
-    } finally {
-      setScanning(false);
-    }
   };
 
   const reparse = async (item: LibraryItem) => {
@@ -469,40 +460,51 @@ export default function LibraryPage() {
       count: overviewData?.categories.find((item) => item.key === def.key)?.count ?? 0,
     })),
   ];
-  const refreshBusy = isListing
-    ? libraryQ.isFetching || libraryQ.isPending
-    : overviewQ.isFetching || overviewQ.isPending;
+  const refreshBusy = currentQuery.isPending;
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title={activeMeta ? `${activeMeta.label} · 资料库` : '资料库'}
-        description={
-          activeMeta
-            ? activeMeta.description
-            : '先按媒体类型选择分类，再浏览解析归档的媒体档案与共享目录扫描出的文件。'
-        }
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={system.permissions?.write === false}
-              loading={scanning}
-              onClick={() => void scanDirectories()}
-            >
-              {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
-              扫描目录
-            </Button>
-            <Button variant="secondary" size="sm" onClick={refresh} loading={refreshBusy}>
-              {!refreshBusy ? <RefreshCw size={14} aria-hidden="true" /> : null}
-              刷新
-            </Button>
-          </div>
-        }
-      />
+      <div className="relative">
+        <PageHeader
+          title={activeMeta ? `${activeMeta.label} · 资料库` : '资料库'}
+          description={
+            showProgress ? (
+              <span role="status" className="tabular-nums text-accent">{scanLabel(scan)}</span>
+            ) : activeMeta?.description ?? '按类型浏览解析档案和共享目录中的文件。'
+          }
+          actions={
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={system.permissions?.write === false}
+                loading={scanning}
+                onClick={() => void scanDirectories()}
+              >
+                {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
+                {scanning ? '扫描中' : '扫描目录'}
+              </Button>
+              <Button variant="secondary" size="sm" onClick={refresh} loading={refreshBusy}>
+                {!refreshBusy ? <RefreshCw size={14} aria-hidden="true" /> : null}
+                刷新
+              </Button>
+            </div>
+          }
+        />
+        {showProgress && (
+          <Progress
+            className="absolute inset-x-0 -bottom-2.5 h-[3px] bg-accent/10"
+            indicatorClassName={progress === null ? 'animate-library-scan motion-reduce:animate-none' : undefined}
+            value={progress}
+            indeterminate={progress === null}
+            aria-label="资料库扫描进度"
+            aria-valuetext={scanLabel(scan)}
+          />
+        )}
+      </div>
 
-      {(isListing ? data : overviewData)?.truncated && (
+      {scan?.error && <p role="alert" className="text-xs text-danger">{scan.error}</p>}
+      {!scanning && !scan?.error && currentQuery.data?.truncated && (
         <p role="status" className="text-sm text-muted-foreground">
           目录扫描未完成，部分文件可能缺失或仍显示上次记录。请检查目录访问权限及扫描上限。
         </p>
@@ -529,7 +531,7 @@ export default function LibraryPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-muted-foreground">
                   <span>共 {overviewTotal} 条档案</span>
-                  {overviewData?.lastScannedAt ? (
+                  {scanning ? <span>已收录 {overviewData?.scannedFiles ?? 0} 个目录文件</span> : overviewData?.lastScannedAt ? (
                     <span title="共享目录扫描索引">
                       目录文件 {overviewData.scannedFiles} 个 · {formatRelative(overviewData.lastScannedAt)}
                     </span>
@@ -584,7 +586,7 @@ export default function LibraryPage() {
               </div>
             </Card>
 
-            {overviewTotal === 0 ? (
+            {overviewTotal === 0 && !scanning && !scan?.error ? (
               <Card>
                 <EmptyState
                   icon={<Library size={24} aria-hidden="true" />}
@@ -595,6 +597,7 @@ export default function LibraryPage() {
                       <Button
                         variant="primary"
                         size="sm"
+                        disabled={system.permissions?.write === false}
                         loading={scanning}
                         onClick={() => void scanDirectories()}
                       >
@@ -610,7 +613,7 @@ export default function LibraryPage() {
               </Card>
             ) : (
               <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
-                选择上方任一分类查看列表；解析档案按元数据归档，共享目录文件按类型自动分类，可在文件页增删改后重新扫描更新。
+                选择分类查看文件。扫描期间可以继续浏览，新收录的文件会自动显示。
               </p>
             )}
           </>
@@ -719,6 +722,8 @@ export default function LibraryPage() {
                 onRetry={() => void libraryQ.refetch()}
               />
             </Card>
+          ) : items.length === 0 && scanning ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">正在扫描，新找到的文件会自动显示在这里。</p>
           ) : items.length === 0 ? (
             <Card>
               <EmptyState
@@ -761,7 +766,7 @@ export default function LibraryPage() {
             <>
               <div
                 className={`grid grid-cols-1 gap-4 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${
-                  libraryQ.isFetching ? 'opacity-70' : ''
+                  libraryQ.isPlaceholderData ? 'opacity-70' : ''
                 }`}
               >
                 {items.map((item) => (

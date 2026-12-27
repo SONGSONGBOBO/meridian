@@ -3,7 +3,8 @@
 use crate::error::{ApiError, ApiQuery, ApiResult};
 use crate::http::AppState;
 use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use meridian_core::models::*;
 use meridian_core::CoreError;
@@ -15,6 +16,8 @@ pub(crate) struct LibraryQuery {
     q: Option<String>,
     #[serde(default)]
     overview: bool,
+    #[serde(default)]
+    background: bool,
     #[serde(default)]
     uploader: Option<String>,
     #[serde(default)]
@@ -31,27 +34,51 @@ pub(crate) async fn list_library(
     State(state): State<AppState>,
     ApiQuery(query): ApiQuery<LibraryQuery>,
 ) -> ApiResult<LibraryResponse> {
+    let limit = if query.overview {
+        0
+    } else {
+        query.limit.unwrap_or(24).max(1)
+    };
+    let service = &state.service;
+    if query.background {
+        service.request_library_scan(false)?;
+    } else {
+        service.ensure_library_scanned().await?;
+    }
     Ok(Json(
-        state
-            .service
-            .list_library(
+        service
+            .library_snapshot(
                 query.q.as_deref(),
                 query.uploader.as_deref(),
                 query.extractor.as_deref(),
                 query.category.as_deref(),
-                if query.overview {
-                    0
-                } else {
-                    query.limit.unwrap_or(24).max(1)
-                },
+                limit,
                 query.offset.unwrap_or(0),
             )
             .await?,
     ))
 }
 
-pub(crate) async fn scan_library(State(state): State<AppState>) -> ApiResult<LibraryScanResult> {
-    Ok(Json(state.service.scan_library().await?))
+pub(crate) async fn scan_status(State(state): State<AppState>) -> ApiResult<LibraryScanProgress> {
+    Ok(Json(state.service.library_scan_progress()))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ScanQuery {
+    #[serde(default)]
+    background: bool,
+}
+
+pub(crate) async fn scan_library(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<ScanQuery>,
+) -> Result<Response, ApiError> {
+    if query.background {
+        let snapshot = state.service.request_library_scan(true)?;
+        Ok((StatusCode::ACCEPTED, Json(snapshot)).into_response())
+    } else {
+        Ok(Json(state.service.scan_library().await?).into_response())
+    }
 }
 
 pub(crate) async fn get_library(

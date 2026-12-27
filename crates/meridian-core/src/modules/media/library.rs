@@ -175,7 +175,22 @@ impl AppService {
         limit: u32,
         offset: u32,
     ) -> Result<LibraryResponse, CoreError> {
-        let scan = self.ensure_library_scanned().await?;
+        self.ensure_library_scanned().await?;
+        self.library_snapshot(q, uploader, extractor, category, limit, offset)
+            .await
+    }
+
+    /// Read the current committed index, including completed batches from a live scan.
+    pub async fn library_snapshot(
+        &self,
+        q: Option<&str>,
+        uploader: Option<&str>,
+        extractor: Option<&str>,
+        category: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<LibraryResponse, CoreError> {
+        let scan = self.library_scan_progress();
         let q = q.unwrap_or("").trim();
         let uploader = uploader.unwrap_or("").trim();
         let extractor = extractor.unwrap_or("").trim().to_lowercase();
@@ -321,14 +336,15 @@ impl AppService {
             extractors,
             categories,
             scanned_files: scanned_count as u32,
-            last_scanned_at: Some(scan.scanned_at),
-            truncated: scan.truncated,
+            last_scanned_at: scan.last_result.as_ref().map(|r| r.scanned_at),
+            truncated: scan.last_result.as_ref().is_some_and(|r| r.truncated),
+            scan,
         })
     }
 
     pub async fn get_library_item(&self, id: i64) -> Result<LibraryItem, CoreError> {
         if id < 0 {
-            self.ensure_library_scanned().await?;
+            self.request_library_scan(false)?;
             let db_id = id
                 .checked_neg()
                 .ok_or_else(|| CoreError::not_found("资料档案不存在"))?;

@@ -54,6 +54,15 @@ Meridian 是一个面向 **Web 与 Windows / macOS 桌面端** 的工具集成�
 2. 在同一局域网的手机或电脑上扫描设备二维码，进入文件页。可用「上传文件」一次添加多个文件，也可以把文件拖入当前目录。仅支持拖入文件，单文件上限 256 MB。
 3. 点击文件行或网格中的垃圾桶，确认后删除。删除文件夹会连同子目录一起删除，无法从回收站恢复。需要限制设备时，可切回「设为文件只读」。
 
+## 资料库后台更新
+
+进入资料库时，页面先显示已有的分类和档案。首次打开、文件变更或索引过期时会启动后台扫描。扫描不会锁住页面，可以继续搜索、切换分类或翻页。离开页面后任务继续运行，返回时可查看最新进度。
+
+- 标题下方显示一条 3 像素的进度条。查找文件时显示已检查的条目数和已处理的文件数，遍历完成后按实际文件总数显示索引进度。清理完成后才显示 100%。
+- 新文件和更新后的信息按批次显示，完整扫描结束后再移除已经不存在的文件。无法访问部分目录或达到扫描上限时，保留未扫描的旧记录并提示。
+- 「刷新」读取当前索引，「扫描目录」会立即发起后台扫描。应用内文件增删会触发刷新。直接在系统文件管理器里改动后，可以主动扫描，也可以等资料库页面下次检查索引。页面打开期间约每 90 秒检查一次。
+- 多个页面和设备共用一次扫描。只读设备可查看进度及索引结果，手动扫描需要写入权限。
+
 ## 处理重复文件
 
 点击「下载此视频」或重试失败任务后，如果保存目录中存在疑似重复文件，请核对文件名、匹配原因和时长。每一行的操作只针对该文件。
@@ -288,7 +297,7 @@ pnpm package:release:mac         # 等价于 bash scripts/package-release-macos.
 | 旧版数据迁移 | 首次启动只读扫描并导入旧 `lan-files.sqlite`（`videos` / `parse_items` / `download_history` / `file_links` / `tags` / `file_tags` / `video_tags`）；旧文件相对路径按旧共享根解析，桌面端无保存配置时可自动探测并采用旧磁盘根（如 `E:\`）；迁移完成后写入 `schema_meta.legacy_lanf_import_v1`，不删除旧数据库 |
 | 服务默认设置 | `max_concurrent_downloads` / `default_download_dir` 存在 SQLite `settings` 表，由 `PATCH /api/settings` 更新并立即唤醒调度器；`default_download_dir` 允许 `""`（共享根）与任意深度相对路径；下载页与设置页共用表单，主机显式保存时核对原默认值 |
 | 剪贴板 | SQLite `clipboard_items` 保存本机历史与共享状态（`shared` / `pinned` 均为表列）；`settings` 表键 `clipboard_sharing_enabled`（默认 `false`）、`clipboard_auto_capture`（默认 `true`）、`clipboard_max_items`（默认 200）、`clipboard_retention_days`（默认 30，0 为不清理）；单条文本上限 64 KB，换行统一为 `\n`；桌面端约每 900ms 轮询系统剪贴板文本（仅桌面生效）；内容不写日志；写入时发布 SSE `clipboard` 事件 |
-| 资料库目录扫描 | 主根与逻辑路径共同定位扫描文件。首次读取、写入后读取、索引超过 90 秒后读取或手动扫描会更新差异。未完成扫描保留上次记录并提示。 |
+| 资料库目录扫描 | 主根与逻辑路径共同定位扫描文件。首次读取、写入后读取、索引超过 90 秒后读取或手动扫描会在后台分批更新差异。未完成扫描保留上次记录并提示。 |
 | 访问令牌 | 除 `/api/health` 与静态前端外，设置 `--token` 后其余 JSON API 与所有写请求需要 `Authorization: Bearer` 或 `X-Meridian-Token`；`?token=` 仅允许只读媒体/事件 `GET /api/files/raw`、`GET /api/events`（供 `<video>/<img>/<iframe>/EventSource`）。桌面端默认启用随机令牌；显式 `MERIDIAN_TOKEN` 可覆盖 |
 | 错误响应 | 领域错误与 HTTP 提取器错误（缺少/非法查询参数、畸形 JSON）统一为 `{code,message,details}` JSON；500 只返回通用 `internal_error` 文案，数据库/IO 细节仅写服务端日志 |
 

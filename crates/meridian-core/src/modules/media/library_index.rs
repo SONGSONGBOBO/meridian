@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
-    time::UNIX_EPOCH,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 const SCAN_MAX_FILES: usize = 5_000;
@@ -41,7 +41,6 @@ struct ScannedFile {
 
 struct ScanPass {
     roots: u32,
-    files: Vec<ScannedFile>,
     truncated: bool,
 }
 
@@ -49,24 +48,49 @@ fn scan_roots_blocking(
     roots: Vec<ScanRoot>,
     skip_keys: HashSet<String>,
     skip_source_ids: HashSet<String>,
+    svc: &AppService,
+    id: u64,
+    sender: tokio::sync::mpsc::Sender<Vec<ScannedFile>>,
 ) -> ScanPass {
-    let mut files: Vec<ScannedFile> = Vec::new();
+    let mut files = Vec::with_capacity(100);
+    let mut discovered = 0usize;
+    let mut last = Instant::now();
     let mut visited = 0usize;
     let mut truncated = false;
     let scanned_roots = roots.len() as u32;
     'roots: for root in roots {
-        if files.len() >= SCAN_MAX_FILES {
+        if discovered >= SCAN_MAX_FILES {
             truncated = true;
             break;
         }
         let mut queue: Vec<(PathBuf, String, usize)> =
             vec![(root.canonical.clone(), root.logical_prefix.clone(), 0)];
         while let Some((dir, logical_dir, depth)) = queue.pop() {
+            if sender.is_closed() {
+                truncated = true;
+                break 'roots;
+            }
             let Ok(read_dir) = std::fs::read_dir(&dir) else {
                 truncated = true;
                 continue;
             };
             for item in read_dir {
+                if sender.is_closed() || svc.inner.library_dirty.load(Ordering::Acquire) {
+                    truncated = true;
+                    break 'roots;
+                }
+                if files.len() >= 100 || last.elapsed() >= Duration::from_millis(150) {
+                    svc.report_discovery(id, visited, discovered, false);
+                    if !files.is_empty()
+                        && sender
+                            .blocking_send(std::mem::replace(&mut files, Vec::with_capacity(100)))
+                            .is_err()
+                    {
+                        truncated = true;
+                        break 'roots;
+                    }
+                    last = Instant::now();
+                }
                 let Ok(item) = item else {
                     truncated = true;
                     continue;
@@ -109,7 +133,7 @@ fn scan_roots_blocking(
                 if !meta.is_file() {
                     continue;
                 }
-                if files.len() >= SCAN_MAX_FILES {
+                if discovered >= SCAN_MAX_FILES {
                     truncated = true;
                     break 'roots;
                 }
@@ -137,6 +161,7 @@ fn scan_roots_blocking(
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                     .map(|duration| duration.as_millis() as i64)
                     .unwrap_or(0);
+                discovered += 1;
                 files.push(ScannedFile {
                     path,
                     file_name: name,
@@ -148,9 +173,14 @@ fn scan_roots_blocking(
             }
         }
     }
+    if !sender.is_closed() {
+        svc.report_discovery(id, visited, discovered, true);
+        if !files.is_empty() {
+            let _ = sender.blocking_send(files);
+        }
+    }
     ScanPass {
         roots: scanned_roots,
-        files,
         truncated,
     }
 }
@@ -175,7 +205,9 @@ impl AppService {
             .clone();
         for root in remote_roots {
             let canonical = std::fs::canonicalize(&root.path).unwrap_or(root.path);
-            if canonical.is_dir() && seen.insert(canonical.clone()) {
+            // Let read_dir report inaccessible roots as truncated. Dropping one
+            // here would incorrectly prune its cached files on a partial scan.
+            if seen.insert(canonical.clone()) {
                 roots.push(ScanRoot {
                     canonical,
                     logical_prefix: format!("{}{}", access::REMOTE_ROOT_PREFIX, root.id),
@@ -185,51 +217,157 @@ impl AppService {
         roots
     }
 
-    /// Scan managed shared roots for files and persist the index used by the
-    /// library listing. Existing archive-linked files are skipped to avoid
-    /// duplicate cards.
-    pub async fn scan_library(&self) -> Result<LibraryScanResult, CoreError> {
-        let requested = now_ms();
-        let mut guard = self.inner.library_scan_lock.lock().await;
-        if let Some(ref fresh) = *guard {
-            if fresh.scanned_at > requested && !self.inner.library_dirty.load(Ordering::Acquire) {
-                return Ok(fresh.clone());
-            }
-        }
-        self.refresh_index(&mut guard).await
+    pub fn library_scan_progress(&self) -> LibraryScanProgress {
+        self.inner.library_scan.borrow().clone()
     }
 
-    pub(super) async fn ensure_library_scanned(&self) -> Result<LibraryScanResult, CoreError> {
-        let mut guard = self.inner.library_scan_lock.lock().await;
-        if let Some(ref fresh) = *guard {
-            if !self.inner.library_dirty.load(Ordering::Acquire)
-                && now_ms().saturating_sub(fresh.scanned_at) < 90_000
+    /// Claim a scan before returning to HTTP. Other callers join the same job,
+    /// including requests arriving before the worker has been polled.
+    pub fn request_library_scan(&self, force: bool) -> Result<LibraryScanProgress, CoreError> {
+        self.ensure_running()?;
+        let mut start = None;
+        self.inner.library_scan.send_if_modified(|s| {
+            if self.inner.shutdown.is_cancelled() || s.running {
+                return false;
+            }
+            let fresh = s
+                .last_result
+                .as_ref()
+                .is_some_and(|r| now_ms().saturating_sub(r.scanned_at) < 90_000);
+            if !force
+                && !self.inner.library_dirty.load(Ordering::Acquire)
+                && s.retry_after.map_or(fresh, |deadline| now_ms() < deadline)
             {
-                return Ok(fresh.clone());
+                return false;
+            }
+            self.inner.library_dirty.store(false, Ordering::Release);
+            *s = LibraryScanProgress {
+                run_id: s.run_id + 1,
+                revision: s.revision + 1,
+                content_revision: s.content_revision,
+                running: true,
+                last_result: s.last_result.take(),
+                ..Default::default()
+            };
+            start = Some(s.clone());
+            true
+        });
+        let Some(progress) = start else {
+            self.ensure_running()?;
+            return Ok(self.library_scan_progress());
+        };
+        let svc = self.clone();
+        let id = progress.run_id;
+        self.publish("library-scan");
+        tokio::spawn(async move {
+            svc.run_library_scan(id).await;
+        });
+        Ok(progress)
+    }
+
+    // Synchronous consumers and older HTTP clients continue to wait for completion.
+    pub async fn scan_library(&self) -> Result<LibraryScanResult, CoreError> {
+        self.request_library_scan(true)?;
+        self.wait_for_index().await
+    }
+
+    pub async fn ensure_library_scanned(&self) -> Result<LibraryScanResult, CoreError> {
+        self.request_library_scan(false)?;
+        self.wait_for_index().await
+    }
+
+    pub(crate) async fn drain_library_scan(&self) {
+        let mut rx = self.inner.library_scan.subscribe();
+        let _ = rx.wait_for(|s| !s.running).await;
+    }
+
+    async fn wait_for_index(&self) -> Result<LibraryScanResult, CoreError> {
+        let mut rx = self.inner.library_scan.subscribe();
+        let status = rx
+            .wait_for(|s| !s.running)
+            .await
+            .map_err(|_| CoreError::conflict("扫描已停止"))?;
+        self.ensure_running()?;
+        if let Some(message) = &status.error {
+            return Err(CoreError::conflict(message.clone()));
+        }
+        status
+            .last_result
+            .clone()
+            .ok_or_else(|| CoreError::conflict("扫描已停止"))
+    }
+
+    fn report_discovery(&self, id: u64, visited: usize, discovered: usize, finished: bool) {
+        if self.inner.library_scan.send_if_modified(|s| {
+            if !s.running || s.run_id != id {
+                return false;
+            }
+            s.visited = visited as u32;
+            s.discovered = discovered as u32;
+            if finished {
+                s.total_files = Some(s.discovered);
+            }
+            s.revision += 1;
+            true
+        }) && (finished || discovered == 0)
+        {
+            self.publish("library-scan");
+        }
+    }
+
+    async fn run_library_scan(&self, mut id: u64) {
+        loop {
+            let result = tokio::select! {
+                biased;
+                _=self.inner.shutdown.cancelled()=>Err(CoreError::conflict("扫描已停止")),
+                pass=self.scan_pass(id)=>pass,
+            };
+            let mut repeat = false;
+            self.inner.library_scan.send_modify(|s| {
+                s.revision += 1;
+                if !self.inner.shutdown.is_cancelled()
+                    && self.inner.library_dirty.swap(false, Ordering::AcqRel)
+                {
+                    // The source changed mid-pass. Discard the incomplete walk and
+                    // coalesce all edits into one new pass without dropping waiters.
+                    id += 1;
+                    *s = LibraryScanProgress {
+                        run_id: id,
+                        revision: s.revision,
+                        content_revision: s.content_revision,
+                        running: true,
+                        last_result: s.last_result.take(),
+                        ..Default::default()
+                    };
+                    repeat = true;
+                    return;
+                }
+                s.running = false;
+                s.content_revision = s.revision;
+                match result {
+                    Ok(scan) => s.last_result = Some(scan),
+                    Err(error) => {
+                        tracing::warn!(%error,"library scan interrupted");
+                        s.retry_after = Some(now_ms() + 30_000);
+                        s.error =
+                            Some("扫描未能完成，已保留现有资料。请检查共享目录后重试。".into());
+                    }
+                }
+            });
+            self.publish("library-scan");
+            if !repeat {
+                self.publish("library");
+                break;
+            }
+            // A burst of uploads should not start a new directory walk per file.
+            tokio::select! {
+                _=self.inner.shutdown.cancelled()=>{},
+                _=tokio::time::sleep(Duration::from_millis(180))=>{},
             }
         }
-        self.refresh_index(&mut guard).await
     }
 
-    pub(crate) async fn mark_library_scan_stale(&self) -> Result<(), CoreError> {
-        self.inner.library_dirty.store(true, Ordering::Release);
-        Ok(())
-    }
-
-    async fn refresh_index(
-        &self,
-        guard: &mut Option<LibraryScanResult>,
-    ) -> Result<LibraryScanResult, CoreError> {
-        // Clear BEFORE walking. A concurrent mutation must survive completion.
-        *guard = None;
-        self.inner.library_dirty.store(false, Ordering::Release);
-        let result = self.scan_library_locked().await?;
-        *guard = Some(result.clone());
-        Ok(result)
-    }
-
-    async fn scan_library_locked(&self) -> Result<LibraryScanResult, CoreError> {
-        let roots = self.library_scan_roots();
+    async fn scan_pass(&self, id: u64) -> Result<LibraryScanResult, CoreError> {
         let mut skip_keys: HashSet<String> = HashSet::new();
         let link_rows = sqlx::query(
             "SELECT file_key, file_rel FROM file_links WHERE root_id=(SELECT id FROM active_root)",
@@ -252,65 +390,118 @@ impl AppService {
             let source_id: String = row.try_get("source_id")?;
             skip_source_ids.insert(source_id.to_lowercase());
         }
-        let pass = tokio::task::spawn_blocking(move || {
-            scan_roots_blocking(roots, skip_keys, skip_source_ids)
-        })
-        .await
-        .map_err(|error| CoreError::bad_request(format!("扫描资料库目录失败：{error}")))?;
-        let now = now_ms();
-        let media_files = pass
-            .files
-            .iter()
-            .filter(|file| matches!(file.category.as_str(), "video" | "image" | "audio"))
-            .count() as u32;
-        let total_files = pass.files.len() as u32;
+        // The blocking thread can run ahead by at most eight batches. It never
+        // opens a DB transaction, and closing the receiver stops the walk.
+        let (sender, mut receiver) = tokio::sync::mpsc::channel::<Vec<ScannedFile>>(8);
+        let svc = self.clone();
+        let walk = tokio::task::spawn_blocking(move || {
+            let roots = svc.library_scan_roots();
+            scan_roots_blocking(roots, skip_keys, skip_source_ids, &svc, id, sender)
+        });
+        let mut seen = Vec::new();
+        let mut media_files = 0;
+        let mut last_notice = None::<Instant>;
+        while let Some(batch) = receiver.recv().await {
+            let changed = self.write_scan_batch(&batch).await?;
+            for file in batch {
+                if file.category != "other" {
+                    media_files += 1;
+                }
+                seen.push(file.path);
+            }
+            self.inner.library_scan.send_modify(|s| {
+                s.indexed = seen.len() as u32;
+                s.media_files = media_files;
+                s.revision += 1;
+                if changed {
+                    s.content_revision = s.revision;
+                }
+            });
+            // Publish a leading tick and cap subsequent events for fast disks.
+            if last_notice.is_none_or(|at| at.elapsed() >= Duration::from_millis(120)) {
+                self.publish("library-scan");
+                last_notice = Some(Instant::now());
+            }
+        }
+        let pass = walk
+            .await
+            .map_err(|error| CoreError::bad_request(format!("扫描资料库目录失败：{error}")))?;
+        // Root changes acquire this same short lock and invalidate the walk.
+        // Never prune on a cancelled, incomplete or superseded snapshot.
+        let _guard = self.inner.library_scan_lock.lock().await;
+        self.check_scan_current()?;
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
-        // Keep the work table connection-local. Only changed records are written to the main DB.
-        sqlx::query("CREATE TEMP TABLE IF NOT EXISTS scan_batch(path TEXT PRIMARY KEY,name TEXT,category TEXT,kind TEXT,size INTEGER,mtime INTEGER,search TEXT)").execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM scan_batch")
+        if !pass.truncated {
+            sqlx::query(
+                "DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root)
+                AND path NOT IN (SELECT value FROM json_each(?))",
+            )
+            .bind(serde_json::to_string(&seen)?)
             .execute(&mut *tx)
             .await?;
-        for files in pass.files.chunks(100) {
-            let mut q = QueryBuilder::<Sqlite>::new("INSERT OR IGNORE INTO scan_batch ");
-            q.push_values(files, |mut b, f| {
-                b.push_bind(&f.path)
-                    .push_bind(&f.file_name)
-                    .push_bind(&f.category)
-                    .push_bind(&f.file_kind)
-                    .push_bind(f.size)
-                    .push_bind(f.modified_at)
-                    .push_bind(f.path.to_lowercase());
-            });
-            q.build().execute(&mut *tx).await?;
         }
-        // SQLite consumes AUTOINCREMENT values even on an UPSERT conflict.
-        // Select changes only, so unchanged rows keep their IDs without churn.
-        sqlx::query("INSERT INTO library_files(root_id,path,file_name,category,file_kind,size,modified_at,scanned_at,search_text)
-            SELECT (SELECT id FROM active_root), b.path,b.name,b.category,b.kind,b.size,b.mtime,?,b.search FROM scan_batch b
-            LEFT JOIN library_files f ON f.root_id=(SELECT id FROM active_root) AND f.path=b.path
-            WHERE f.id IS NULL OR f.size<>b.size OR f.modified_at<>b.mtime OR f.search_text<>b.search OR f.file_kind<>b.kind OR f.category<>b.category
-            ON CONFLICT(root_id,path) DO UPDATE SET file_name=excluded.file_name,category=excluded.category,
-            file_kind=excluded.file_kind,size=excluded.size,modified_at=excluded.modified_at,scanned_at=excluded.scanned_at,search_text=excluded.search_text")
-            .bind(now).execute(&mut *tx).await?;
-        if !pass.truncated {
-            sqlx::query("DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND NOT EXISTS(SELECT 1 FROM scan_batch b WHERE b.path=library_files.path)").execute(&mut *tx).await?;
-        }
-        // A partial walk must never re-expose metadata for a revoked root.
+        self.prune_unshared_library_roots(&mut tx).await?;
+        self.check_scan_current()?;
+        tx.commit().await?;
+        Ok(LibraryScanResult {
+            roots: pass.roots,
+            files: seen.len() as u32,
+            media_files,
+            truncated: pass.truncated,
+            scanned_at: now_ms(),
+        })
+    }
+
+    pub(crate) async fn prune_unshared_library_roots(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+    ) -> Result<(), CoreError> {
         let allowed = self
             .remote_root_infos()
             .into_iter()
             .map(|r| format!("@root/{}/", r.id))
             .collect::<Vec<_>>();
         sqlx::query("DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND substr(path,1,6)='@root/' AND NOT EXISTS(SELECT 1 FROM json_each(?) AS allowed WHERE substr(library_files.path,1,length(allowed.value))=allowed.value)")
-            .bind(serde_json::to_string(&allowed)?).execute(&mut *tx).await?;
+            .bind(serde_json::to_string(&allowed)?).execute(conn).await?;
+        Ok(())
+    }
+
+    fn check_scan_current(&self) -> Result<(), CoreError> {
+        self.ensure_running()?;
+        if self.inner.library_dirty.load(Ordering::Acquire) {
+            return Err(CoreError::conflict("扫描范围已变化"));
+        }
+        Ok(())
+    }
+
+    async fn write_scan_batch(&self, batch: &[ScannedFile]) -> Result<bool, CoreError> {
+        let _guard = self.inner.library_scan_lock.lock().await;
+        self.check_scan_current()?;
+        // Compare before upserting. SQLite otherwise consumes an AUTOINCREMENT
+        // value even for a conflict, and unchanged file IDs must stay stable.
+        let mut q =
+            QueryBuilder::<Sqlite>::new("WITH b(path,name,category,kind,size,mtime,search) AS (");
+        q.push_values(batch, |mut b, f| {
+            b.push_bind(&f.path)
+                .push_bind(&f.file_name)
+                .push_bind(&f.category)
+                .push_bind(&f.file_kind)
+                .push_bind(f.size)
+                .push_bind(f.modified_at)
+                .push_bind(f.path.to_lowercase());
+        });
+        q.push(") INSERT INTO library_files(root_id,path,file_name,category,file_kind,size,modified_at,scanned_at,search_text)
+             SELECT (SELECT id FROM active_root), b.path,b.name,b.category,b.kind,b.size,b.mtime,")
+            .push_bind(now_ms()).push(",b.search FROM b
+             LEFT JOIN library_files f ON f.root_id=(SELECT id FROM active_root) AND f.path=b.path
+             WHERE f.id IS NULL OR f.size<>b.size OR f.modified_at<>b.mtime OR f.search_text<>b.search OR f.file_kind<>b.kind OR f.category<>b.category
+             ON CONFLICT(root_id,path) DO UPDATE SET file_name=excluded.file_name,category=excluded.category,
+             file_kind=excluded.file_kind,size=excluded.size,modified_at=excluded.modified_at,scanned_at=excluded.scanned_at,search_text=excluded.search_text");
+        let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
+        self.check_scan_current()?;
+        let changed = q.build().execute(&mut *tx).await?.rows_affected() > 0;
+        self.check_scan_current()?;
         tx.commit().await?;
-        self.publish("library");
-        Ok(LibraryScanResult {
-            roots: pass.roots,
-            files: total_files,
-            media_files,
-            truncated: pass.truncated,
-            scanned_at: now,
-        })
+        Ok(changed)
     }
 }

@@ -487,3 +487,122 @@ async fn interrupted_replacement_repairs_history_and_tags_without_replaying_a_re
         next.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn library_snapshot_remains_available_on_failure_and_a_retry_clears_the_error() {
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    fs::write(svc.root().join("old.txt"), "old").unwrap();
+    let original = list(&svc).await.items[0].id;
+    sqlx::query("CREATE TRIGGER fail_batch BEFORE INSERT ON library_files BEGIN SELECT RAISE(ABORT,'fixture'); END").execute(svc.pool()).await.unwrap();
+    fs::write(svc.root().join("new.txt"), "new").unwrap();
+    assert!(svc.scan_library().await.is_err());
+    let snapshot = svc
+        .library_snapshot(None, None, None, None, 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.items[0].id, original);
+    assert!(snapshot.scan.error.is_some());
+    assert!(!snapshot.scan.running);
+    sqlx::query("DROP TRIGGER fail_batch")
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    let result = svc.scan_library().await.unwrap();
+    assert_eq!(result.files, 2);
+    assert!(svc.library_scan_progress().error.is_none());
+    assert!(list(&svc).await.items.iter().any(|i| i.id == original));
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_an_inflight_library_scan_and_refuses_more_work() {
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    fs::write(svc.root().join("test.mp4"), "123").unwrap();
+    let tx = svc.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert!(svc.request_library_scan(false).unwrap().running);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while svc.library_scan_progress().total_files.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        svc.shutdown().await;
+    })
+    .await
+    .unwrap();
+    assert!(!svc.library_scan_progress().running);
+    assert!(svc.request_library_scan(true).is_err());
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn changes_during_a_library_walk_are_coalesced_into_a_followup_pass() {
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    fs::write(svc.root().join("first.txt"), "initial").unwrap();
+    let tx = svc.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let first = svc.request_library_scan(false).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while svc.library_scan_progress().total_files.is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(svc.library_scan_progress().total_files, Some(1));
+    for name in ["incoming", "later"] {
+        svc.create_folder_scoped(LOCAL, "", name).await.unwrap();
+        fs::write(svc.root().join(name).join("new.txt"), "arrived").unwrap();
+    }
+    tx.rollback().await.unwrap();
+    let result = svc.ensure_library_scanned().await.unwrap();
+    assert_eq!(result.files, 3);
+    assert_eq!(svc.library_scan_progress().run_id, first.run_id + 1);
+    assert_eq!(list(&svc).await.total, 3);
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn startup_snapshot_excludes_a_root_removed_while_offline() {
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    fs::write(svc.root().join("public.txt"), "public").unwrap();
+    let extra = temp.path().join("extra");
+    fs::create_dir(&extra).unwrap();
+    fs::write(extra.join("private.txt"), "private").unwrap();
+    svc.update_settings(SettingsPatch {
+        remote_roots: Some(vec![SharedRootInput {
+            id: Some("previous".into()),
+            name: None,
+            path: extra.to_string_lossy().into_owned(),
+        }]),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let old = list(&svc).await;
+    let removed = old
+        .items
+        .iter()
+        .find(|item| item.title == "private.txt")
+        .unwrap()
+        .id;
+    svc.shutdown().await;
+    sqlx::query("DELETE FROM remote_roots WHERE id='previous'")
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    let next = open(&temp, "share").await;
+    let cached = next
+        .library_snapshot(None, None, None, None, 24, 0)
+        .await
+        .unwrap();
+    assert_eq!(cached.scan.run_id, 0);
+    assert_eq!(cached.total, 1);
+    assert_eq!(cached.items[0].title, "public.txt");
+    assert!(matches!(
+        next.get_library_item(removed).await,
+        Err(CoreError::NotFound(_))
+    ));
+    next.shutdown().await;
+}

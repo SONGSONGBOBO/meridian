@@ -53,7 +53,7 @@
 | GET | `/api/overview` | 总览聚合：`share`、`counts`、`completedDownloads`、`completedBytes`、`recentDownloads`、`recentReady`、`weekly`（近 7 天 done/failed/canceled） |
 | GET | `/api/settings` | `{maxConcurrentDownloads, defaultDownloadDir, remoteRoots:[{id,name,path}]}` |
 | PATCH | `/api/settings` | 部分更新上述字段；同时下载数 1–8；`defaultDownloadDir` 为共享根内相对路径（正斜杠存储），`""` 表示共享根目录本身；不限制目录层级（总长度 ≤4096、单段 ≤255；仍拒绝 `..`、绝对路径、盘符/冒号、控制字符、Windows 保留名与结尾点/空格）。`remoteRoots` 仅本机（`local`）请求可修改（远程请求 403），数组元素 `{id?,name?,path}`，`path` 必须为已存在的绝对目录，每项 canonicalize 后不得与主共享根重复、不得包含或位于 `<data-dir>` 内；修改后立即对新的 LAN / 远程请求生效并持久化到 SQLite `remote_roots` 表（不再以 JSON 值存入 settings；旧 `settings.remote_roots` JSON 在启动时一次性迁移并删除） |
-| GET | `/api/events` | SSE；事件 `change`，`data: {kind, at}`，kind ∈ `parse, download, history, files, library, settings, clipboard, refresh`；15 秒 keep-alive |
+| GET | `/api/events` | SSE；事件 `change`，`data: {kind, at}`，kind ∈ `parse, download, history, files, library, library-scan, settings, clipboard, refresh`；15 秒 keep-alive |
 | GET | `/api/system/dirs?path=` | 专用目录浏览（供目录选择器）：支持与文件浏览相同的逻辑路径（主共享根相对路径、`@locations`、`@root/<id>/...`，本机还可传绝对路径）；只返回子目录；返回 `{path,parent,breadcrumbs,entries:[{name,path,modifiedAt}],total,rootName}`，按名称自然排序；不含文件 |
 
 ## 文件
@@ -183,6 +183,9 @@
 | DELETE | `/api/history/downloads/{id}` | 删除一条历史下载；204 |
 | DELETE | `/api/history/downloads` | 清空历史下载；`{removed}` |
 | GET | `/api/library?q=&uploader=&extractor=&category=&limit=24&offset=0` | 媒体档案检索；`q` 匹配标题 / 作者 / 简介；`category` ∈ `video,image,audio,other`（非法 400），按解析元数据分类；`limit` 1–100；返回 `{items,total,limit,offset,uploaders,extractors,categories:[{key,label,count}]}`；每条 `item.category` 为分类键。桌面端授权设备管理通过本机 Tauri 命令（`list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device`）操作，不暴露为 HTTP 管理接口。 |
+| GET | `/api/library?background=true` | 立即读取当前可用索引，必要时启动后台扫描。支持相同的搜索、分页和 `overview=true`。响应中的 `scan` 为当前扫描状态 |
+| GET | `/api/library/scan` | 仅读取当前扫描状态，不触发扫描。授权的只读设备也可使用 |
+| POST | `/api/library/scan?background=true` | 异步扫描，返回 HTTP 202 和扫描状态。已有扫描时加入同一任务。需工作区请求头和写入权限 |
 | POST | `/api/library/scan` | 立即递归扫描主共享根与已配置共享路径并刷新 `library_files` 索引；返回 `{roots,files,mediaFiles,truncated,scannedAt}`；上限 5000 文件 / 50000 访问项 / 深度 16，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library` 事件 |
 | GET | `/api/library/{id}` | 获取单个资料条目 `LibraryItem`。正 ID 为解析档案（含关联本地文件 `localFiles`）；负 ID 为目录扫描出的文件条目（`origin="file"`，`fileRel` 等字段）；`id` 不存在返回 404，非数字返回 400 |
 | GET | `/api/videos/{id}/thumb` | 返回档案来源封面图片（JPEG/PNG/WebP/GIF）。服务端按 `webpage_url` 来源域与来源站点（如 `www.pornhub.com`）带 `Referer` 抓取，规避 CDN 防盗链并在 `<data-dir>/thumb-cache/` 缓存；无封面/档案不存在返回 404。接受查询令牌。 |
@@ -190,6 +193,19 @@
 `ParseHistoryItem`：`{id,url,videoId,queueSeq,createdAt,startedAt,finishedAt,updatedAt,archivedAt,downloadJobId,downloadStatus,downloadError,info}`。`downloadStatus` 优先来自 `download_history`，否则来自仍在运行的 `download_jobs`（镜像当前阶段）；两者都不存在时为 `null`。
 
 `LibraryItem`：`{id,extractor,sourceId,title,uploader,durationSecs,uploadDate,viewCount,description,webpageUrl,thumbnailUrl,isLive,formatsCount,parsedCount,firstSeenAt,lastParsedAt,localFiles,category,origin,fileRel,fileSize,fileModifiedAt}`。`origin` ∈ `archive` / `file`；目录扫描条目使用负 `id`、`extractor="本地文件"`，`localFiles` 含对应磁盘文件。`localFiles` 由 `file_links` 关联当前视频档案的本地文件，并在每次查询时检查磁盘：`[{fileRel,fileName,exists,size}]`，按 `fileRel` 排序；`size` 在文件不存在/不可读时为 `null`，越出共享根或无法解析的 `fileRel` 一律视为不存在（忽略错误，不泄露根外信息）。
+
+未传 `background=true` 的原有列表和扫描接口仍等待扫描完成。状态字段如下。
+
+| 字段 | 含义 |
+| --- | --- |
+| `runId` / `running` | 当前服务实例内的轮次和运行状态。扫描期间发生变动时会合并启动下一轮 |
+| `revision` / `contentRevision` | 进度版本和最近一次索引变更或扫描完成的版本。只需在结果版本超过列表快照版本时刷新当前列表 |
+| `visited` / `discovered` | 已检查的目录项数和已发现的可收录文件数 |
+| `indexed` / `mediaFiles` | 本轮已处理文件数及其中的媒体文件数，包含未变化的记录 |
+| `totalFiles` | 遍历完成前为 `null`。已知后可计算百分比。以 `running=false` 和 `error=null` 确认成功，检查 `lastResult.truncated` 判断是否部分扫描 |
+| `lastResult` / `error` | 上次完成的扫描结果及当前错误，初始均为 `null` |
+
+SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知刷新资料库。客户端从断线或后台恢复时可以直接查询状态。状态响应不包含系统绝对路径。
 
 `GET /api/library` 响应新增 `scannedFiles`（`library_files` 当前索引总数，含被过滤器隐藏的条目）与 `lastScannedAt`（毫秒时间戳或 `null`）；truncated 表示本次扫描不完整。首次查询及扫描超过 90 秒后的查询会刷新，文件写操作后索引失效并在下次列表请求时重扫。`categories[].count` 与 `total` 同时包含解析档案与目录扫描文件；`extractors` 含 `本地文件` 来源（有扫描文件时）。`q` 对扫描文件匹配文件名与逻辑路径。
 

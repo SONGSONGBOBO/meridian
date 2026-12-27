@@ -110,7 +110,8 @@ impl AppService {
             settings_lock: Mutex::new(()),
             file_mutations: Mutex::new(()),
             uploads: tokio::sync::Semaphore::new(4),
-            library_scan_lock: Mutex::new(None),
+            library_scan_lock: Mutex::new(()),
+            library_scan: tokio::sync::watch::channel(Default::default()).0,
             library_dirty: AtomicBool::new(true),
             probe_cache: ProbeCache::default(),
         };
@@ -121,6 +122,12 @@ impl AppService {
             elapsed_ms = init_started.elapsed().as_millis() as u64,
             "app service ready"
         );
+        // Background reads can return cached rows before the first walk. Do not
+        // expose paths from a previous launch that no longer belong to this share.
+        {
+            let mut conn = service.inner.pool.acquire().await?;
+            service.prune_unshared_library_roots(&mut conn).await?;
+        }
         // Version probing spawns external tools; do it after startup so the
         // window/HTTP server appear immediately, then publish updated info.
         let tools_snapshot = resolved_tools;
@@ -145,6 +152,11 @@ impl AppService {
             });
         }
         Ok(service)
+    }
+
+    pub(crate) async fn mark_library_scan_stale(&self) -> Result<(), CoreError> {
+        self.inner.library_dirty.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub fn pool(&self) -> &SqlitePool {

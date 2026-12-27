@@ -92,7 +92,11 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 
 **存储原则**：所有需要跨重启保留的服务/桌面端状态均存入 `<data-dir>/meridian.sqlite`；不再写入 `desktop-config.json`、`share-devices.json` 或 `settings.remote_roots` JSON 值。`platform/local_db.rs` 使用 `rusqlite` 提供同步连接（与 `sqlx` 池共享同一个 SQLite 文件，WAL + busy_timeout），用于应用异步服务启动前读取桌面共享根以及授权设备管理；旧 `desktop-config.json`、`share-devices.json`、`desktop-share-token` 和旧 `settings.remote_roots` JSON 值在首次启动时迁移入库后删除/清除。剪贴板的 `shared`、`pinned` 为 `clipboard_items` 表列，共享开关/自动采集/条数/保留天数为 `settings` 键值行（不是 JSON blob）。
 
-**资料库目录扫描** 由 `library_index.rs` 合并并发扫描，在 SQLite 临时表汇总差异并按 (root_id, path) 更新，保留未改动的 ID。首次访问、写入失效和超过 90 秒时触发读取刷新。扫描上限为 5,000 条、50,000 次访问、16 层深度。截断时保留未遍历的旧条目并显示警告。目录撤销即时清理对应索引。查询按时间和有符号 ID 合并分页后，仅检查当前页的文件状态。
+**资料库目录扫描** 由 `library_index.rs` 统一调度。每个服务用一个 Tokio watch 通道保存进度，并发请求共享一个后台任务。等待式接口订阅完成状态，页面以 `background=true` 直接读取当前已提交的 SQLite 快照。
+
+目录遍历运行于阻塞线程，通过容量为 8 的有界通道发送文件批次，每批最多 100 条，慢目录也定期发送已发现的文件。短事务按 (root_id, path) 增量写入，保留稳定 ID。只有完整遍历才清理本轮未出现的路径。修改共享目录时与每次提交互斥，写入失效会中止过期扫描并合并后续请求。退出和工作区切换时停止旧扫描，不等待慢磁盘操作持有数据库写锁。
+
+Web 端通过 `library-scan` 事件和状态查询跟踪进度，仅在数据变化后更新当前分类或列表，扫描结束发送 `library` 事件。页面保留当前筛选和分页，不在每次进度变化时重载详情。首次访问、写入失效和超过 90 秒时触发读取刷新。扫描上限为 5,000 条、50,000 次访问、16 层深度。截断时保留未遍历的旧条目并显示警告。目录撤销即时清理对应索引。查询按时间和有符号 ID 合并分页后，仅检查当前页的文件状态。
 
 **工作区边界** API 用每次启动生成的 workspaceId 拒绝跨根提交旧操作。根目录层的 @root 与 @locations 由虚拟路径保留。切换前在设置锁内重新读取附加根授权。每个连接池在连接建立时写入连接私有的 active_root。主根规范路径摘要作为 root_id，相对路径或额外根逻辑路径作为第二维度。迁移前自动快照，无法确定旧归属时隔离保存。文件写入使用同目录暂存，创建时拒绝覆盖。重命名和删除先写入 file_operations 意图，磁盘完成后在短事务内更新整棵子树，启动时根据磁盘状态恢复未完成的操作。
 

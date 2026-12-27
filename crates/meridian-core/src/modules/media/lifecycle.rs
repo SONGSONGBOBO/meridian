@@ -112,6 +112,7 @@ impl AppService {
             persist()?;
             self.inner.shutdown.cancel();
             drop(control);
+            self.drain_library_scan().await;
             let workers = old.take().expect("checked while locked");
             for task in workers.tasks {
                 let _ = task.await;
@@ -126,6 +127,7 @@ impl AppService {
     pub async fn shutdown(&self) {
         let mut owner = self.inner.workers.lock().await;
         self.inner.shutdown.cancel();
+        self.drain_library_scan().await;
         for token in self.inner.parse_cancels.lock().await.values() {
             token.cancel();
         }

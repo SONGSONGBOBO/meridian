@@ -173,7 +173,10 @@ pub fn build_router(
             delete(history::remove_download_history),
         )
         .route("/api/library", get(library::list_library))
-        .route("/api/library/scan", post(library::scan_library))
+        .route(
+            "/api/library/scan",
+            get(library::scan_status).post(library::scan_library),
+        )
         .route("/api/library/{id}", get(library::get_library))
         .route("/api/videos/{id}/thumb", get(library::video_thumbnail))
         .route(

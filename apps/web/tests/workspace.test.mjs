@@ -86,3 +86,19 @@ test('download controls distinguish active work, backoff, retained checkpoints a
   assert.ok(!hasCheckpoint({status:'paused',engine:'lux',downloadedBytes:100}));
   assert.ok(!hasCheckpoint({status:'paused',engine:'yt-dlp',downloadedBytes:0}));
 });
+
+import { latestScan, scanLabel, scanPercentage } from '../src/modules/media-vault/library/scanPolicy.ts';
+
+test('library scan progress uses real counts and never shows completion before commit', () => {
+  const walk = { running: true, revision: 2, visited: 320, indexed: 100, totalFiles: null };
+  const indexing = { ...walk, totalFiles: 400, revision: 3 };
+  const done = { ...indexing, indexed: 400, revision: 4, running: false, lastResult: { files:400 } };
+  assert.equal(scanPercentage(walk), null);
+  assert.match(scanLabel(walk), /320/);
+  assert.equal(scanPercentage(indexing), 25);
+  assert.equal(scanPercentage({...indexing, indexed:400}), 99);
+  assert.equal(scanPercentage(done), 100);
+  assert.equal(scanPercentage({...done, error:'failed'}), null);
+  assert.equal(latestScan(done, walk), done);
+  assert.equal(latestScan(undefined, indexing), indexing);
+});

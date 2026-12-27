@@ -20,7 +20,7 @@ import type {
   FileWriteResponse,
   LibraryItem,
   LibraryResponse,
-  LibraryScanResult,
+  LibraryScanProgress,
   Overview,
   ParseHistoryPage,
   ParseAttempt,
@@ -311,13 +311,14 @@ export const api = {
       limit?: number;
       offset?: number;
     }) {
-      return request<LibraryResponse>(`/api/library${toQuery(params)}`);
+      return request<LibraryResponse>(`/api/library${toQuery({ ...params, background: true })}`);
     },
     get(id: number) {
       return request<LibraryItem>(`/api/library/${id}`);
     },
+    scanStatus: () => request<LibraryScanProgress>('/api/library/scan'),
     scan() {
-      return request<LibraryScanResult>('/api/library/scan', { method: 'POST' });
+      return request<LibraryScanProgress>('/api/library/scan?background=true', { method: 'POST' });
     },
   },
   tools: {

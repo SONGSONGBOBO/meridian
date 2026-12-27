@@ -784,6 +784,8 @@ pub struct LibraryCategoryFacet {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryResponse {
+    #[serde(default)]
+    pub scan: LibraryScanProgress,
     pub items: Vec<LibraryItem>,
     pub total: u32,
     pub limit: u32,
@@ -797,6 +799,25 @@ pub struct LibraryResponse {
     pub last_scanned_at: Option<Millis>,
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// Path-free snapshot shared by all clients of this workspace.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryScanProgress {
+    #[serde(skip)]
+    pub(crate) retry_after: Option<Millis>,
+    pub run_id: u64,
+    pub revision: u64,
+    pub content_revision: u64,
+    pub running: bool,
+    pub visited: u32,
+    pub discovered: u32,
+    pub indexed: u32,
+    pub media_files: u32,
+    pub total_files: Option<u32>,
+    pub last_result: Option<LibraryScanResult>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
