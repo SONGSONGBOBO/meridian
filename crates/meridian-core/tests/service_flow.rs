@@ -1837,13 +1837,17 @@ async fn file_management_crud_and_library_directory_scan_are_scoped_and_safe() {
         )
         .await
         .unwrap();
-    // The default macOS temporary directory uses /var, an alias of /private/var.
-    #[cfg(unix)]
-    let abs_path = std::fs::canonicalize(&abs_path)
+    // Canonicalization expands macOS /var aliases and Windows 8.3 temp
+    // names. The API uses forward slashes without Win32 verbatim prefixes.
+    let expected = std::fs::canonicalize(&abs_path)
         .unwrap()
         .to_string_lossy()
-        .into_owned();
-    assert_eq!(abs_written.path, abs_path.replace('\\', "/"));
+        .replace('\\', "/");
+    #[cfg(windows)]
+    let expected = expected
+        .replacen("//?/UNC/", "//", 1)
+        .replacen("//?/", "", 1);
+    assert_eq!(abs_written.path, expected);
     assert!(root.join("Media/abs.txt").is_file());
 
     // Shared roots themselves cannot be renamed/deleted; remote absolute paths
