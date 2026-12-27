@@ -10,7 +10,7 @@ import {
 import { cn, formatBytes, formatShortDate } from '../../../lib/utils';
 import { FileIcon } from '../../../components/FileIcon';
 import { Skeleton } from '../../../components/ui/skeleton';
-import { FileRowActions, type FileActionHandlers } from './FileActions';
+import { FileRowActions, folderClickProps, type FileActionHandlers } from './FileActions';
 import { AuthorPill, PathChip, TagPill } from './FilePills';
 
 function EntryThumb({ entry }: { entry: FileEntry }) {
@@ -207,7 +207,7 @@ export function FileTable({
               <div className="min-w-0 flex-1">
                 <button
                   type="button"
-                  onClick={() => onOpen(entry)}
+                  {...(entry.isDir ? folderClickProps(entry.path, onOpenDir, actions.onOpenTab) : { onClick: () => onOpen(entry) })}
                   title={
                     entry.isDir
                       ? `打开文件夹 ${entry.name}`

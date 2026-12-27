@@ -6,7 +6,7 @@ import { fileKindLabel, parentRel } from '../../../lib/files';
 import { formatBytes, formatShortDate } from '../../../lib/utils';
 import { FileIcon } from '../../../components/FileIcon';
 import { Skeleton } from '../../../components/ui/skeleton';
-import { FileRowActions, type FileActionHandlers } from './FileActions';
+import { FileRowActions, folderClickProps, type FileActionHandlers } from './FileActions';
 import { AuthorPill, PathChip, TagPill } from './FilePills';
 
 interface FileGridProps extends FileActionHandlers {
@@ -49,7 +49,7 @@ function GridCard({
     >
       <button
         type="button"
-        onClick={() => onOpen(entry)}
+        {...(entry.isDir ? folderClickProps(entry.path, onOpenDir, actions.onOpenTab) : { onClick: () => onOpen(entry) })}
         aria-label={entry.isDir ? `打开文件夹 ${entry.name}` : `打开 ${entry.name}`}
         className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
@@ -88,7 +88,7 @@ function GridCard({
         <div className="flex min-w-0 items-start justify-between gap-1">
           <button
             type="button"
-            onClick={() => onOpen(entry)}
+            {...(entry.isDir ? folderClickProps(entry.path, onOpenDir, actions.onOpenTab) : { onClick: () => onOpen(entry) })}
             title={entry.name}
             className="min-w-0 flex-1 truncate rounded-sm text-left text-sm font-medium text-foreground outline-none transition-colors hover:text-accent focus-visible:ring-2 focus-visible:ring-ring/50"
           >

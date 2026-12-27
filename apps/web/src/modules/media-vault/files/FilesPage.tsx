@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  useLocation,
   useNavigate,
   useOutletContext,
-  useSearchParams,
 } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -31,8 +29,6 @@ import {
   isValidSort,
   parentRel,
   previewStub,
-  readRememberedPath,
-  readSortCookie,
   rememberPath,
   rememberSort,
 } from '../../../lib/files';
@@ -47,7 +43,6 @@ import type {
 import { cn, copyText } from '../../../lib/utils';
 import { PageHeader } from '../../../components/ui/page-header';
 import { Button } from '../../../components/ui/button';
-import { Card } from '../../../components/ui/card';
 import { IconButton } from '../../../components/ui/icon-button';
 import { Input } from '../../../components/ui/input';
 import { Select, type SelectOption } from '../../../components/ui/select';
@@ -59,73 +54,53 @@ import { PreviewDialog } from './PreviewDialog';
 import { scopeUnavailable } from './fileEditPolicy';
 import { FileDetailDrawer } from './FileDetailDrawer';
 import { TagDialog } from './TagDialog';
+import { FileTabPanel } from './FileTabBar';
+import { useFileTabs, useFileTabScroll } from './useFileTabs';
+import { folderClickProps } from './FileActions';
 import { FileManageDialogs, type FileManageAction } from './FileManageDialogs';
 
 const PAGE_SIZE = 100;
 const ALL = '__all__';
 type SortField = 'name' | 'size' | 'mtime';
 
-function initialPathFor(params: URLSearchParams): string {
-  if (params.has('path')) return params.get('path') ?? '';
-  const preview = params.get('preview');
-  if (preview) return parentRel(preview);
-  return readRememberedPath() || usePreferences.getState().filesPath || '';
-}
-
 export default function FilesPage() {
-  const system = useOutletContext<SystemInfo | undefined>();
+  const system = useOutletContext<SystemInfo>();
   const navigate = useNavigate();
-  const location = useLocation();
   const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
-
-  const prefsSort = usePreferences((state) => state.sort);
-  const viewMode = usePreferences((state) => state.viewMode);
-  const setViewMode = usePreferences((state) => state.setViewMode);
+  const tabs = useFileTabs(system);
+  const { active, params: searchParams, setView: setViewMode, previewRel, previewFromList, commit } = tabs;
+  const viewMode = active.view;
   const setSortPref = usePreferences((state) => state.setSort);
-  const storedPath = usePreferences((state) => state.filesPath);
   const setStoredPath = usePreferences((state) => state.setFilesPath);
-  const [initialRemembered] = useState(
-    () => initialPathFor(searchParams) || readRememberedPath() || storedPath || '',
-  );
-  const rememberedRef = useRef(initialRemembered);
-
-  const hasPathParam = searchParams.has('path');
-  const path = hasPathParam ? (searchParams.get('path') ?? '') : rememberedRef.current;
+  const path = searchParams.get('path') ?? '';
   const sortParam = searchParams.get('sort');
-  const cookieSort = readSortCookie();
-  const sort: FileSort = isValidSort(sortParam)
-    ? sortParam
-    : isValidSort(cookieSort)
-      ? cookieSort
-      : isValidSort(prefsSort)
-        ? prefsSort
-        : 'name-asc';
+  const sort: FileSort = isValidSort(sortParam) ? sortParam : 'name-asc';
   const tag = searchParams.get('tag') ?? '';
   const author = searchParams.get('author') ?? '';
   const search = (searchParams.get('q') ?? '').trim();
   const page = Math.max(1, Math.min(1_000_000, Number.parseInt(searchParams.get("page") ?? "1", 10) || 1));
-  const previewRel = searchParams.get('preview') ?? '';
-  const [searchInput, setSearchInput] = useState(search);
+  const [drafts, setDrafts] = useState<Record<number, { path: string; search: string; value: string }>>({});
+  const draft = drafts[active.id];
+  const searchInput = draft?.path === path && draft.search === search ? draft.value : search;
+  const setSearchInput = (value: string) =>
+    setDrafts(current => ({ ...current, [active.id]: { path, search, value } }));
+  // A draft survives tab switches, but not a submitted search or a closed tab.
+  useEffect(() => {
+    setDrafts(current => {
+      const open = new Set(tabs.items.map(item => item.id));
+      const keep = Object.entries(current).filter(([key, draft]) =>
+        open.has(Number(key)) && (Number(key) !== active.id || (draft.path === path && draft.search === search)),
+      );
+      return keep.length === Object.keys(current).length ? current : Object.fromEntries(keep);
+    });
+  }, [tabs.items, active.id, path, search]);
+
   const [tagEntry, setTagEntry] = useState<FileEntry | null>(null);
   const [detailEntry, setDetailEntry] = useState<FileEntry | null>(null);
   const [detailReparsing, setDetailReparsing] = useState<number | null>(null);
   const [manageAction, setManageAction] = useState<FileManageAction | null>(null);
   const [uploading, setUploading] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    setSearchInput(search);
-  }, [search]);
-
-  // Ensure the URL always names a directory once the files page is opened.
-  useEffect(() => {
-    if (!searchParams.has('path')) {
-      const next = new URLSearchParams(searchParams);
-      next.set('path', rememberedRef.current);
-      setSearchParams(next, { replace: true });
-    }
-  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     rememberPath(path);
@@ -138,25 +113,6 @@ export default function FilesPage() {
     setSortPref(sort);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sort]);
-
-  const commit = (
-    changes: Record<string, string | null>,
-    options: { replace?: boolean; state?: unknown; pathValue?: string } = {},
-  ) => {
-    const next = new URLSearchParams(searchParams);
-    if (["sort", "tag", "author", "q", "path"].some((key) => key in changes)) next.delete("page");
-    let resolvedPath = options.pathValue ?? path;
-    for (const [key, value] of Object.entries(changes)) {
-      if (key === 'path') {
-        if (value !== null) resolvedPath = value;
-        continue;
-      }
-      if (value === null || value === '') next.delete(key);
-      else next.set(key, value);
-    }
-    next.set('path', resolvedPath);
-    setSearchParams(next, { replace: options.replace ?? true, state: options.state });
-  };
 
   const [dragging, setDragging] = useState(false);
   const [blockedPath, setBlockedPath] = useState<string | null>(null);
@@ -215,6 +171,7 @@ export default function FilesPage() {
     ? (searchQ.data?.items ?? [])
     : (listingQ.data?.entries ?? []);
   const isLoading = activeQuery.isPending;
+  useFileTabScroll(tabs.items, active, !isLoading || denied);
   const total = search ? (searchQ.data?.total ?? 0) : (listingQ.data?.total ?? 0);
   const filtered = !search && Boolean(listingQ.data?.filtered);
   const truncated = search ? Boolean(searchQ.data?.truncated) : false;
@@ -263,10 +220,6 @@ export default function FilesPage() {
       { replace: !push },
     );
   };
-
-  const previewFromList = Boolean(
-    (location.state as { previewFromList?: boolean } | null)?.previewFromList,
-  );
 
   const closePreview = () => {
     if (previewFromList) {
@@ -479,6 +432,12 @@ export default function FilesPage() {
   };
 
   const handleManageSuccess = (action: FileManageAction, resultPath: string | null) => {
+    if (action.type === 'rename' && resultPath && action.entry.isDir) {
+      tabs.folderChanged(action.entry.path, resultPath);
+    }
+    if (action.type === 'delete' && action.entry.isDir) {
+      tabs.folderChanged(action.entry.path, null);
+    }
     if (action.type === 'rename' && resultPath) {
       if (previewRel === action.entry.path) {
         commit({ preview: resultPath }, { replace: true });
@@ -604,21 +563,24 @@ export default function FilesPage() {
 
   if (denied) {
     return (
-      <EmptyState
-        icon={<TriangleAlert size={22} aria-hidden="true" />}
-        title="目录不可用"
-        description="目录可能已移动、被删除，或主机已撤销访问权限。"
-        action={
-          <div className="flex gap-2">
-            <Button size="sm" onClick={() => openDir('@locations')}>查看位置</Button>
-            <Button size="sm" variant="outline" onClick={() => setBlockedPath(null)}>重试</Button>
-          </div>
-        }
-      />
+      <FileTabPanel tabs={tabs} system={system}>
+        <EmptyState
+          icon={<TriangleAlert size={22} aria-hidden="true" />}
+          title="目录不可用"
+          description="目录可能已移动、被删除，或主机已撤销访问权限。"
+          action={
+            <div className="flex gap-2">
+              <Button size="sm" onClick={() => openDir('@locations')}>查看位置</Button>
+              <Button size="sm" variant="outline" onClick={() => setBlockedPath(null)}>重试</Button>
+            </div>
+          }
+        />
+      </FileTabPanel>
     );
   }
 
   const actionHandlers = {
+    onOpenTab: tabs.open,
     onOpen: openEntry,
     onOpenDir: (target: string) => openDir(target),
     onFilterTag: filterTag,
@@ -732,7 +694,7 @@ export default function FilesPage() {
         }}
       />
 
-      <Card className="overflow-hidden">
+      <FileTabPanel tabs={tabs} system={system}>
         <div className="space-y-3 border-b border-border p-3 sm:p-4">
           <div className="flex flex-wrap items-center gap-2">
             <IconButton
@@ -764,7 +726,7 @@ export default function FilesPage() {
                     <span className="inline-flex min-w-0 items-center gap-0.5">
                       <button
                         type="button"
-                        onClick={() => openDir('@locations')}
+                        {...folderClickProps('@locations', openDir, tabs.open)}
                         className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                         title="位置：本机磁盘、个人目录与共享路径"
                       >
@@ -794,7 +756,7 @@ export default function FilesPage() {
                         ) : null}
                         <button
                           type="button"
-                          onClick={() => openDir(crumb.path)}
+                          {...folderClickProps(crumb.path, openDir, tabs.open)}
                           aria-current={last ? 'page' : undefined}
                           className={cn(
                             'max-w-[10rem] truncate rounded-sm px-1.5 py-0.5 text-xs transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50',
@@ -965,7 +927,7 @@ export default function FilesPage() {
             {!search ? <span>排序：{sortLabel(sort)}</span> : null}
           </div>
         ) : null}
-      </Card>
+      </FileTabPanel>
 
       <PreviewDialog
         entry={previewEntry}

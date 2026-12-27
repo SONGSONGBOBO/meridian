@@ -1,4 +1,6 @@
+import type { MouseEvent } from 'react';
 import {
+  SquareArrowOutUpRight,
   Copy,
   Download,
   FilePenLine,
@@ -19,7 +21,25 @@ import {
   DropdownMenuTrigger,
 } from '../../../components/ui/dropdown-menu';
 
+export function folderClickProps(
+  path: string,
+  open: (path: string) => void,
+  openTab: (path: string) => void,
+) {
+  return {
+    onClick: (event: MouseEvent) => (event.ctrlKey || event.metaKey ? openTab : open)(path),
+    onMouseDown: (event: MouseEvent) => { if (event.button === 1) event.preventDefault(); },
+    onAuxClick: (event: MouseEvent) => {
+      if (event.button === 1) {
+        event.preventDefault();
+        openTab(path);
+      }
+    },
+  };
+}
+
 export interface FileActionHandlers {
+  onOpenTab: (path: string) => void;
   onOpen: (entry: FileEntry) => void;
   onOpenDir: (path: string) => void;
   onFilterTag: (entry: FileEntry, tagName: string) => void;
@@ -38,6 +58,7 @@ export interface FileActionHandlers {
 interface FileRowActionsProps
   extends Pick<
     FileActionHandlers,
+    | 'onOpenTab'
     | 'onEditTags'
     | 'onDownload'
     | 'onCopyLink'
@@ -55,6 +76,7 @@ interface FileRowActionsProps
 export function FileRowActions({
   entry,
   mode = 'table',
+  onOpenTab,
   onEditTags,
   onDownload,
   onCopyLink,
@@ -65,6 +87,18 @@ export function FileRowActions({
   onEditText,
   canWrite = false,
 }: FileRowActionsProps) {
+  const openTabButton = entry.isDir && (
+    <IconButton label={`在新标签页打开 ${entry.name}`} size="sm" onClick={() => onOpenTab(entry.path)}>
+      <SquareArrowOutUpRight size={15} aria-hidden="true" />
+    </IconButton>
+  );
+  const openTabMenu = entry.isDir && (
+    <DropdownMenuItem onSelect={() => onOpenTab(entry.path)}>
+      <SquareArrowOutUpRight size={14} aria-hidden="true" />
+      在新标签页打开
+    </DropdownMenuItem>
+  );
+
   const deleteButton = canWrite && onDelete ? (
     <IconButton label={`删除 ${entry.name}`} size="sm" onClick={() => onDelete(entry)}
       className="hover:bg-danger-soft hover:text-danger focus-visible:text-danger">
@@ -108,6 +142,7 @@ export function FileRowActions({
             </IconButton>
           </>
         ) : null}
+        {openTabButton}
         {deleteButton}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -116,6 +151,7 @@ export function FileRowActions({
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {openTabMenu}
             {!entry.isDir ? (
               <DropdownMenuItem onSelect={() => onShowDetails(entry)}>
                 <Info size={14} aria-hidden="true" />
@@ -179,6 +215,7 @@ export function FileRowActions({
 
   return (
     <div className="flex items-center gap-0.5">
+      {openTabButton}
       {deleteButton}
       {!entry.isDir && !deleteButton ? (
         <IconButton
@@ -196,6 +233,7 @@ export function FileRowActions({
           </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {openTabMenu}
           {!entry.isDir ? (
             <DropdownMenuItem onSelect={() => onShowDetails(entry)}>
               <Info size={14} aria-hidden="true" />
