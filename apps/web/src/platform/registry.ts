@@ -58,7 +58,7 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       description: '浏览、搜索、排序、标签与预览共享空间中的文件',
       groupId: 'media-vault',
     },
-    {
+    ...(__DOWNLOADS__ ? [{
       id: 'downloads',
       label: '下载',
       shortLabel: '下载',
@@ -66,9 +66,9 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       icon: Download,
       description: '粘贴链接解析、选择格式并管理下载队列与历史',
       groupId: 'media-vault',
-      badge: 'pending',
-    },
-    {
+      badge: 'pending' as const,
+    }] : []),
+    ...(__LIBRARY__ ? [{
       id: 'library',
       label: '资料库',
       shortLabel: '资料库',
@@ -76,8 +76,8 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       icon: Library,
       description: '检索媒体档案、查看详情并定位本地文件',
       groupId: 'media-vault',
-    },
-    {
+    }] : []),
+    ...(__BOOKS__ ? [{
       id: 'books',
       label: '书架',
       shortLabel: '书架',
@@ -85,8 +85,8 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       icon: BookOpen,
       description: '导入、分组和阅读书籍与文档',
       groupId: 'media-vault',
-    },
-    {
+    }] : []),
+    ...(__CLIPBOARD__ ? [{
       id: 'clipboard',
       label: '剪贴板',
       shortLabel: '剪贴板',
@@ -94,7 +94,7 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       icon: Clipboard,
       description: '本机剪贴板历史与跨设备共享',
       groupId: 'media-vault',
-    },
+    }] : []),
   ],
   get routes() { return this.navItems.map(item => item.to); },
 };
@@ -109,13 +109,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: '主题模式与显示偏好',
     group: '通用',
   },
-  {
+  ...(__DOWNLOADS__ ? [{
     id: 'download-defaults',
     label: '下载默认值',
     icon: Download,
     description: '保存目录、并发与分片线程',
     group: '通用',
-  },
+  }] : []),
   {
     id: 'workspace',
     label: '共享空间',
@@ -130,20 +130,20 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: '一设备一令牌、二维码配对、刷新与吊销',
     group: '共享与访问',
   },
-  {
+  ...(__CLIPBOARD__ ? [{
     id: 'clipboard',
     label: '剪贴板',
     icon: Clipboard,
     description: '剪贴板历史、自动记录与跨设备共享',
     group: '共享与访问',
-  },
-  {
+  }] : []),
+  ...(__DOWNLOADS__ ? [{
     id: 'tools',
     label: '媒体工具',
     icon: Wrench,
     description: 'yt-dlp、ffmpeg 与 ffprobe 检测和下载',
     group: '媒体与工具',
-  },
+  }] : []),
 ];
 
 const PLATFORM_NAV_ITEMS: NavItem[] = [

@@ -2,12 +2,22 @@
 
 use crate::assets::static_handler;
 use crate::middleware::{cors_layer, inject_access_scope, require_token, AuthState};
-use crate::routes::{clipboard, downloads, files, history, library, parse, system};
+#[cfg(feature = "clipboard")]
+use crate::routes::clipboard;
+#[cfg(feature = "library")]
+use crate::routes::library;
+#[cfg(feature = "downloads")]
+use crate::routes::{downloads, history, parse};
+use crate::routes::{files, system};
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use axum::http::{Extensions, HeaderMap, StatusCode, Version};
 use axum::middleware;
-use axum::routing::{delete, get, patch, post};
+#[cfg(feature = "downloads")]
+use axum::routing::delete;
+#[cfg(feature = "clipboard")]
+use axum::routing::patch;
+use axum::routing::{get, post};
 use axum::Router;
 use meridian_core::models::AccessScope;
 use meridian_core::models::ServerMeta;
@@ -88,14 +98,11 @@ pub fn build_router(
         .route("/api/health", get(system::health))
         .route("/api/system", get(system::system))
         .route("/api/system/dirs", get(system::list_dirs))
-        .route("/api/overview", get(system::overview))
         .route("/api/events", get(system::events))
         .route(
             "/api/settings",
             get(system::get_settings).patch(system::patch_settings),
         )
-        .route("/api/tools/detect", post(system::detect_tools))
-        .route("/api/tools/install", post(system::install_tool))
         .route(
             "/api/files",
             get(files::list_files).delete(files::delete_entry),
@@ -118,7 +125,13 @@ pub fn build_router(
         .route("/api/files/tags/remove", post(files::remove_file_tag));
     #[cfg(feature = "books")]
     let api = api.merge(crate::routes::books::routes());
+    #[cfg(any(feature = "downloads", feature = "library"))]
+    let api = api.route("/api/videos/{id}/thumb", get(files::video_thumbnail));
+    #[cfg(feature = "downloads")]
     let api = api
+        .route("/api/overview", get(system::overview))
+        .route("/api/tools/detect", post(system::detect_tools))
+        .route("/api/tools/install", post(system::install_tool))
         .route(
             "/api/parse-items",
             get(parse::list_parses).post(parse::enqueue_parses),
@@ -174,14 +187,17 @@ pub fn build_router(
         .route(
             "/api/history/downloads/{id}",
             delete(history::remove_download_history),
-        )
+        );
+    #[cfg(feature = "library")]
+    let api = api
         .route("/api/library", get(library::list_library))
         .route(
             "/api/library/scan",
             get(library::scan_status).post(library::scan_library),
         )
-        .route("/api/library/{id}", get(library::get_library))
-        .route("/api/videos/{id}/thumb", get(library::video_thumbnail))
+        .route("/api/library/{id}", get(library::get_library));
+    #[cfg(feature = "clipboard")]
+    let api = api
         .route(
             "/api/clipboard",
             get(clipboard::list_clipboard)
@@ -195,7 +211,8 @@ pub fn build_router(
         .route(
             "/api/clipboard/{id}",
             patch(clipboard::update_clipboard_item).delete(clipboard::delete_clipboard_item),
-        )
+        );
+    let api = api
         .layer(middleware::from_fn_with_state(
             state.service.clone(),
             crate::middleware::workspace_precondition,

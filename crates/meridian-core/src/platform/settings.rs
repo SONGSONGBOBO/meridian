@@ -156,6 +156,14 @@ impl AppService {
         };
         let mut current = self.settings().await?;
         let parser_changed = patch.parser != ParseSettingsPatch::default();
+        #[cfg(not(feature = "downloads"))]
+        if parser_changed
+            || patch.max_concurrent_downloads.is_some()
+            || patch.default_download_dir.is_some()
+            || patch.expected_defaults.is_some()
+        {
+            return Err(CoreError::bad_request("此版本未启用解析下载"));
+        }
         if parser_changed {
             if scope != AccessScope::Local {
                 return Err(CoreError::forbidden("仅主机可修改解析设置"));
@@ -175,6 +183,7 @@ impl AppService {
             }
             current.max_concurrent_downloads = max;
         }
+        #[cfg(feature = "downloads")]
         if let Some(dir) = patch.default_download_dir {
             let norm = self.normalize_download_dir(&dir)?;
             current.default_download_dir = norm;
@@ -195,6 +204,7 @@ impl AppService {
         };
         let now = now_ms();
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
+        #[cfg(feature = "downloads")]
         for (key, value) in [
             (
                 "max_concurrent_downloads",
@@ -274,6 +284,7 @@ impl AppService {
                 .parse_settings
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = current.parser;
+            #[cfg(feature = "downloads")]
             self.inner.parse_notify.notify_one();
         }
         if let Some(roots) = new_remote_roots {
@@ -286,6 +297,7 @@ impl AppService {
             self.publish("files");
             self.publish("library");
         }
+        #[cfg(feature = "downloads")]
         self.inner.download_notify.notify_waiters();
         self.publish("settings");
         Ok(current)

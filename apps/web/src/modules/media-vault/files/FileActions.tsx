@@ -91,7 +91,7 @@ export function FileRowActions({
   onEditText,
   canWrite = false,
 }: FileRowActionsProps) {
-  const addBook = !entry.isDir && onAddBook && /\.(txt|md|markdown|docx|epub|pdf)$/i.test(entry.name) && (
+  const addBook = __BOOKS__ && !entry.isDir && onAddBook && /\.(txt|md|markdown|docx|epub|pdf)$/i.test(entry.name) && (
     <DropdownMenuItem onSelect={() => onAddBook(entry)}>
       <BookPlus size={14} aria-hidden="true" />加入书架
     </DropdownMenuItem>

@@ -10,9 +10,7 @@ use axum::Json;
 use rust_embed::RustEmbed;
 use serde_json::json;
 
-#[derive(RustEmbed)]
-#[folder = "../../apps/web/dist/"]
-struct WebAssets;
+include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 
 const APP_CSP: &str = "default-src 'self'; img-src 'self' data: blob: https: http:; \
     media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; \

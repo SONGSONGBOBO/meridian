@@ -14,7 +14,10 @@ name = "meridian-server"
 path = "src/main.rs"
 
 [features]
-default = ["books"]
+default = ["downloads", "library", "clipboard", "books"]
+downloads = ["meridian-core/downloads"]
+library = ["meridian-core/library"]
+clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
 
 [dependencies]
@@ -44,3 +47,7 @@ tempfile = "3"
 tower.workspace = true
 http-body-util.workspace = true
 axum.workspace = true
+
+[[test]]
+name = "http_api"
+required-features = ["downloads", "library", "clipboard"]

@@ -2,18 +2,27 @@
 
 use crate::config::CoreConfig;
 use crate::error::CoreError;
+#[cfg(feature = "downloads")]
 use crate::models::ToolsInfo;
+#[cfg(feature = "downloads")]
 use crate::modules::media::duplicates::ProbeCache;
+#[cfg(feature = "downloads")]
 use crate::platform::events::ServerEvent;
+#[cfg(any(feature = "downloads", feature = "library"))]
 use crate::platform::legacy;
 use crate::platform::runtime::AppInner;
 use crate::platform::{db, tools};
 use sqlx::SqlitePool;
+#[cfg(feature = "downloads")]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+#[cfg(feature = "downloads")]
+use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, Mutex, Notify};
+#[cfg(feature = "downloads")]
+use tokio::sync::Notify;
+use tokio::sync::{broadcast, Mutex};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -39,6 +48,7 @@ impl AppService {
         let mut config = config;
         config.root_dir = root.clone();
         config.data_dir = data_dir;
+        #[cfg(feature = "downloads")]
         let _ = std::fs::create_dir_all(tools::yt_dlp_plugins_dir(&config.data_dir));
         tracing::debug!(
             elapsed_ms = init_started.elapsed().as_millis() as u64,
@@ -49,6 +59,7 @@ impl AppService {
             elapsed_ms = init_started.elapsed().as_millis() as u64,
             "database ready"
         );
+        #[cfg(any(feature = "downloads", feature = "library"))]
         match legacy::maybe_auto_import_legacy(&pool, &config).await {
             Ok(Some(summary)) => tracing::info!(
                 videos = summary.videos,
@@ -73,17 +84,24 @@ impl AppService {
         let remote_roots =
             crate::modules::files::access::load_remote_roots(&pool, &config.data_dir, &root)
                 .await?;
+        #[cfg(feature = "downloads")]
         let max_seq: i64 =
             sqlx::query_scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM parse_items")
                 .fetch_one(&pool)
                 .await?;
+        #[cfg(feature = "downloads")]
         let max_download_seq: i64 =
             sqlx::query_scalar("SELECT COALESCE(MAX(queue_seq), 0) FROM download_jobs")
                 .fetch_one(&pool)
                 .await?;
         let (events, _) = broadcast::channel(256);
+        #[cfg(feature = "downloads")]
         let tool_config = config.clone();
-        let parse_settings = crate::platform::settings::load_parse_settings(&pool, &config).await?;
+        let parse_settings = if cfg!(feature = "downloads") {
+            crate::platform::settings::load_parse_settings(&pool, &config).await?
+        } else {
+            Default::default()
+        };
         let inner = AppInner {
             config,
             workspace_id: uuid::Uuid::new_v4().to_string(),
@@ -92,20 +110,31 @@ impl AppService {
             pool,
             tools: std::sync::RwLock::new(resolved_tools.clone()),
             tool_info: std::sync::RwLock::new(tool_info),
+            #[cfg(feature = "downloads")]
             tool_install_lock: Mutex::new(()),
             events,
             parse_settings: std::sync::RwLock::new(parse_settings),
+            #[cfg(feature = "downloads")]
             parse_notify: Notify::new(),
+            #[cfg(feature = "downloads")]
             download_notify: Notify::new(),
+            #[cfg(feature = "downloads")]
             parse_cancels: Mutex::new(HashMap::new()),
+            #[cfg(feature = "downloads")]
             download_cancels: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
             workers: Mutex::new(None),
+            #[cfg(feature = "downloads")]
             queue_seq: AtomicI64::new(max_seq),
+            #[cfg(feature = "downloads")]
             download_queue_seq: AtomicI64::new(max_download_seq),
+            #[cfg(feature = "downloads")]
             enqueue_lock: Mutex::new(()),
+            #[cfg(feature = "downloads")]
             download_control: Mutex::new(()),
+            #[cfg(feature = "downloads")]
             start_lock: Mutex::new(()),
+            #[cfg(feature = "clipboard")]
             clipboard_config: tokio::sync::RwLock::new(None),
             settings_lock: Mutex::new(()),
             file_mutations: Mutex::new(()),
@@ -113,8 +142,10 @@ impl AppService {
             #[cfg(feature = "books")]
             book_imports: Arc::new(tokio::sync::Semaphore::new(2)),
             library_scan_lock: Mutex::new(()),
+            #[cfg(feature = "library")]
             library_scan: tokio::sync::watch::channel(Default::default()).0,
             library_dirty: AtomicBool::new(true),
+            #[cfg(feature = "downloads")]
             probe_cache: ProbeCache::default(),
         };
         let service = Self {
@@ -126,13 +157,16 @@ impl AppService {
         );
         // Background reads can return cached rows before the first walk. Do not
         // expose paths from a previous launch that no longer belong to this share.
+        #[cfg(feature = "library")]
         {
             let mut conn = service.inner.pool.acquire().await?;
             service.prune_unshared_library_roots(&mut conn).await?;
         }
         // Version probing spawns external tools; do it after startup so the
         // window/HTTP server appear immediately, then publish updated info.
+        #[cfg(feature = "downloads")]
         let tools_snapshot = resolved_tools;
+        #[cfg(feature = "downloads")]
         if tools_snapshot.yt_dlp.is_some()
             || tools_snapshot.ffmpeg.is_some()
             || tools_snapshot.ffprobe.is_some()
@@ -174,6 +208,7 @@ impl AppService {
         &self.inner.root
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn yt_dlp(&self) -> Option<PathBuf> {
         self.inner
             .tools
@@ -192,6 +227,7 @@ impl AppService {
             .clone()
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn ffprobe(&self) -> Option<PathBuf> {
         self.inner
             .tools
@@ -201,6 +237,7 @@ impl AppService {
             .clone()
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn lux(&self) -> Option<PathBuf> {
         self.inner
             .tools
@@ -210,6 +247,7 @@ impl AppService {
             .clone()
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn you_get(&self) -> Option<PathBuf> {
         self.inner
             .tools
@@ -219,6 +257,7 @@ impl AppService {
             .clone()
     }
 
+    #[cfg(feature = "downloads")]
     async fn refresh_tools_info(&self) -> ToolsInfo {
         let resolved = tools::resolve_tools(&self.inner.config).await;
         let info = tools::tool_infos(&resolved, &self.inner.config).await;
@@ -238,12 +277,14 @@ impl AppService {
 
     /// Re-scan configured paths, managed tool dir, common install locations
     /// and PATH, then re-probe versions. Used by the settings page.
+    #[cfg(feature = "downloads")]
     pub async fn detect_tools(&self) -> Result<ToolsInfo, CoreError> {
         Ok(self.refresh_tools_info().await)
     }
 
     /// Download a missing external tool into `<data-dir>/tools/bin` and make it
     /// active immediately without restarting the service.
+    #[cfg(feature = "downloads")]
     pub async fn install_tool(&self, tool: &str) -> Result<ToolsInfo, CoreError> {
         let _guard = self.inner.tool_install_lock.lock().await;
         let normalized = tool.trim().to_ascii_lowercase();
@@ -287,10 +328,12 @@ impl AppService {
         Ok(self.refresh_tools_info().await)
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn next_queue_seq(&self) -> i64 {
         self.inner.queue_seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    #[cfg(feature = "downloads")]
     pub(crate) fn next_download_queue_seq(&self) -> i64 {
         self.inner.download_queue_seq.fetch_add(1, Ordering::SeqCst) + 1
     }

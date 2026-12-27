@@ -5,11 +5,11 @@ import type { SystemInfo } from '../lib/types';
 import { AppShell } from '../platform/shell/AppShell';
 
 const FilesPage = lazy(() => import('../modules/media-vault/files/FilesPage'));
-const DownloadsPage = lazy(() => import('../modules/media-vault/downloads/DownloadsPage'));
-const LibraryPage = lazy(() => import('../modules/media-vault/library/LibraryPage'));
-const BooksPage = lazy(() => import('../modules/books/BooksPage'));
-const ReaderPage = lazy(() => import('../modules/books/ReaderPage'));
-const ClipboardPage = lazy(() => import('../modules/media-vault/clipboard/ClipboardPage'));
+const DownloadsPage = __DOWNLOADS__ ? lazy(() => import('../modules/media-vault/downloads/DownloadsPage')) : null;
+const LibraryPage = __LIBRARY__ ? lazy(() => import('../modules/media-vault/library/LibraryPage')) : null;
+const BooksPage = __BOOKS__ ? lazy(() => import('../modules/books/BooksPage')) : null;
+const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage')) : null;
+const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
 function PageFallback() {
@@ -44,9 +44,9 @@ export function AppRouter({ system }: { system: SystemInfo }) {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />
+        {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
         <Route element={<AppShell system={system} />}>
-          <Route path="books" element={<Suspended><BooksPage /></Suspended>} />
+          {BooksPage && <Route path="books" element={<Suspended><BooksPage /></Suspended>} />}
           <Route
             index
             element={
@@ -55,30 +55,15 @@ export function AppRouter({ system }: { system: SystemInfo }) {
               </Suspended>
             }
           />
-          <Route
-            path="downloads"
-            element={
-              <Suspended>
-                <DownloadsPage />
-              </Suspended>
-            }
-          />
-          <Route
-            path="library"
-            element={
-              <Suspended>
-                <LibraryPage />
-              </Suspended>
-            }
-          />
-          <Route
-            path="clipboard"
-            element={
-              <Suspended>
-                <ClipboardPage />
-              </Suspended>
-            }
-          />
+          {DownloadsPage && (
+            <Route path="downloads" element={<Suspended><DownloadsPage /></Suspended>} />
+          )}
+          {LibraryPage && (
+            <Route path="library" element={<Suspended><LibraryPage /></Suspended>} />
+          )}
+          {ClipboardPage && (
+            <Route path="clipboard" element={<Suspended><ClipboardPage /></Suspended>} />
+          )}
           <Route
             path="settings"
             element={
@@ -88,7 +73,7 @@ export function AppRouter({ system }: { system: SystemInfo }) {
             }
           />
           <Route path="files" element={<LegacyFilesRedirect />} />
-          <Route path="tools" element={<Navigate to="/settings#tools" replace />} />
+          {__DOWNLOADS__ && <Route path="tools" element={<Navigate to="/settings#tools" replace />} />}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

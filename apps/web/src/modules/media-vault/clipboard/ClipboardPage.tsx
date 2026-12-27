@@ -242,7 +242,7 @@ export default function ClipboardPage() {
   };
 
   const selected = items.find((item) => item.id === selectedId);
-  const canParse = system.permissions?.downloads !== false;
+  const canParse = __DOWNLOADS__ && system.permissions?.downloads !== false;
   const paged = (target: number) => {
     goTo(target);
     document.querySelector('main')?.scrollTo({ top: 0 });

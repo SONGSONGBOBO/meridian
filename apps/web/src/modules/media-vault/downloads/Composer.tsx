@@ -31,7 +31,7 @@ export function Composer({ value, onChange, onSubmit, submitting }: ComposerProp
       }
       let urls = extractShareUrls(clipboardText);
       let fromShared = false;
-      if (urls.length === 0) {
+      if (__CLIPBOARD__ && urls.length === 0) {
         try {
           const shared = await api.clipboard.list({ limit: 100 });
           const candidate = shared.items.find(

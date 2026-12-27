@@ -419,3 +419,16 @@ pub(super) async fn stream_file(
         }
     }
 }
+
+#[cfg(any(feature = "downloads", feature = "library"))]
+pub(crate) async fn video_thumbnail(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, ApiError> {
+    let video_id = id
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| ApiError(CoreError::bad_request("无效的媒体档案 ID")))?;
+    let (bytes, content_type) = state.service.video_thumbnail(video_id).await?;
+    Ok(crate::routes::files::image_response(bytes, &content_type))
+}

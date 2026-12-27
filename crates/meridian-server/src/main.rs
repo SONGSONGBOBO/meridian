@@ -27,18 +27,22 @@ struct Args {
     /// Optional access token. Required as `Authorization: Bearer` or `?token=` on API/media requests.
     #[arg(long, env = "MERIDIAN_TOKEN")]
     token: Option<String>,
+    #[cfg(feature = "downloads")]
     /// Initial concurrent metadata parsers (1–8), default 3 or the saved preference.
     #[arg(long, env = "MERIDIAN_PARSE_CONCURRENCY", value_parser = clap::value_parser!(u8).range(1..=8))]
     parse_concurrency: Option<u8>,
     /// Extra exact CORS origins for embedded/dev WebViews. Repeat the flag for several origins.
     #[arg(long = "cors-origin", env = "MERIDIAN_CORS_ORIGIN")]
     cors_origins: Vec<String>,
+    #[cfg(feature = "downloads")]
     #[arg(long, env = "MERIDIAN_YTDLP")]
     yt_dlp: Option<PathBuf>,
     #[arg(long, env = "MERIDIAN_FFMPEG")]
     ffmpeg: Option<PathBuf>,
+    #[cfg(feature = "downloads")]
     #[arg(long, env = "MERIDIAN_FFPROBE")]
     ffprobe: Option<PathBuf>,
+    #[cfg(any(feature = "downloads", feature = "library"))]
     /// Optional legacy lan-files SQLite database to import once before serving.
     #[arg(long, env = "MERIDIAN_LEGACY_DB")]
     legacy_db: Option<PathBuf>,
@@ -92,15 +96,21 @@ async fn main() -> anyhow::Result<()> {
     };
     let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
     let mut config = CoreConfig::new(&root, &data_dir);
-    config.parse_concurrency_override = args.parse_concurrency.map(usize::from);
-    config.yt_dlp_path = args.yt_dlp;
+    #[cfg(feature = "downloads")]
+    {
+        config.parse_concurrency_override = args.parse_concurrency.map(usize::from);
+        config.yt_dlp_path = args.yt_dlp;
+        config.ffprobe_path = args.ffprobe;
+    }
     config.ffmpeg_path = args.ffmpeg;
-    config.ffprobe_path = args.ffprobe;
-    config.legacy_db_path = args.legacy_db;
-    let disable_legacy_import = std::env::var("MERIDIAN_DISABLE_LEGACY_IMPORT")
-        .map(|value| !value.trim().is_empty() && value.trim() != "0")
-        .unwrap_or(false);
-    config.auto_import_legacy = !disable_legacy_import;
+    #[cfg(any(feature = "downloads", feature = "library"))]
+    {
+        config.legacy_db_path = args.legacy_db;
+        let disable_legacy_import = std::env::var("MERIDIAN_DISABLE_LEGACY_IMPORT")
+            .map(|value| !value.trim().is_empty() && value.trim() != "0")
+            .unwrap_or(false);
+        config.auto_import_legacy = !disable_legacy_import;
+    }
 
     let service = AppService::new(config).await?;
     service.start_background().await?;
@@ -141,6 +151,7 @@ async fn main() -> anyhow::Result<()> {
     } else {
         println!("  访问令牌   未启用（仅建议在本机或可信局域网使用）");
     }
+    #[cfg(feature = "downloads")]
     println!(
         "  媒体工具   yt-dlp {} · ffmpeg {} · ffprobe {}",
         tool_label(&info.tools.yt_dlp),
@@ -160,6 +171,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "downloads")]
 fn tool_label(tool: &meridian_core::models::ToolInfo) -> String {
     if tool.available {
         tool.version.clone().unwrap_or_else(|| "就绪".to_string())

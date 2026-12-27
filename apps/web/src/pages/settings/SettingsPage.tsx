@@ -95,11 +95,11 @@ export default function SettingsPage() {
 
         <div id="settings-content" className="min-w-0 space-y-5">
           {active === 'appearance' ? <AppearanceSection /> : null}
-          {active === 'download-defaults' ? <DownloadDefaultsSection /> : null}
+          {__DOWNLOADS__ && active === 'download-defaults' ? <DownloadDefaultsSection /> : null}
           {active === 'workspace' ? <WorkspaceSection system={system} /> : null}
           {active === 'devices' ? <DevicesSection system={system} /> : null}
-          {active === 'clipboard' ? (system.permissions?.clipboard === false ? <p>当前设备没有剪贴板权限。</p> : <ClipboardSection system={system} />) : null}
-          {active === 'tools' ? <ToolsSection system={system} /> : null}
+          {__CLIPBOARD__ && active === 'clipboard' ? (system.permissions?.clipboard === false ? <p>当前设备没有剪贴板权限。</p> : <ClipboardSection system={system} />) : null}
+          {__DOWNLOADS__ && active === 'tools' ? <ToolsSection system={system} /> : null}
           <p className="text-[11px] text-muted-foreground">
             Meridian v{system.version} · {system.os} / {system.arch} · Apache-2.0
           </p>

@@ -67,7 +67,7 @@ export function Topbar({
       </div>
 
       <div className="ml-auto flex items-center gap-1.5">
-        {activeTaskCount > 0 ? (
+        {__DOWNLOADS__ && activeTaskCount > 0 ? (
           <>
             <button
               type="button"
@@ -96,7 +96,7 @@ export function Topbar({
           </>
         ) : null}
 
-        {onOpenClipboard && (
+        {__CLIPBOARD__ && onOpenClipboard && (
           <IconButton
             label="快速剪贴板"
             size="sm"

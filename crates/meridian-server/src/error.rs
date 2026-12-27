@@ -5,7 +5,9 @@ use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use meridian_core::models::{AccessScope, ClientIdentity};
+use meridian_core::models::AccessScope;
+#[cfg(feature = "clipboard")]
+use meridian_core::models::ClientIdentity;
 use meridian_core::CoreError;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -92,8 +94,10 @@ where
 
 /// Authenticated caller identity injected by the auth middleware. Falls back
 /// to a conservative remote identity when invoked outside the middleware.
+#[cfg(feature = "clipboard")]
 pub(crate) struct ApiClient(pub(crate) ClientIdentity);
 
+#[cfg(feature = "clipboard")]
 impl<S> FromRequestParts<S> for ApiClient
 where
     S: Send + Sync,

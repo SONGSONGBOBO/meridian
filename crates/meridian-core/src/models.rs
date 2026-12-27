@@ -644,6 +644,7 @@ pub struct DownloadHistoryPage {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DuplicateItem {
+    #[cfg(feature = "downloads")]
     #[serde(skip)]
     pub(crate) file_version: Option<String>,
     /// file | queue
@@ -812,6 +813,7 @@ pub struct LibraryResponse {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryScanProgress {
+    #[cfg(feature = "library")]
     #[serde(skip)]
     pub(crate) retry_after: Option<Millis>,
     pub run_id: u64,

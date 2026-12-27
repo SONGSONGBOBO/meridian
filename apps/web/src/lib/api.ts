@@ -151,6 +151,135 @@ export function errorMessage(error: unknown): string {
   return '发生了未知错误';
 }
 
+const videosApi = __LIBRARY__ || __DOWNLOADS__ ? {
+  thumbUrl(videoId: number): string {
+    const token = getRuntime().token;
+    const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${getRuntime().apiBase}/api/videos/${videoId}/thumb${suffix}`;
+  },
+} : undefined;
+
+const parseApi = __DOWNLOADS__ ? {
+  attempts: (id: string) => request<ParseAttempt[]>('/api/parse-items/' + encodeURIComponent(id) + '/attempts'),
+  list: () => request<ParseList>('/api/parse-items'),
+  enqueue: (urls: string[]) =>
+    request<ParseItem[]>('/api/parse-items', { method: 'POST', body: { urls } }),
+  retry: (id: string) => request<ParseItem>(`/api/parse-items/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  cancel: (id: string) => request<ParseItem>(`/api/parse-items/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  remove: (id: string) =>
+    request<void>(`/api/parse-items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearFinished: () =>
+    request<{ removed: number }>('/api/parse-items/clear-finished', { method: 'POST' }),
+} : undefined;
+
+const downloadsApi = __DOWNLOADS__ ? {
+  policy: () => request<DownloadPolicy>('/api/downloads/policy'),
+  savePolicy: (body: DownloadPolicy) => request<DownloadPolicy>('/api/downloads/policy', {method: 'PUT', body}),
+  storage: () => request<TransferStorage>('/api/downloads/storage'),
+  clean: () => request<TransferStorage>('/api/downloads/storage', {method:'DELETE'}),
+  control: (id: string, action: DownloadAction) =>
+    request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/control/${action}`, {method: 'POST'}),
+  list: () => request<DownloadList>('/api/downloads'),
+  refreshDuplicate: (body: DuplicateFileRequest) =>
+    request<{ videoId: number }>('/api/downloads/duplicates/refresh', { method: 'POST', body }),
+  replaceDuplicate: (body: DuplicateFileRequest) =>
+    request<DownloadTask>('/api/downloads/duplicates/replace', { method: 'POST', body }),
+  check: (body: CheckDuplicatesRequest) =>
+    request<DuplicateReport>('/api/downloads/check', { method: 'POST', body }),
+  start: (body: StartDownloadRequest) =>
+    request<DownloadTask>('/api/downloads/start', { method: 'POST', body }),
+  cancel: (id: string) =>
+    request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  retry: (id: string, body: RetryDownloadRequest = {}) =>
+    request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      body,
+    }),
+} : undefined;
+
+const historyApi = __DOWNLOADS__ ? {
+  parse: (params: number | { limit?: number; offset?: number } = {}) => {
+    const options = typeof params === 'number' ? { limit: params } : params;
+    return request<ParseHistoryPage>(`/api/history/parse${toQuery(options)}`);
+  },
+  downloads: (params: number | { limit?: number; offset?: number } = {}) => {
+    const options = typeof params === 'number' ? { limit: params } : params;
+    return request<DownloadHistoryPage>(`/api/history/downloads${toQuery(options)}`);
+  },
+  removeParse: (id: string) =>
+    request<void>(`/api/history/parse/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearParse: () => request<{ removed: number }>('/api/history/parse', { method: 'DELETE' }),
+  removeDownload: (id: string) =>
+    request<void>(`/api/history/downloads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearDownloads: () =>
+    request<{ removed: number }>('/api/history/downloads', { method: 'DELETE' }),
+} : undefined;
+
+const libraryApi = __LIBRARY__ ? {
+  list(params: {
+    q?: string;
+    overview?: boolean;
+    uploader?: string;
+    extractor?: string;
+    category?: string;
+    limit?: number;
+    offset?: number;
+  }) {
+    return request<LibraryResponse>(`/api/library${toQuery({ ...params, background: true })}`);
+  },
+  get(id: number) {
+    return request<LibraryItem>(`/api/library/${id}`);
+  },
+  scanStatus: () => request<LibraryScanProgress>('/api/library/scan'),
+  scan() {
+    return request<LibraryScanProgress>('/api/library/scan?background=true', { method: 'POST' });
+  },
+} : undefined;
+
+const toolsApi = __DOWNLOADS__ ? {
+  detect: () => request<ToolsInfo>('/api/tools/detect', { method: 'POST' }),
+  install: (tool: 'yt-dlp' | 'ffmpeg') =>
+    request<ToolsInfo>('/api/tools/install', { method: 'POST', body: { tool } }),
+} : undefined;
+
+const clipboardApi = __CLIPBOARD__ ? {
+  list(params: { q?: string; limit?: number; offset?: number } = {}) {
+    return request<ClipboardList>(`/api/clipboard${toQuery(params)}`);
+  },
+  create(body: { text: string; shared?: boolean }) {
+    return request<ClipboardItem>('/api/clipboard', { method: 'POST', body });
+  },
+  update(id: string, body: { pinned?: boolean; shared?: boolean }) {
+    return request<ClipboardItem>(`/api/clipboard/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body,
+    });
+  },
+  remove(id: string) {
+    return request<void>(`/api/clipboard/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  clear() {
+    return request<{ removed: number }>('/api/clipboard', { method: 'DELETE' });
+  },
+  state() {
+    return request<ClipboardState>('/api/clipboard/settings');
+  },
+  updateSettings(patch: ClipboardSettingsPatch) {
+    return request<ClipboardState>('/api/clipboard/settings', {
+      method: 'PATCH',
+      body: patch,
+    });
+  },
+} : undefined;
+
+// Fail fast if a new cross-page action bypasses its feature guard.
+function requireFeature<T>(api: T | undefined): T {
+  if (api === undefined) throw new Error("当前版本未包含此功能");
+  return api;
+}
+
 export const api = {
   system: async () => {
     const system = await request<SystemInfo>('/api/system');
@@ -243,124 +372,15 @@ export const api = {
       });
     },
   },
-  videos: {
-    thumbUrl(videoId: number): string {
-      const token = getRuntime().token;
-      const suffix = token ? `?token=${encodeURIComponent(token)}` : '';
-      return `${getRuntime().apiBase}/api/videos/${videoId}/thumb${suffix}`;
-    },
-  },
-  parse: {
-    attempts: (id: string) => request<ParseAttempt[]>('/api/parse-items/' + encodeURIComponent(id) + '/attempts'),
-    list: () => request<ParseList>('/api/parse-items'),
-    enqueue: (urls: string[]) =>
-      request<ParseItem[]>('/api/parse-items', { method: 'POST', body: { urls } }),
-    retry: (id: string) => request<ParseItem>(`/api/parse-items/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
-    cancel: (id: string) => request<ParseItem>(`/api/parse-items/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
-    remove: (id: string) =>
-      request<void>(`/api/parse-items/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    clearFinished: () =>
-      request<{ removed: number }>('/api/parse-items/clear-finished', { method: 'POST' }),
-  },
-  downloads: {
-    policy: () => request<DownloadPolicy>('/api/downloads/policy'),
-    savePolicy: (body: DownloadPolicy) => request<DownloadPolicy>('/api/downloads/policy', {method: 'PUT', body}),
-    storage: () => request<TransferStorage>('/api/downloads/storage'),
-    clean: () => request<TransferStorage>('/api/downloads/storage', {method:'DELETE'}),
-    control: (id: string, action: DownloadAction) =>
-      request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/control/${action}`, {method: 'POST'}),
-    list: () => request<DownloadList>('/api/downloads'),
-    refreshDuplicate: (body: DuplicateFileRequest) =>
-      request<{ videoId: number }>('/api/downloads/duplicates/refresh', { method: 'POST', body }),
-    replaceDuplicate: (body: DuplicateFileRequest) =>
-      request<DownloadTask>('/api/downloads/duplicates/replace', { method: 'POST', body }),
-    check: (body: CheckDuplicatesRequest) =>
-      request<DuplicateReport>('/api/downloads/check', { method: 'POST', body }),
-    start: (body: StartDownloadRequest) =>
-      request<DownloadTask>('/api/downloads/start', { method: 'POST', body }),
-    cancel: (id: string) =>
-      request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
-    retry: (id: string, body: RetryDownloadRequest = {}) =>
-      request<DownloadTask>(`/api/downloads/${encodeURIComponent(id)}/retry`, {
-        method: 'POST',
-        body,
-      }),
-  },
-  history: {
-    parse: (params: number | { limit?: number; offset?: number } = {}) => {
-      const options = typeof params === 'number' ? { limit: params } : params;
-      return request<ParseHistoryPage>(`/api/history/parse${toQuery(options)}`);
-    },
-    downloads: (params: number | { limit?: number; offset?: number } = {}) => {
-      const options = typeof params === 'number' ? { limit: params } : params;
-      return request<DownloadHistoryPage>(`/api/history/downloads${toQuery(options)}`);
-    },
-    removeParse: (id: string) =>
-      request<void>(`/api/history/parse/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    clearParse: () => request<{ removed: number }>('/api/history/parse', { method: 'DELETE' }),
-    removeDownload: (id: string) =>
-      request<void>(`/api/history/downloads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-    clearDownloads: () =>
-      request<{ removed: number }>('/api/history/downloads', { method: 'DELETE' }),
-  },
-  library: {
-    list(params: {
-      q?: string;
-      overview?: boolean;
-      uploader?: string;
-      extractor?: string;
-      category?: string;
-      limit?: number;
-      offset?: number;
-    }) {
-      return request<LibraryResponse>(`/api/library${toQuery({ ...params, background: true })}`);
-    },
-    get(id: number) {
-      return request<LibraryItem>(`/api/library/${id}`);
-    },
-    scanStatus: () => request<LibraryScanProgress>('/api/library/scan'),
-    scan() {
-      return request<LibraryScanProgress>('/api/library/scan?background=true', { method: 'POST' });
-    },
-  },
-  tools: {
-    detect: () => request<ToolsInfo>('/api/tools/detect', { method: 'POST' }),
-    install: (tool: 'yt-dlp' | 'ffmpeg') =>
-      request<ToolsInfo>('/api/tools/install', { method: 'POST', body: { tool } }),
-  },
+  get videos() { return requireFeature(videosApi); },
+  get parse() { return requireFeature(parseApi); },
+  get downloads() { return requireFeature(downloadsApi); },
+  get history() { return requireFeature(historyApi); },
+  get library() { return requireFeature(libraryApi); },
+  get tools() { return requireFeature(toolsApi); },
   settings: {
     update: (patch: SettingsPatch) =>
       request<Settings>('/api/settings', { method: 'PATCH', body: patch }),
   },
-  clipboard: {
-    list(params: { q?: string; limit?: number; offset?: number } = {}) {
-      return request<ClipboardList>(`/api/clipboard${toQuery(params)}`);
-    },
-    create(body: { text: string; shared?: boolean }) {
-      return request<ClipboardItem>('/api/clipboard', { method: 'POST', body });
-    },
-    update(id: string, body: { pinned?: boolean; shared?: boolean }) {
-      return request<ClipboardItem>(`/api/clipboard/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body,
-      });
-    },
-    remove(id: string) {
-      return request<void>(`/api/clipboard/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      });
-    },
-    clear() {
-      return request<{ removed: number }>('/api/clipboard', { method: 'DELETE' });
-    },
-    state() {
-      return request<ClipboardState>('/api/clipboard/settings');
-    },
-    updateSettings(patch: ClipboardSettingsPatch) {
-      return request<ClipboardState>('/api/clipboard/settings', {
-        method: 'PATCH',
-        body: patch,
-      });
-    },
-  },
+  get clipboard() { return requireFeature(clipboardApi); },
 };

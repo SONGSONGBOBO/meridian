@@ -591,7 +591,7 @@ export default function LibraryPage() {
                 <EmptyState
                   icon={<Library size={24} aria-hidden="true" />}
                   title="资料库还是空的"
-                  description="去下载页解析链接，或点击「扫描目录」收录共享目录中的文件；解析档案与目录扫描文件都会显示在对应分类中。"
+                  description="点击「扫描目录」收录共享目录中的文件。"
                   action={
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <Button
@@ -604,9 +604,11 @@ export default function LibraryPage() {
                         {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
                         扫描目录
                       </Button>
-                      <Button variant="secondary" size="sm" onClick={() => navigate('/downloads')}>
-                        去解析链接
-                      </Button>
+                      {__DOWNLOADS__ && (
+                        <Button variant="secondary" size="sm" onClick={() => navigate('/downloads')}>
+                          去解析链接
+                        </Button>
+                      )}
                     </div>
                   }
                 />
@@ -736,7 +738,7 @@ export default function LibraryPage() {
                 description={
                   hasFilters
                     ? '换一个关键词，或清除作者、来源筛选后再试。'
-                    : activeMeta?.emptyDescription ?? '当前分类没有档案。'
+                    : !__DOWNLOADS__ ? '点击「扫描目录」更新共享目录中的文件。' : activeMeta?.emptyDescription ?? '当前分类没有档案。'
                 }
                 action={
                   hasFilters ? (
@@ -748,7 +750,7 @@ export default function LibraryPage() {
                       <Button variant="secondary" size="sm" onClick={backToCategories}>
                         返回分类
                       </Button>
-                      {(activeCategory === 'video' || isAllView) && (
+                      {__DOWNLOADS__ && (activeCategory === 'video' || isAllView) && (
                         <Button
                           variant="primary"
                           size="sm"

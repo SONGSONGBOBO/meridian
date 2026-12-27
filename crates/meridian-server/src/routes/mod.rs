@@ -2,10 +2,15 @@
 
 #[cfg(feature = "books")]
 pub(crate) mod books;
+#[cfg(feature = "clipboard")]
 pub(crate) mod clipboard;
+#[cfg(feature = "downloads")]
 pub(crate) mod downloads;
 pub(crate) mod files;
+#[cfg(feature = "downloads")]
 pub(crate) mod history;
+#[cfg(feature = "library")]
 pub(crate) mod library;
+#[cfg(feature = "downloads")]
 pub(crate) mod parse;
 pub(crate) mod system;

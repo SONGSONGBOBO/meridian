@@ -597,7 +597,9 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                       </div>
                       <p className="leading-relaxed text-muted-foreground">新设备默认只读。允许增删会同时开放上传、编辑、重命名和删除，请仅授权可信设备。</p>
                       {([['write', '上传、新建、编辑和重命名'], ['delete', '删除文件和文件夹'],
-                        ['downloads', '管理解析、下载和历史'], ['clipboard', '读写共享剪贴板']] as const).map(([key, label]) => (
+                        ['downloads', '管理解析、下载和历史'], ['clipboard', '读写共享剪贴板']] as const)
+                        .filter(([key]) => (key !== 'downloads' || __DOWNLOADS__) && (key !== 'clipboard' || __CLIPBOARD__))
+                        .map(([key, label]) => (
                         <label key={key} className="flex items-center gap-2">
                           <input type="checkbox" checked={selectedDevice.permissions[key]}
                             disabled={!!busyAction || (key === 'delete' && !selectedDevice.permissions.write)}

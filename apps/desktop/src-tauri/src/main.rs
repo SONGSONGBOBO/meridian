@@ -354,6 +354,7 @@ fn config_for_root(
     config
 }
 
+#[cfg(feature = "downloads")]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PickedDownloadDir {
@@ -375,6 +376,7 @@ struct NetworkShareState {
     local_url: Option<String>,
 }
 
+#[cfg(any(test, feature = "downloads"))]
 fn relative_path_within(root: &Path, target: &Path) -> Option<String> {
     target.strip_prefix(root).ok().map(|path| {
         path.components()
@@ -421,6 +423,7 @@ async fn choose_shared_root(
     state.apply_shared_root_switch(picked).await
 }
 
+#[cfg(feature = "downloads")]
 /// Desktop download-directory picker: browse any local folder. A folder inside
 /// the current shared root becomes a relative save path; a folder outside it
 /// is switched to become the new shared root and used as the save directory.
@@ -474,6 +477,7 @@ async fn pick_remote_root_folder(
     Ok(plain_path_text(&canonical))
 }
 
+#[cfg(feature = "downloads")]
 /// Create and open the managed yt-dlp plugin directory in the OS file manager.
 #[tauri::command]
 async fn open_plugin_dir(state: State<'_, DesktopState>) -> Result<String, String> {
@@ -562,6 +566,7 @@ fn revoke_share_device(state: State<'_, DesktopState>, id: String) -> Result<(),
     state.share_devices.revoke(&id)
 }
 
+#[cfg(any(feature = "downloads", feature = "clipboard"))]
 /// Native clipboard fallback for the "粘贴并解析" button when the WebView's
 /// `navigator.clipboard` permission is unavailable.
 #[tauri::command]
@@ -761,19 +766,21 @@ fn main() {
                     .app_data_dir()
                     .unwrap_or_else(|_| PathBuf::from("meridian-data"))
             });
-            fs::create_dir_all(&data_dir).map_err(|error| {
-                format!("无法创建数据目录 {}：{error}", data_dir.display())
-            })?;
+            fs::create_dir_all(&data_dir)
+                .map_err(|error| format!("无法创建数据目录 {}：{error}", data_dir.display()))?;
             let env_root = env_path("MERIDIAN_ROOT");
             let saved_root = load_desktop_root(&data_dir);
             let mut default_root = document_default.clone();
             let mut legacy_root_detected = false;
-            if env_root.is_none() && matches!(&saved_root, Ok(None)) {
+            if cfg!(any(feature = "library", feature = "downloads"))
+                && env_root.is_none()
+                && matches!(&saved_root, Ok(None))
+            {
                 let probe_config = config_for_root(&document_default, &data_dir, true, true);
                 if let Some(legacy_path) = legacy::find_legacy_db(&probe_config) {
-                    if let Some(detected) =
-                        tauri::async_runtime::block_on(legacy::detect_legacy_share_root(&legacy_path))
-                    {
+                    if let Some(detected) = tauri::async_runtime::block_on(
+                        legacy::detect_legacy_share_root(&legacy_path),
+                    ) {
                         if detected.is_dir() {
                             default_root = detected;
                             legacy_root_detected = true;
@@ -781,20 +788,16 @@ fn main() {
                     }
                 }
             }
-            let startup = resolve_startup_root(
-                env_root,
-                saved_root,
-                default_root,
-                |saved| validate_saved_root(saved, &data_dir),
-            );
+            let startup = resolve_startup_root(env_root, saved_root, default_root, |saved| {
+                validate_saved_root(saved, &data_dir)
+            });
             for warning in &startup.warnings {
                 eprintln!("[meridian-desktop] warning: {warning}");
             }
             let root_dir = startup.path;
             if matches!(startup.source, RootSource::Env | RootSource::Default) {
-                fs::create_dir_all(&root_dir).map_err(|error| {
-                    format!("无法创建共享目录 {}：{error}", root_dir.display())
-                })?;
+                fs::create_dir_all(&root_dir)
+                    .map_err(|error| format!("无法创建共享目录 {}：{error}", root_dir.display()))?;
             }
 
             // Friendly first-run note: only for the untouched default share directory.
@@ -804,19 +807,23 @@ fn main() {
                     .map(|mut entries| entries.next().is_none())
                     .unwrap_or(false)
             {
+                #[cfg(feature = "downloads")]
                 let _ = fs::create_dir_all(root_dir.join("Downloads"));
-                let _ = fs::write(
-                    root_dir.join("欢迎使用 Meridian.txt"),
-                    "欢迎使用 Meridian！\n\n把文件放进这个文件夹，它们会出现在「文件」页。\n在「下载中心」粘贴视频链接，可以排队解析与下载媒体。\n",
-                );
+                let welcome =
+                    "欢迎使用 Meridian！\n\n把文件放进这个文件夹，它们会出现在「文件」页。\n";
+                #[cfg(feature = "downloads")]
+                let welcome =
+                    format!("{welcome}在「下载中心」粘贴视频链接，可以排队解析与下载媒体。\n");
+                let _ = fs::write(root_dir.join("欢迎使用 Meridian.txt"), welcome);
             }
 
             let config = config_for_root(&root_dir, &data_dir, true, true);
             let service = tauri::async_runtime::block_on(async {
-                let service = AppService::new(config)
+                let service = AppService::new(config).await.map_err(|e| e.to_string())?;
+                service
+                    .start_background()
                     .await
                     .map_err(|e| e.to_string())?;
-                service.start_background().await.map_err(|e| e.to_string())?;
                 Ok::<AppService, String>(service)
             })?;
             let effective_root = service.root().to_path_buf();
@@ -850,11 +857,11 @@ fn main() {
                     eprintln!("[meridian-desktop] warning: {error}");
                 }
             }
-            let state=DesktopState {
+            let state = DesktopState {
                 runtime: RwLock::new(runtime),
                 server: Mutex::new(Some(server)),
                 lan_server: Mutex::new(None),
-            lan_error: Mutex::new(None),
+                lan_error: Mutex::new(None),
                 service: Mutex::new(Some(service)),
                 current_root: Mutex::new(effective_root),
                 data_dir,
@@ -864,12 +871,16 @@ fn main() {
                 auto_import_legacy: true,
                 switch_lock: tokio::sync::Mutex::new(()),
             };
-            tauri::async_runtime::block_on(state.restore_network_share(DEFAULT_SHARE_PORT,!startup.warnings.is_empty()));
+            tauri::async_runtime::block_on(
+                state.restore_network_share(DEFAULT_SHARE_PORT, !startup.warnings.is_empty()),
+            );
             app.manage(state);
 
             // Local clipboard history watcher. Captured entries are local-only
             // by default; sharing with remote devices is an explicit action.
+            #[cfg(feature = "clipboard")]
             let watcher_app = app.handle().clone();
+            #[cfg(feature = "clipboard")]
             tauri::async_runtime::spawn(async move {
                 use std::hash::{Hash, Hasher};
                 let mut last_hash: Option<u64> = None;
@@ -889,12 +900,10 @@ fn main() {
                     if !service.clipboard_auto_capture_enabled().await {
                         continue;
                     }
-                    let text = tauri::async_runtime::spawn_blocking(|| {
-                        read_clipboard_text().ok()
-                    })
-                    .await
-                    .ok()
-                    .flatten();
+                    let text = tauri::async_runtime::spawn_blocking(|| read_clipboard_text().ok())
+                        .await
+                        .ok()
+                        .flatten();
                     let Some(text) = text else {
                         continue;
                     };
@@ -918,8 +927,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_runtime,
             choose_shared_root,
+            #[cfg(feature = "downloads")]
             pick_download_directory,
             pick_remote_root_folder,
+            #[cfg(feature = "downloads")]
             open_plugin_dir,
             get_network_share_state,
             list_share_devices,
@@ -930,6 +941,7 @@ fn main() {
             revoke_share_device,
             enable_network_share,
             disable_network_share,
+            #[cfg(any(feature = "downloads", feature = "clipboard"))]
             read_clipboard_text,
             write_clipboard_text
         ])
@@ -938,8 +950,14 @@ fn main() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(state) = app.try_state::<DesktopState>() {
-                    let service = state.service.lock().unwrap_or_else(|err| err.into_inner()).clone();
-                    if let Some(service) = service { tauri::async_runtime::block_on(service.shutdown()); }
+                    let service = state
+                        .service
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .clone();
+                    if let Some(service) = service {
+                        tauri::async_runtime::block_on(service.shutdown());
+                    }
                 }
             }
         });
@@ -1472,23 +1490,21 @@ mod tests {
         assert!(enabled.port > 0);
         let local_url = enabled.local_url.clone().expect("local url");
         assert!(get_health(&local_url).await.contains("200 OK"));
-        assert!(get_status(&local_url, "/api/overview", None)
+        assert!(get_status(&local_url, "/api/system", None)
             .await
             .contains("401"));
-        assert!(get_status(&local_url, "/api/overview", Some(&device.token))
+        assert!(get_status(&local_url, "/api/system", Some(&device.token))
             .await
             .contains("200"));
 
         // Rotating one device token invalidates the previous token immediately.
         let rotated = state.share_devices.rotate_token(&device.id).unwrap();
-        assert!(get_status(&local_url, "/api/overview", Some(&device.token))
+        assert!(get_status(&local_url, "/api/system", Some(&device.token))
             .await
             .contains("401"));
-        assert!(
-            get_status(&local_url, "/api/overview", Some(&rotated.token))
-                .await
-                .contains("200")
-        );
+        assert!(get_status(&local_url, "/api/system", Some(&rotated.token))
+            .await
+            .contains("200"));
 
         // Switching the shared root rebinds the LAN server to the same port
         // and the new service without leaving the old server holding it.
@@ -1505,7 +1521,7 @@ mod tests {
             .contains("200 OK"));
         assert!(get_status(
             after_switch.local_url.as_deref().unwrap(),
-            "/api/overview",
+            "/api/system",
             Some(&rotated.token)
         )
         .await
@@ -1514,7 +1530,7 @@ mod tests {
         state.share_devices.revoke(&rotated.id).unwrap();
         assert!(get_status(
             after_switch.local_url.as_deref().unwrap(),
-            "/api/overview",
+            "/api/system",
             Some(&rotated.token)
         )
         .await

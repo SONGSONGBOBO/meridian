@@ -44,7 +44,7 @@ export function FileDetailDrawer({
   const libraryQ = useQuery({
     queryKey: ['library', 'detail', videoId],
     queryFn: () => api.library.get(videoId as number),
-    enabled: Boolean(entry && videoId),
+    enabled: __LIBRARY__ && Boolean(entry && videoId),
     staleTime: 5_000,
   });
 
@@ -56,7 +56,7 @@ export function FileDetailDrawer({
     );
   }
 
-  if (videoId) {
+  if (__LIBRARY__ && videoId) {
     if (libraryQ.data) {
       return (
         <LibraryDetailSheet

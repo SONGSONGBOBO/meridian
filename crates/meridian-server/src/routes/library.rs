@@ -91,15 +91,3 @@ pub(crate) async fn get_library(
         .map_err(|_| ApiError(CoreError::bad_request("无效的资料档案 ID")))?;
     Ok(Json(state.service.get_library_item(video_id).await?))
 }
-
-pub(crate) async fn video_thumbnail(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    let video_id = id
-        .trim()
-        .parse::<i64>()
-        .map_err(|_| ApiError(CoreError::bad_request("无效的媒体档案 ID")))?;
-    let (bytes, content_type) = state.service.video_thumbnail(video_id).await?;
-    Ok(crate::routes::files::image_response(bytes, &content_type))
-}

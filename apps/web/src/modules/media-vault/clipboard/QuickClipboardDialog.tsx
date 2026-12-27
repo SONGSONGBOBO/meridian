@@ -102,7 +102,7 @@ export function QuickClipboardDialog({
               <DialogTitle className="text-sm font-semibold">快速剪贴板</DialogTitle>
               <DialogDescription className="mt-0.5 text-[11px]">
                 点击条目复制到本机剪贴板。
-                {canParse && '含链接的条目可直接送入解析队列。'}
+                {__DOWNLOADS__ && canParse && '含链接的条目可直接送入解析队列。'}
               </DialogDescription>
             </div>
           </div>
@@ -190,7 +190,7 @@ export function QuickClipboardDialog({
                       </div>
                     </button>
                     <div className="flex shrink-0 items-center gap-0.5 [&_button]:size-9 sm:[&_button]:size-7">
-                      {canParse && hasLinks ? (
+                      {__DOWNLOADS__ && canParse && hasLinks ? (
                         <IconButton
                           label="解析此链接"
                           size="sm"

@@ -137,8 +137,8 @@ export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: Si
         ))}
         <button
           type="button"
-          onClick={() => navigate('/downloads')}
-          title={`${statusLabel} · ${runningCount > 0 ? `${runningCount} 个任务运行中` : '当前没有运行中的任务'}`}
+          onClick={() => navigate(__DOWNLOADS__ ? '/downloads' : '/settings#workspace')}
+          title={!__DOWNLOADS__ ? statusLabel : `${statusLabel} · ${runningCount > 0 ? `${runningCount} 个任务运行中` : '当前没有运行中的任务'}`}
           className={cn(
             'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',
             collapsed && 'justify-center px-0',
@@ -150,7 +150,7 @@ export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: Si
               <span className="flex min-w-0 flex-1 flex-col leading-tight">
                 <span className="truncate text-foreground">{statusLabel}</span>
                 <span className="truncate text-[11px] tabular-nums text-muted-foreground">
-                  {runningCount > 0 ? `${runningCount} 个任务运行中` : '当前没有运行中的任务'}
+                  {!__DOWNLOADS__ ? '共享空间' : runningCount > 0 ? `${runningCount} 个任务运行中` : '当前没有运行中的任务'}
                 </span>
               </span>
               {runningCount > 0 ? (

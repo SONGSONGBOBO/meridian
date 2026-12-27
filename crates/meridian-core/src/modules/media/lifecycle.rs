@@ -18,6 +18,9 @@ impl AppService {
     }
 
     fn launch_workers(&self, lease: File) -> Workers {
+        #[cfg(not(feature = "downloads"))]
+        let tasks = Vec::new();
+        #[cfg(feature = "downloads")]
         let tasks = vec![
             tokio::spawn(self.clone().parse_scheduler_loop()),
             tokio::spawn(self.clone().download_scheduler_loop()),
@@ -45,6 +48,7 @@ impl AppService {
             std::fs::TryLockError::Error(err) => CoreError::Io(err),
         })?;
         self.repair_file_operations().await?;
+        #[cfg(feature = "downloads")]
         self.recover_interrupted().await?;
         *owner = Some(self.launch_workers(lease));
         Ok(())
@@ -60,7 +64,9 @@ impl AppService {
         if !std::sync::Arc::ptr_eq(&self.inner, &next.inner)
             && self.inner.config.data_dir == next.inner.config.data_dir
         {
+            #[cfg(feature = "downloads")]
             let _parse = self.inner.enqueue_lock.lock().await;
+            #[cfg(feature = "downloads")]
             let _download = self.inner.start_lock.lock().await;
             let _settings = self.inner.settings_lock.lock().await;
             let _files = self.inner.file_mutations.lock().await;
@@ -69,10 +75,13 @@ impl AppService {
             if old.is_none() || new.is_some() || next.inner.shutdown.is_cancelled() {
                 return Err("无法移交后台任务".into());
             }
+            #[cfg(feature = "downloads")]
             let control = self.inner.download_control.lock().await;
+            #[cfg(feature = "downloads")]
             let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM download_jobs WHERE (transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root)) AND status NOT IN ('paused','interrupted','restart_required'))
                 OR EXISTS(SELECT 1 FROM parse_items WHERE archived_at IS NULL AND status IN ('queued','parsing','retry_wait'))")
                 .fetch_one(&self.inner.pool).await.map_err(|e|e.to_string())?;
+            #[cfg(feature = "downloads")]
             if busy {
                 return Err("请先等待解析和下载完成，或取消任务后再切换共享目录".into());
             }
@@ -90,7 +99,10 @@ impl AppService {
                 .remote_roots
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = current;
-            *next.inner.clipboard_config.write().await = None;
+            #[cfg(feature = "clipboard")]
+            {
+                *next.inner.clipboard_config.write().await = None;
+            }
             *next
                 .inner
                 .parse_settings
@@ -100,18 +112,23 @@ impl AppService {
             next.repair_file_operations()
                 .await
                 .map_err(|e| e.to_string())?;
-            next.inner.queue_seq.fetch_max(
-                self.inner.queue_seq.load(Ordering::SeqCst),
-                Ordering::SeqCst,
-            );
-            next.inner.download_queue_seq.fetch_max(
-                self.inner.download_queue_seq.load(Ordering::SeqCst),
-                Ordering::SeqCst,
-            );
-            next.recover_transfers().await.map_err(|e| e.to_string())?;
+            #[cfg(feature = "downloads")]
+            {
+                next.inner.queue_seq.fetch_max(
+                    self.inner.queue_seq.load(Ordering::SeqCst),
+                    Ordering::SeqCst,
+                );
+                next.inner.download_queue_seq.fetch_max(
+                    self.inner.download_queue_seq.load(Ordering::SeqCst),
+                    Ordering::SeqCst,
+                );
+                next.recover_transfers().await.map_err(|e| e.to_string())?;
+            }
             persist()?;
             self.inner.shutdown.cancel();
+            #[cfg(feature = "downloads")]
             drop(control);
+            #[cfg(feature = "library")]
             self.drain_library_scan().await;
             let workers = old.take().expect("checked while locked");
             for task in workers.tasks {
@@ -127,10 +144,13 @@ impl AppService {
     pub async fn shutdown(&self) {
         let mut owner = self.inner.workers.lock().await;
         self.inner.shutdown.cancel();
+        #[cfg(feature = "library")]
         self.drain_library_scan().await;
+        #[cfg(feature = "downloads")]
         for token in self.inner.parse_cancels.lock().await.values() {
             token.cancel();
         }
+        #[cfg(feature = "downloads")]
         for token in self.inner.download_cancels.lock().await.values() {
             token.cancel();
         }

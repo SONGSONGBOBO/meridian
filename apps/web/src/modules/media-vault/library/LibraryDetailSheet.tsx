@@ -272,7 +272,7 @@ export function LibraryDetailSheet({
               <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs leading-relaxed text-muted-foreground">
                 {isFileItem
                   ? '共享目录中的文件已不存在，请重新扫描目录或检查文件是否被移动。'
-                  : '尚未关联本地文件。解析并下载该视频后，已下载文件会自动关联到这里。'}
+                  : '尚未关联本地文件。'}
               </p>
               ) : (
                 <ul className="space-y-2">
@@ -398,19 +398,23 @@ export function LibraryDetailSheet({
                   直接播放
                 </Button>
               ) : null}
-              <Button
-                variant={playableFile ? 'secondary' : 'primary'}
-                size="sm"
-                onClick={() => onReparse(item)}
-                loading={reparsing}
-              >
-                {!reparsing ? <RefreshCw size={14} aria-hidden="true" /> : null}
-                重新解析
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => onDownload(item)}>
-                <Download size={14} aria-hidden="true" />
-                下载
-              </Button>
+              {__DOWNLOADS__ && (
+                <>
+                  <Button
+                    variant={playableFile ? 'secondary' : 'primary'}
+                    size="sm"
+                    onClick={() => onReparse(item)}
+                    loading={reparsing}
+                  >
+                    {!reparsing ? <RefreshCw size={14} aria-hidden="true" /> : null}
+                    重新解析
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => onDownload(item)}>
+                    <Download size={14} aria-hidden="true" />
+                    下载
+                  </Button>
+                </>
+              )}
               <Button variant="ghost" size="sm" onClick={copyOriginal} className="sm:ml-auto">
                 <Link2 size={14} aria-hidden="true" />
                 复制原链接

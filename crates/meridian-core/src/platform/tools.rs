@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ffi::OsString;
+#[cfg(feature = "downloads")]
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -211,6 +212,9 @@ fn collect_plugin_names(dir: &Path, out: &mut Vec<String>) {
 }
 
 pub fn plugin_info(config: &CoreConfig) -> PluginInfo {
+    if !cfg!(feature = "downloads") {
+        return PluginInfo::default();
+    }
     let dirs = yt_dlp_plugin_dirs(config);
     let mut plugins = Vec::new();
     for dir in &dirs {
@@ -319,6 +323,19 @@ fn find_winget_tool(tool: &str) -> Option<PathBuf> {
 
 pub async fn resolve_tools(config: &CoreConfig) -> ResolvedTools {
     let managed_dirs = managed_tool_dirs(&config.data_dir);
+    // Local video posters still use ffmpeg in a files-only build.
+    if !cfg!(feature = "downloads") {
+        let mut ffmpeg = config.ffmpeg_path.as_deref().and_then(existing_file);
+        if ffmpeg.is_none() && config.discover_tools {
+            ffmpeg = env_existing(&["MERIDIAN_FFMPEG", "FFMPEG_PATH"])
+                .or_else(|| find_tool("ffmpeg", &managed_dirs))
+                .or_else(|| find_winget_tool("ffmpeg"));
+        }
+        return ResolvedTools {
+            ffmpeg,
+            ..Default::default()
+        };
+    }
     let mut tools = ResolvedTools {
         yt_dlp: config.yt_dlp_path.clone().and_then(|p| existing_file(&p)),
         ffmpeg: config.ffmpeg_path.clone().and_then(|p| existing_file(&p)),
@@ -372,6 +389,7 @@ pub async fn resolve_tools(config: &CoreConfig) -> ResolvedTools {
     tools
 }
 
+#[cfg(feature = "downloads")]
 const MAX_TOOL_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
 
 fn env_override_url(key: &str) -> Option<String> {
@@ -409,6 +427,7 @@ pub fn ffmpeg_download_url() -> Result<String, String> {
     }
 }
 
+#[cfg(feature = "downloads")]
 fn binary_file_name(tool: &str) -> String {
     if cfg!(windows) {
         format!("{tool}.exe")
@@ -417,6 +436,7 @@ fn binary_file_name(tool: &str) -> String {
     }
 }
 
+#[cfg(feature = "downloads")]
 fn write_executable_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("无法创建工具目录：{error}"))?;
@@ -446,6 +466,7 @@ fn write_executable_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "downloads")]
 async fn download_http_bytes(url: &str, label: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .user_agent("Meridian/0.1.0 (tool downloader)")
@@ -482,6 +503,7 @@ async fn download_http_bytes(url: &str, label: &str) -> Result<Vec<u8>, String> 
     Ok(bytes.to_vec())
 }
 
+#[cfg(feature = "downloads")]
 fn ensure_not_html(bytes: &[u8], label: &str) -> Result<(), String> {
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]);
     let trimmed = head.trim_start().to_ascii_lowercase();
@@ -493,6 +515,7 @@ fn ensure_not_html(bytes: &[u8], label: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "downloads")]
 fn extract_ffmpeg_from_zip(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| format!("无法解析 ffmpeg 压缩包：{error}"))?;
@@ -536,6 +559,7 @@ fn extract_ffmpeg_from_zip(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
 /// Download and install a missing external tool into
 /// `<data-dir>/tools/bin`. `tool` accepts `yt-dlp`, `ffmpeg` or `ffprobe`
 /// (the latter two download the shared ffmpeg/ffprobe bundle).
+#[cfg(feature = "downloads")]
 pub async fn install_managed_tool(data_dir: &Path, tool: &str) -> Result<Vec<PathBuf>, String> {
     let target = tool.trim().to_ascii_lowercase();
     let bin_dir = data_dir.join("tools").join("bin");
@@ -1278,6 +1302,7 @@ pub(crate) fn hold_process_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "downloads")]
     use std::io::Write;
 
     #[test]
@@ -1417,6 +1442,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "downloads")]
     fn extracts_ffmpeg_and_ffprobe_from_zip_bundle() {
         let mut buffer = Cursor::new(Vec::new());
         {
@@ -1445,6 +1471,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "downloads")]
     async fn rejects_unknown_tool_download_target() {
         let dir = tempfile::tempdir().unwrap();
         let error = install_managed_tool(dir.path(), "unknown-tool")

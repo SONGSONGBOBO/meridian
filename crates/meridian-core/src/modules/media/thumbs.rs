@@ -8,15 +8,19 @@ use crate::models::{now_ms, AccessScope};
 use crate::modules::files::paths::file_kind_from_name;
 use crate::platform::tools::{extract_video_frame, ToolRunError};
 use crate::service::AppService;
+#[cfg(any(feature = "downloads", feature = "library"))]
 use reqwest::header::REFERER;
 use sha2::{Digest, Sha256};
+#[cfg(any(feature = "downloads", feature = "library"))]
 use sqlx::Row;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
+#[cfg(any(feature = "downloads", feature = "library"))]
 const MAX_THUMB_BYTES: usize = 12 * 1024 * 1024;
+#[cfg(any(feature = "downloads", feature = "library"))]
 const BROWSER_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
@@ -69,6 +73,7 @@ async fn write_cache_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(),
     }
 }
 
+#[cfg(any(test, feature = "library", feature = "downloads"))]
 fn referer_candidates(webpage_url: &str, thumbnail_url: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |url: &str, fallback_www: bool| {
@@ -166,6 +171,7 @@ impl AppService {
     /// Fetch (and cache) the source thumbnail for an archived video. The
     /// source site's Referer is attached because hotlink protection commonly
     /// rejects direct browser requests.
+    #[cfg(any(feature = "downloads", feature = "library"))]
     pub async fn video_thumbnail(&self, video_id: i64) -> Result<(Vec<u8>, String), CoreError> {
         let row = sqlx::query("SELECT thumbnail_url, webpage_url FROM videos WHERE id = ? LIMIT 1")
             .bind(video_id)

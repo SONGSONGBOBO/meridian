@@ -37,6 +37,7 @@ pub mod files {
 pub mod tags {
     pub use crate::modules::files::tags::*;
 }
+#[cfg(feature = "downloads")]
 pub mod duplicates {
     pub use crate::modules::media::duplicates::*;
 }

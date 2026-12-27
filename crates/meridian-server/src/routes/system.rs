@@ -74,6 +74,7 @@ pub(crate) async fn list_dirs(
     ))
 }
 
+#[cfg(feature = "downloads")]
 pub(crate) async fn overview(State(state): State<AppState>) -> ApiResult<Overview> {
     Ok(Json(state.service.overview().await?))
 }
@@ -104,15 +105,18 @@ pub(crate) async fn patch_settings(
     ))
 }
 
+#[cfg(feature = "downloads")]
 #[derive(Deserialize)]
 pub(crate) struct InstallToolBody {
     tool: String,
 }
 
+#[cfg(feature = "downloads")]
 pub(crate) async fn detect_tools(State(state): State<AppState>) -> ApiResult<ToolsInfo> {
     Ok(Json(state.service.detect_tools().await?))
 }
 
+#[cfg(feature = "downloads")]
 pub(crate) async fn install_tool(
     State(state): State<AppState>,
     ApiJson(body): ApiJson<InstallToolBody>,

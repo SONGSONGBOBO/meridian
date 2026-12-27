@@ -269,7 +269,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                 {system.shareRoot}
               </code>
             }
-            hint="文件浏览保持只读；下载只能写入此目录内的相对路径。"
+            hint="远程设备可在授权范围内访问此目录。"
             action={
               <IconButton
                 label="复制共享根目录路径"
@@ -612,23 +612,25 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                         : '当前未设置访问令牌。'}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
-                  <span>
-                    解析并发{' '}
-                    <span className="tabular-nums text-foreground">{system.parseConcurrency}</span>
-                    ，同站点最多 {Math.min(system.parseSiteConcurrency, system.parseConcurrency)} 条
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    同时下载上限{' '}
-                    <span className="tabular-nums text-foreground">{maxConcurrent}</span>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    分片线程{' '}
-                    <span className="tabular-nums text-foreground">{fragmentThreads}</span>
-                  </span>
-                </div>
+                {__DOWNLOADS__ && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+                    <span>
+                      解析并发{' '}
+                      <span className="tabular-nums text-foreground">{system.parseConcurrency}</span>
+                      ，同站点最多 {Math.min(system.parseSiteConcurrency, system.parseConcurrency)} 条
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      同时下载上限{' '}
+                      <span className="tabular-nums text-foreground">{maxConcurrent}</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      分片线程{' '}
+                      <span className="tabular-nums text-foreground">{fragmentThreads}</span>
+                    </span>
+                  </div>
+                )}
                 {desktop ? (
                   <Button
                     variant="secondary"
@@ -660,7 +662,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                   当前正在向局域网开放，且没有访问令牌
                 </strong>
                 <p className="mt-0.5 text-muted-foreground">
-                  同一局域网内的设备无需令牌即可读取共享目录、提交下载。建议重启服务并改用{' '}
+                  同一局域网内的设备无需令牌即可读取共享目录。建议重启服务并改用{' '}
                   <code className="font-mono">--host 0.0.0.0 --token &lt;你的令牌&gt;</code>，或改回{' '}
                   <code className="font-mono">--host 127.0.0.1</code> 仅本机访问。
                 </p>

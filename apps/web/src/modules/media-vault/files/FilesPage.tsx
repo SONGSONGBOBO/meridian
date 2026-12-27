@@ -552,9 +552,11 @@ export default function FilesPage() {
             <Button variant="soft" size="sm" onClick={() => openDir('@locations')}>
               查看位置
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/downloads')}>
-              去下载
-            </Button>
+            {__DOWNLOADS__ && (
+              <Button variant="ghost" size="sm" onClick={() => navigate('/downloads')}>
+                去下载
+              </Button>
+            )}
           </div>
         }
       />
@@ -580,7 +582,7 @@ export default function FilesPage() {
   }
 
   const actionHandlers = {
-    onAddBook: (system.permissions?.write ?? true)
+    onAddBook: __BOOKS__ && (system.permissions?.write ?? true)
       ? (entry: FileEntry) => navigate('/books', { state: { source: { path: entry.path, name: entry.name } } })
       : undefined,
     onOpenTab: tabs.open,

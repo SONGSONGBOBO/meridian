@@ -6,8 +6,11 @@ license.workspace = true
 description = "Meridian domain core: files, media metadata, queues, downloads and persistence."
 
 [features]
-default = ["books"]
-books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding"]
+default = ["downloads", "library", "clipboard", "books"]
+downloads = ["dep:psl", "dep:reqwest", "dep:zip"]
+library = ["dep:reqwest"]
+clipboard = []
+books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
 
 [dependencies]
 serde.workspace = true
@@ -24,18 +27,31 @@ url.workspace = true
 unicode-normalization.workspace = true
 sqlx.workspace = true
 rusqlite.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls"] }
+zip = { optional = true, version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = { version = "0.8", optional = true }
 quick-xml = { version = "0.41", optional = true }
 regex = { version = "1", optional = true }
 percent-encoding = { workspace = true, optional = true }
 
 tempfile = "3"
-psl = "2.1.284"
+psl = { version = "2.1.284", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
 
 [target.'cfg(any(target_os="macos",target_os="linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+# These existing end-to-end scenarios exercise multiple modules together.
+[[test]]
+name = "service_flow"
+required-features = ["downloads", "library", "clipboard"]
+
+[[test]]
+name = "reliability"
+required-features = ["downloads", "library", "clipboard"]
+
+[[test]]
+name = "parse_scheduler"
+required-features = ["downloads"]

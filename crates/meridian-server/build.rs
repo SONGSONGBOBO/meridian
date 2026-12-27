@@ -1,11 +1,27 @@
-use std::path::Path;
+use std::path::PathBuf;
 
 fn main() {
     // The frontend is embedded into the server binary. Make a clean checkout
     // compilable before `pnpm build` has produced apps/web/dist.
-    let dist = Path::new("../../apps/web/dist");
+    println!("cargo:rerun-if-env-changed=MERIDIAN_PACKAGE_FEATURES");
+    let dist = if let Ok(selection) = std::env::var("MERIDIAN_PACKAGE_FEATURES") {
+        let mut features = vec!["files"];
+        for feature in ["downloads", "library", "clipboard", "books"] {
+            if std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_some() {
+                features.push(feature);
+            }
+        }
+        assert_eq!(
+            selection,
+            features.join(","),
+            "Web and Rust features differ"
+        );
+        PathBuf::from("../../.scratch/package-web").join(features.join("-"))
+    } else {
+        PathBuf::from("../../apps/web/dist")
+    };
     if !dist.exists() {
-        let _ = std::fs::create_dir_all(dist);
+        let _ = std::fs::create_dir_all(&dist);
     }
     let index = dist.join("index.html");
     if std::env::var("PROFILE").as_deref() == Ok("release") {
@@ -26,5 +42,13 @@ fn main() {
             "<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><title>Meridian</title><body style=\"font-family:system-ui;padding:40px\"><h1>Meridian</h1><p>Frontend bundle not built yet. Run <code>pnpm --dir apps/web build</code> and rebuild the server.</p></body></html>",
         );
     }
-    println!("cargo:rerun-if-changed=../../apps/web/dist");
+    println!("cargo:rerun-if-changed={}", dist.display());
+    // RustEmbed requires a string literal. Isolate custom releases from the
+    // ordinary dev build so repackaging never leaves a reduced UI in web/dist.
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(
+        out.join("web_assets.rs"),
+        format!("#[derive(RustEmbed)] #[folder = {dist:?}] struct WebAssets;"),
+    )
+    .unwrap();
 }

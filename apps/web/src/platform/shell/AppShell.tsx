@@ -11,8 +11,8 @@ import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { MobileNav } from './MobileNav';
 const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })));
-const QuickClipboardDialog = lazy(() => import('../../modules/media-vault/clipboard/QuickClipboardDialog')
-  .then(m => ({ default: m.QuickClipboardDialog })));
+const QuickClipboardDialog = __CLIPBOARD__ ? lazy(() => import('../../modules/media-vault/clipboard/QuickClipboardDialog')
+  .then(m => ({ default: m.QuickClipboardDialog }))) : null;
 
 export function AppShell({ system }: { system: SystemInfo }) {
   useDownloadDefaultsSync(system);
@@ -26,6 +26,7 @@ export function AppShell({ system }: { system: SystemInfo }) {
 
   const overviewQ = useQuery({
     queryKey: ['overview'],
+    enabled: __DOWNLOADS__,
     queryFn: api.overview,
     refetchInterval: 8000,
     staleTime: 1500,
@@ -89,7 +90,7 @@ export function AppShell({ system }: { system: SystemInfo }) {
       <MobileNav badge={badge} permissions={system.permissions} />
       <Suspense fallback={null}>
         {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
-        {clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
+        {QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
       </Suspense>
     </div>
   );

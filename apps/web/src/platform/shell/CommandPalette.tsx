@@ -133,14 +133,14 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
 
   const actionEntries = useMemo<PaletteEntry[]>(() => {
     const actions: (PaletteEntry & { keywords?: string })[] = [
-      {
+      ...(__DOWNLOADS__ ? [{
         id: 'action-go-downloads',
         label: '前往下载',
         sub: '解析链接与管理下载队列',
         icon: <Download size={16} aria-hidden="true" />,
         keywords: 'download xiazai 下载 解析',
         run: () => navigate('/downloads'),
-      },
+      }] : []),
       {
         id: 'action-toggle-theme',
         label: resolved === 'dark' ? '切换为浅色主题' : '切换为深色主题',
