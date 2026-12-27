@@ -32,7 +32,7 @@ export function useUploads(path: string, writable: boolean, singleLimit = 256 * 
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<Batch | null>(null);
-  const [failed, setFailed] = useState<{ path: string; files: File[]; paused: boolean; position: string } | null>(null);
+  const [failed, setFailed] = useState<{ path: string; files: File[]; paused: Batch | null } | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   const uploadFiles = async (files: File[]) => {
     if (active.current || !files.length || !writable) return;
@@ -45,7 +45,7 @@ export function useUploads(path: string, writable: boolean, singleLimit = 256 * 
     active.current = controller;
     setFailed(null);
     const retry: File[] = [];
-    let position = '';
+    let current: Batch | null = null;
     let done = 0;
     try {
       for (const [i, file] of accepted.entries()) {
@@ -53,8 +53,8 @@ export function useUploads(path: string, writable: boolean, singleLimit = 256 * 
         const large = resumableLimit >= file.size && file.size > Math.min(8 * 1024 * 1024, singleLimit);
         const report = (percent: number, phase: Phase = '上传中', id?: string) => {
           if (id) sessions.current.set(file, id);
-          position = phase + ' ' + percent + '%';
-          setProgress({ path, name: file.name, index: i + 1, count: accepted.length, percent, phase, large });
+          current = { path, name: file.name, index: i + 1, count: accepted.length, percent, phase, large };
+          setProgress(current);
         };
         report(0);
         try {
@@ -76,7 +76,7 @@ export function useUploads(path: string, writable: boolean, singleLimit = 256 * 
       active.current = null;
       setProgress(null);
       if (controller.signal.reason === 'cancel') discard(retry);
-      else if (retry.length) setFailed({ path, files: retry, position, paused: controller.signal.reason === 'pause' });
+      else if (retry.length) setFailed({ path, files: retry, paused: controller.signal.reason === 'pause' ? current : null });
       if (done) {
         toast.success(`已上传 ${done} 个文件到 ${path || '共享根目录'}`);
         // An upload may have completed while SSE was reconnecting.
@@ -111,7 +111,16 @@ export function useUploads(path: string, writable: boolean, singleLimit = 256 * 
     </div>
   ) : failed && failed.path === path && writable ? (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-xs">
-      <span className="min-w-0 flex-1">{failed.paused ? '已暂停 · ' + failed.position : failed.files.length + ' 个文件未上传'}</span>
+      <div role="status" className="min-w-0 flex-1">
+        {failed.paused ? <>
+          <span className="block truncate font-medium" title={failed.paused.name}>{failed.paused.name}</span>
+          <span className="text-muted-foreground">
+            {failed.paused.phase === '读取校验'
+              ? failed.paused.percent === 100 ? '已暂停 · 校验完成' : '已暂停，继续时重新校验'
+              : '已暂停 · 已确认 ' + failed.paused.percent + '%'}
+          </span>
+        </> : failed.files.length + ' 个文件未上传'}
+      </div>
       <Button size="sm" className="min-h-11" onClick={() => void uploadFiles(failed.files)}>{failed.paused ? '继续上传' : '重试未完成项'}</Button>
       <Button size="sm" className="min-h-11" variant="ghost" onClick={() => { discard(failed.files); setFailed(null); }}>
         {failed.paused || failed.files.some(file => sessions.current.has(file)) ? '取消上传' : '关闭'}

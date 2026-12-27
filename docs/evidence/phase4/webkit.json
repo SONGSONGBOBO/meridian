@@ -24,14 +24,14 @@
       "bytes": 269484045,
       "offset": 8388608,
       "overflow": 0,
-      "ms": 1747,
+      "ms": 1870,
       "secure": false
     },
     "resumed": {
       "resumeOffset": 12582912,
       "lostResponseOffset": 16777216,
       "bytes": 269484045,
-      "elapsed": 5148,
+      "elapsed": 5140,
       "digest": "baf2a2d8e1e6ba8f1c354ecce13835f82d0821a938756131a8c5159dc8551bda",
       "attempts": 67
     }
@@ -86,5 +86,17 @@
     200
   ],
   "directoryRefreshes": 1,
-  "idle30Seconds": {}
+  "idle30Seconds": {},
+  "pausedPanel": {
+    "viewport": [
+      375,
+      667
+    ],
+    "fileBytes": 12582925,
+    "confirmedBytes": 8388608,
+    "percent": 66,
+    "horizontalScroll": 0,
+    "cancelledWhilePaused": true,
+    "restartedHashBeforeUpload": true
+  }
 }

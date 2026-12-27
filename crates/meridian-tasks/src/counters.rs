@@ -116,7 +116,11 @@ impl Counters {
         }
         self.cpu = data;
         Ok((
-            (total > 0).then(|| 100.0 * active as f32 / total as f32),
+            if total > 0 {
+                Some(100.0 * active as f32 / total as f32)
+            } else {
+                None
+            },
             cores,
             (total > 0).then_some(total as u64),
         ))

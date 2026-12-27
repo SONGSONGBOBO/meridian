@@ -32,20 +32,29 @@ fn fake_bin() -> PathBuf {
     if let Ok(value) = std::env::var("MERIDIAN_FAKE_YTDLP") {
         return PathBuf::from(value);
     }
-    let name = if cfg!(windows) {
-        "meridian-fake-ytdlp.exe"
-    } else {
-        "meridian-fake-ytdlp"
-    };
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent()?.parent().map(|dir| dir.join(name)))
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/debug")
-                .join(name)
-        });
-    path.canonicalize().unwrap_or(path)
+    let name = format!("meridian-fake-ytdlp{}", std::env::consts::EXE_SUFFIX);
+    // Cargo places integration tests in <profile>/deps or in
+    // <profile>/build/<crate>/<hash>/out. The helper belongs to a sibling
+    // crate, so CARGO_BIN_EXE_* isn't exported here. Respect custom target dirs.
+    let exe = std::env::current_exe().expect("locate HTTP test executable");
+    let profile = exe
+        .ancestors()
+        .skip(1)
+        .find(|dir| {
+            matches!(
+                dir.file_name().and_then(|s| s.to_str()),
+                Some("deps" | "build")
+            )
+        })
+        .and_then(Path::parent)
+        .expect("locate Cargo test profile");
+    let bin = profile.join(name);
+    assert!(
+        bin.is_file(),
+        "missing {}. Build meridian-core --bin meridian-fake-ytdlp or set MERIDIAN_FAKE_YTDLP",
+        bin.display()
+    );
+    bin
 }
 
 async fn start_server(token: Option<&str>, download_delay_ms: u64) -> TestServer {
