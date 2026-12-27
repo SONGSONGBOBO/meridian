@@ -283,14 +283,21 @@ fn main() {
         if let Some(pidfile) = pidfile {
             let _ = fs::write(pidfile, std::process::id().to_string());
         }
-        loop {
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
-                .unwrap_or_default();
-            let _ = fs::write(&marker, format!("{stamp}\n"));
+        // A byte per tick is independent of wall-clock resolution and
+        // avoids a truncate/write race with the test's liveness check.
+        for _ in 0..1000 {
+            // Close each handle so Windows also publishes the new file size.
+            let tick = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&marker)
+                .and_then(|mut file| file.write_all(b"."));
+            if tick.is_err() {
+                break;
+            }
             thread::sleep(Duration::from_millis(60));
         }
+        return;
     }
     let code = if args.iter().any(|a| a == "--dump-single-json") {
         dump_mode(&args)

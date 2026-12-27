@@ -927,7 +927,7 @@ async fn managed_ytdlp_plugins_are_detected_and_passed_to_parser() {
 #[tokio::test]
 async fn cancel_download_terminates_spawned_grandchild_process() {
     let temp = TempDir::new().unwrap();
-    let mut config = base_config(&temp, 0, 1500);
+    let mut config = base_config(&temp, 0, 10_000);
     let marker = temp.path().join("grandchild-heartbeat.txt");
     let pidfile = temp.path().join("grandchild.pid");
     config.tool_env.insert(
@@ -956,33 +956,32 @@ async fn cancel_download_terminates_spawned_grandchild_process() {
         })
         .await
         .unwrap();
-    let mut observed = String::new();
-    for _ in 0..120 {
-        if pidfile.exists() {
-            if let Ok(text) = std::fs::read_to_string(&marker) {
-                if !text.is_empty() {
-                    observed = text;
-                    break;
-                }
-            }
+    // Wait for a second observed write rather than assuming that a loaded
+    // runner will schedule a background process within a fixed sleep.
+    let heartbeat = || std::fs::metadata(&marker).map(|m| m.len()).unwrap_or(0);
+    let mut first = None;
+    let mut advanced = false;
+    for _ in 0..200 {
+        let bytes = heartbeat();
+        if pidfile.exists() && bytes > 0 && bytes > *first.get_or_insert(bytes) {
+            advanced = true;
+            break;
         }
         sleep(Duration::from_millis(25)).await;
     }
-    assert!(!observed.is_empty(), "fake yt-dlp grandchild never started");
-    sleep(Duration::from_millis(180)).await;
-    let before_cancel = std::fs::read_to_string(&marker).unwrap();
-    assert_ne!(
-        before_cancel, observed,
+    // Attempt cancellation even when the liveness check fails.
+    svc.cancel_download(&started.id).await.unwrap();
+    assert!(first.is_some(), "fake yt-dlp grandchild never started");
+    assert!(
+        advanced,
         "grandchild heartbeat should advance while download is active"
     );
-
-    svc.cancel_download(&started.id).await.unwrap();
     let history = wait_history(&svc, &started.id).await;
     assert_eq!(history.status, "canceled");
     sleep(Duration::from_millis(350)).await;
-    let settled = std::fs::read_to_string(&marker).unwrap();
+    let settled = std::fs::metadata(&marker).unwrap().len();
     sleep(Duration::from_millis(500)).await;
-    let later = std::fs::read_to_string(&marker).unwrap();
+    let later = std::fs::metadata(&marker).unwrap().len();
     assert_eq!(
         settled, later,
         "a grandchild process survived cancellation and kept writing"
