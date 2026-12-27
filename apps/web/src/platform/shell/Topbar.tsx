@@ -17,7 +17,7 @@ interface TopbarProps {
   collapsed: boolean;
   onToggleSidebar: () => void;
   onOpenCommand: () => void;
-  onOpenClipboard: () => void;
+  onOpenClipboard?: () => void;
   activeItem: NavItem;
   counts: OverviewCounts | undefined;
   activeTaskCount: number;
@@ -96,15 +96,17 @@ export function Topbar({
           </>
         ) : null}
 
-        <IconButton
-          label="快速剪贴板"
-          size="sm"
-          variant="secondary"
-          onClick={onOpenClipboard}
-          title="快速剪贴板"
-        >
-          <Clipboard size={15} aria-hidden="true" />
-        </IconButton>
+        {onOpenClipboard && (
+          <IconButton
+            label="快速剪贴板"
+            size="sm"
+            variant="secondary"
+            onClick={onOpenClipboard}
+            title="快速剪贴板"
+          >
+            <Clipboard size={15} aria-hidden="true" />
+          </IconButton>
+        )}
 
         <button
           type="button"

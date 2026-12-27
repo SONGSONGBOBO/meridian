@@ -88,7 +88,7 @@ export function ClipboardSection({ system }: { system: SystemInfo }) {
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-foreground">剪贴板</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                剪贴板历史保存在本机 SQLite；桌面端可自动记录系统剪贴板，其他授权设备只能看到你主动共享的条目。
+                历史保存在主机。只有获得剪贴板权限的设备可以查看共享记录。
               </p>
             </div>
           </div>
@@ -131,10 +131,10 @@ export function ClipboardSection({ system }: { system: SystemInfo }) {
             <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-foreground">
-                  允许其他授权设备访问共享剪贴板
+                  网络共享
                 </div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                  开启后，具备剪贴板权限的设备可以读写共享内容。本机未共享的条目仍只在本机可见。
+                  默认开启。关闭后远程设备无法读取或提交内容，重新开启后已共享的记录会恢复可见。
                 </p>
               </div>
               <Switch
@@ -151,6 +151,22 @@ export function ClipboardSection({ system }: { system: SystemInfo }) {
               />
             </div>
 
+            <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-foreground">自动共享新采集的文本</div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                  默认关闭。开启后，桌面端新复制的内容也会共享，可能包含密码和验证码。关闭网络共享或自动记录会同时关闭此项。
+                </p>
+              </div>
+              <Switch checked={settings.shareCaptures}
+                disabled={!localAccess || !!busy || !settings.sharingEnabled || !settings.autoCapture}
+                aria-label="自动共享新采集的文本"
+                onCheckedChange={checked => {
+                  if (checked && !window.confirm('新复制的文本可能包含密码、验证码等敏感内容。确定自动共享给已授权设备吗？')) return;
+                  void update('captures', { shareCaptures: checked }, checked ? '已开启自动共享' : '已关闭自动共享');
+                }}
+              />
+            </div>
             <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-foreground">历史最多保存条数</div>

@@ -14,6 +14,8 @@ pub(crate) struct ClipboardQuery {
     q: Option<String>,
     #[serde(default)]
     limit: Option<u32>,
+    #[serde(default)]
+    offset: u32,
 }
 
 pub(crate) async fn list_clipboard(
@@ -24,7 +26,7 @@ pub(crate) async fn list_clipboard(
     Ok(Json(
         state
             .service
-            .list_clipboard(scope, query.q.as_deref(), query.limit)
+            .list_clipboard_page(scope, query.q.as_deref(), query.limit, query.offset)
             .await?,
     ))
 }

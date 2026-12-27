@@ -38,11 +38,23 @@ export default function SettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="设置与系统"
-        description="按分类管理外观、下载默认值、共享空间、设备授权、剪贴板与媒体工具。"
+        description={<span className="hidden lg:inline">{SETTINGS_SECTIONS.map(section => section.label).join('、')}</span>}
       />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
         <nav aria-label="设置分区" className="min-w-0 lg:sticky lg:top-0 lg:self-start">
-          <div className="space-y-3">
+          <select
+            aria-label="选择设置分区"
+            value={active}
+            onChange={(event) => navigate({ hash: '#' + event.target.value })}
+            className="h-11 w-full rounded-md border border-border bg-card px-3 text-base text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
+          >
+            {groups.map(group => (
+              <optgroup key={group.label} label={group.label}>
+                {group.sections.map(section => <option key={section.id} value={section.id}>{section.label}</option>)}
+              </optgroup>
+            ))}
+          </select>
+          <div className="hidden space-y-3 lg:block">
             {groups.map((group) => (
               <div key={group.label} className="space-y-1">
                 <div className="hidden px-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground lg:block">

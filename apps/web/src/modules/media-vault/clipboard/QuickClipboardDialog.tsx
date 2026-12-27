@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { ArrowRight, Clipboard, Copy, Link2, Search, Share2 } from 'lucide-react';
 import { api, errorMessage } from '../../../lib/api';
@@ -20,13 +20,16 @@ import {
 import { EmptyState } from '../../../components/ui/empty-state';
 import { ErrorState } from '../../../components/ui/error-state';
 import { Skeleton } from '../../../components/ui/skeleton';
+import { ClipboardPagination, useClipboardHistory } from './ClipboardPagination';
 import { StatusPill } from '../../../components/ui/status-pill';
 
 export function QuickClipboardDialog({
   open,
   onOpenChange,
+  canParse,
 }: {
   open: boolean;
+  canParse: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const navigate = useNavigate();
@@ -41,12 +44,11 @@ export function QuickClipboardDialog({
     }
   }, [open, queryClient]);
 
-  const listQ = useQuery({
-    queryKey: ['clipboard', 'quick', debouncedQ],
-    queryFn: () => api.clipboard.list({ q: debouncedQ || undefined, limit: 40 }),
-    enabled: open,
-    staleTime: 1200,
-  });
+  const list = useRef<HTMLDivElement>(null);
+  const { query: listQ, page, pages, goTo } = useClipboardHistory('quick', debouncedQ, 8, open);
+  useEffect(() => {
+    list.current?.scrollTo({ top: 0 });
+  }, [page, debouncedQ]);
 
   const items = listQ.data?.items ?? [];
   const sharingEnabled = listQ.data?.settings.sharingEnabled ?? false;
@@ -83,7 +85,14 @@ export function QuickClipboardDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="lg" aria-label="快速剪贴板" className="sm:max-h-[82dvh]">
+      <DialogContent
+        size="lg"
+        aria-label="快速剪贴板"
+        className="h-[min(84dvh,44rem)] pb-[env(safe-area-inset-bottom)]"
+        onOpenAutoFocus={(event) => {
+          if (window.matchMedia('(max-width: 639px)').matches) event.preventDefault();
+        }}
+      >
         <DialogHeader>
           <div className="flex items-center gap-2">
             <span className="flex size-7 items-center justify-center rounded-md border border-border bg-muted text-muted-foreground">
@@ -92,7 +101,8 @@ export function QuickClipboardDialog({
             <div>
               <DialogTitle className="text-sm font-semibold">快速剪贴板</DialogTitle>
               <DialogDescription className="mt-0.5 text-[11px]">
-                点击条目复制到本机剪贴板；含链接的条目可直接送入解析队列。
+                点击条目复制到本机剪贴板。
+                {canParse && '含链接的条目可直接送入解析队列。'}
               </DialogDescription>
             </div>
           </div>
@@ -111,13 +121,12 @@ export function QuickClipboardDialog({
               placeholder="搜索剪贴板内容…"
               aria-label="搜索剪贴板"
               spellCheck={false}
-              autoFocus
-              className="h-8 pl-8 text-xs"
+              className="h-10 pl-8 text-base sm:h-8 sm:text-xs"
             />
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
           {remoteDisabled ? (
             <EmptyState
               icon={<Clipboard size={22} aria-hidden="true" />}
@@ -131,10 +140,7 @@ export function QuickClipboardDialog({
               ))}
             </div>
           ) : listQ.isError ? (
-            <ErrorState
-              message={errorMessage(listQ.error)}
-              onRetry={() => void listQ.refetch()}
-            />
+            <ErrorState message={errorMessage(listQ.error)} onRetry={() => void listQ.refetch()} />
           ) : items.length === 0 ? (
             <EmptyState
               icon={<Clipboard size={22} aria-hidden="true" />}
@@ -175,16 +181,16 @@ export function QuickClipboardDialog({
                             共享
                           </StatusPill>
                         ) : null}
-                        <span>{item.sourceName}</span>
+                        <span className="max-w-28 truncate">{item.sourceName}</span>
                         <span aria-hidden="true">·</span>
                         <span>{formatRelative(item.updatedAt)}</span>
                       </div>
-                      <div className="mt-1 line-clamp-2 whitespace-pre-wrap break-words text-xs text-foreground">
+                      <div className="mt-1 line-clamp-2 whitespace-pre-wrap [overflow-wrap:anywhere] text-sm sm:text-xs text-foreground">
                         {item.text}
                       </div>
                     </button>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {hasLinks ? (
+                    <div className="flex shrink-0 items-center gap-0.5 [&_button]:size-9 sm:[&_button]:size-7">
+                      {canParse && hasLinks ? (
                         <IconButton
                           label="解析此链接"
                           size="sm"
@@ -194,11 +200,7 @@ export function QuickClipboardDialog({
                           <Link2 size={14} aria-hidden="true" />
                         </IconButton>
                       ) : null}
-                      <IconButton
-                        label="复制到剪贴板"
-                        size="sm"
-                        onClick={() => copyItem(item)}
-                      >
+                      <IconButton label="复制到剪贴板" size="sm" onClick={() => copyItem(item)}>
                         <Copy size={14} aria-hidden="true" />
                       </IconButton>
                     </div>
@@ -209,14 +211,15 @@ export function QuickClipboardDialog({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-border px-3 py-2">
           <span className="text-[11px] tabular-nums text-muted-foreground">
             {listQ.data
               ? debouncedQ
-                ? `搜索到 ${items.length} 条`
+                ? `搜索到 ${listQ.data.total} 条`
                 : `共 ${listQ.data.total} 条`
               : ''}
           </span>
+          {pages > 1 && <ClipboardPagination page={page} pages={pages} onPage={goTo} />}
           <Button
             variant="secondary"
             size="sm"
@@ -225,7 +228,8 @@ export function QuickClipboardDialog({
               navigate('/clipboard');
             }}
           >
-            打开剪贴板页面
+            <span className="hidden sm:inline">打开剪贴板页面</span>
+            <span className="sm:hidden">全部</span>
             <ArrowRight size={13} aria-hidden="true" />
           </Button>
         </div>

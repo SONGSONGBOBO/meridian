@@ -543,6 +543,7 @@ export interface ClipboardItem {
 }
 
 export interface ClipboardSettings {
+  shareCaptures: boolean;
   sharingEnabled: boolean;
   autoCapture: boolean;
   maxItems: number;
@@ -550,6 +551,8 @@ export interface ClipboardSettings {
 }
 
 export interface ClipboardList {
+  limit: number;
+  offset: number;
   items: ClipboardItem[];
   total: number;
   settings: ClipboardSettings;
@@ -562,6 +565,7 @@ export interface ClipboardState {
 }
 
 export interface ClipboardSettingsPatch {
+  shareCaptures?: boolean;
   sharingEnabled?: boolean;
   autoCapture?: boolean;
   maxItems?: number;

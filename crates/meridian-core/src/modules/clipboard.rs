@@ -8,6 +8,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, Sqlite, Transaction};
 
 const SETTING_SHARING_ENABLED: &str = "clipboard_sharing_enabled";
+const SETTING_SHARE_CAPTURES: &str = "clipboard_share_captures";
 const SETTING_AUTO_CAPTURE: &str = "clipboard_auto_capture";
 const SETTING_MAX_ITEMS: &str = "clipboard_max_items";
 const SETTING_RETENTION_DAYS: &str = "clipboard_retention_days";
@@ -85,7 +86,11 @@ impl AppService {
                 .await?;
         let mut values: std::collections::HashMap<_, _> = rows.into_iter().collect();
         let settings = ClipboardSettings {
-            sharing_enabled: parse_bool_setting(values.remove(SETTING_SHARING_ENABLED), false),
+            sharing_enabled: values.remove(SETTING_SHARING_ENABLED).map_or_else(
+                || ClipboardSettings::default().sharing_enabled,
+                |stored| parse_bool_setting(Some(stored), false),
+            ),
+            share_captures: parse_bool_setting(values.remove(SETTING_SHARE_CAPTURES), false),
             auto_capture: parse_bool_setting(values.remove(SETTING_AUTO_CAPTURE), true),
             max_items: values
                 .remove(SETTING_MAX_ITEMS)
@@ -126,6 +131,13 @@ impl AppService {
         if let Some(value) = patch.auto_capture {
             next.auto_capture = value;
         }
+        if let Some(value) = patch.share_captures {
+            next.share_captures = value;
+        }
+        // Enabling network access alone must never republish local captures.
+        if !next.sharing_enabled || !next.auto_capture {
+            next.share_captures = false;
+        }
         if let Some(value) = patch.max_items {
             if !(20..=2000).contains(&value) {
                 return Err(CoreError::bad_request(
@@ -147,6 +159,7 @@ impl AppService {
         for (key, value) in [
             (SETTING_SHARING_ENABLED, next.sharing_enabled.to_string()),
             (SETTING_AUTO_CAPTURE, next.auto_capture.to_string()),
+            (SETTING_SHARE_CAPTURES, next.share_captures.to_string()),
             (SETTING_MAX_ITEMS, next.max_items.to_string()),
             (SETTING_RETENTION_DAYS, next.retention_days.to_string()),
         ] {
@@ -200,10 +213,23 @@ impl AppService {
         q: Option<&str>,
         limit: Option<u32>,
     ) -> Result<ClipboardList, CoreError> {
+        self.list_clipboard_page(scope, q, limit, 0).await
+    }
+
+    pub async fn list_clipboard_page(
+        &self,
+        scope: AccessScope,
+        q: Option<&str>,
+        limit: Option<u32>,
+        offset: u32,
+    ) -> Result<ClipboardList, CoreError> {
+        let limit = limit.unwrap_or(200).clamp(1, 500);
         let local = scope == AccessScope::Local;
         let settings = self.clipboard_settings().await?;
         if !local && !settings.sharing_enabled {
             return Ok(ClipboardList {
+                limit,
+                offset,
                 items: Vec::new(),
                 total: 0,
                 settings,
@@ -216,7 +242,8 @@ impl AppService {
             now_ms().saturating_sub(i64::from(settings.retention_days) * 86_400_000)
         };
         let search = q.unwrap_or("").trim();
-        let limit = i64::from(limit.unwrap_or(200).clamp(1, 500));
+        // Count and page from the same snapshot even if a capture arrives between reads.
+        let mut snapshot = self.inner.pool.begin().await?;
         let shared_only: i64 = if local { 0 } else { 1 };
         let rows = sqlx::query(
             "SELECT id, kind, text, content_hash, source_device_id, source_name, shared, pinned, \
@@ -224,13 +251,14 @@ impl AppService {
              FROM clipboard_items \
              WHERE (?1 = '' OR instr(lower(text), lower(?1)) > 0) \
                AND (?2 = 0 OR shared = 1) AND (pinned=1 OR created_at>=?3) \
-             ORDER BY pinned DESC, created_at DESC, rowid DESC LIMIT ?4",
+             ORDER BY pinned DESC, created_at DESC, rowid DESC LIMIT ?4 OFFSET ?5",
         )
         .bind(search)
         .bind(shared_only)
         .bind(cutoff)
-        .bind(limit)
-        .fetch_all(&self.inner.pool)
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(&mut *snapshot)
         .await?;
         let total: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM clipboard_items \
@@ -240,13 +268,16 @@ impl AppService {
         .bind(search)
         .bind(shared_only)
         .bind(cutoff)
-        .fetch_one(&self.inner.pool)
+        .fetch_one(&mut *snapshot)
         .await?;
+        snapshot.commit().await?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
             items.push(row_to_clipboard_item(&row)?);
         }
         Ok(ClipboardList {
+            limit,
+            offset,
             items,
             total: total.max(0) as u32,
             settings,
@@ -267,7 +298,7 @@ impl AppService {
                 "主机未开启共享剪贴板，无法读取或写入共享内容",
             ));
         }
-        let shared = if local { req.shared } else { true };
+        let shared = !local || (settings.sharing_enabled && req.shared);
         let text = normalize_clipboard_text(&req.text)?;
         let hash = content_hash(&text);
         let kind = clipboard_kind(&text).to_string();
@@ -445,7 +476,8 @@ impl AppService {
         &self,
         text: &str,
     ) -> Result<Option<ClipboardItem>, CoreError> {
-        if !self.clipboard_auto_capture_enabled().await {
+        let settings = self.clipboard_settings().await?;
+        if !settings.auto_capture {
             return Ok(None);
         }
         if normalize_clipboard_text(text).is_err() {
@@ -462,7 +494,7 @@ impl AppService {
                 &identity,
                 ClipboardCreateRequest {
                     text: text.to_string(),
-                    shared: false,
+                    shared: settings.sharing_enabled && settings.share_captures,
                 },
             )
             .await?;

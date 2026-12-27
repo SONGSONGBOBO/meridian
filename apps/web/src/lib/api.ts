@@ -331,7 +331,7 @@ export const api = {
       request<Settings>('/api/settings', { method: 'PATCH', body: patch }),
   },
   clipboard: {
-    list(params: { q?: string; limit?: number } = {}) {
+    list(params: { q?: string; limit?: number; offset?: number } = {}) {
       return request<ClipboardList>(`/api/clipboard${toQuery(params)}`);
     },
     create(body: { text: string; shared?: boolean }) {

@@ -32,7 +32,7 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import { Spinner } from '../../components/ui/spinner';
-import { PRIMARY_NAV } from '../registry';
+import { primaryNav } from '../registry';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -116,7 +116,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
 
   const pageEntries = useMemo<PaletteEntry[]>(
     () =>
-      PRIMARY_NAV.filter((item) =>
+      primaryNav().filter((item) =>
         matchesQuery(trimmed, item.label, item.shortLabel, item.description, item.to),
       ).map((item) => {
         const Icon = item.icon;

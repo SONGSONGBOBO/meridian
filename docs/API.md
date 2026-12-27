@@ -156,21 +156,21 @@
 
 ## 剪贴板
 
-剪贴板历史保存在 SQLite `clipboard_items`，默认 200 条 / 保留 30 天（可配置）；单条文本上限 64 KB，换行标准化为 `\n`，相同来源、相同可见范围内去重。显式共享可提升本机私有条目，私有采集不会重新公开同文内容，置顶不占用普通历史配额。自动采集与手动提交默认只保存在本机（`shared=false`），其他授权设备只能看到 `shared=true` 的条目；主机开启共享前远程请求读写均返回 403（列表返回空并带 `sharingEnabled=false`）。
+剪贴板历史保存在 SQLite `clipboard_items`，默认 200 条 / 保留 30 天（可配置）；单条文本上限 64 KB，换行标准化为 `\n`，相同来源、相同可见范围内去重。显式共享可提升本机私有条目，私有采集不会重新公开同文内容，置顶不占用普通历史配额。网络共享默认开启，已保存的开关优先。本机手动保存时界面默认选择共享，API 未传 `shared` 的本机请求仍仅本机可见。自动采集默认不共享。远程请求只可见 `shared=true` 的记录，关闭共享时列表为空且 `total=0`，远程写入返回 403。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/clipboard?q=&limit=` | 返回 `{items,total,settings,localAccess}`。本机请求返回全部历史（支持 `q` 子串搜索、`limit` 1–500 默认 200）；远程请求仅返回 `shared=true` 条目，未开启共享时返回空列表与 `localAccess:false` |
+| GET | `/api/clipboard?q=&limit=&offset=` | 返回 `{items,total,limit,offset,settings,localAccess}`。按置顶、创建时间、行号降序分页。`offset` 从 0 开始，默认 0。`limit` 默认为 200，限制在 1–500。`total` 为经过 `q` 子串搜索、权限和保留期筛选后的总数。远程请求仅返回 `shared=true` 条目，未开启共享时返回空列表与 `localAccess:false` |
 | POST | `/api/clipboard` | body `{text, shared?}`；创建或去重复用条目并发布 SSE `clipboard` 事件。远程请求需主机开启共享且 `shared` 强制为 `true`；来源设备由鉴权令牌决定（设备令牌为设备名，固定令牌为「固定令牌设备」/「本机」） |
 | PATCH | `/api/clipboard/{id}` | body `{pinned?, shared?}`；仅本机请求可用（远程 403），用于置顶或切换共享状态；返回更新后的 `ClipboardItem` |
 | DELETE | `/api/clipboard/{id}` | 仅本机请求可用；删除条目，返回 204；不存在 404 |
 | DELETE | `/api/clipboard` | 仅本机请求可用；清空全部剪贴板历史；返回 `{removed}` |
-| GET | `/api/clipboard/settings` | 返回 `{settings:{sharingEnabled,autoCapture,maxItems,retentionDays},localAccess}` |
+| GET | `/api/clipboard/settings` | 返回 `{settings:{sharingEnabled,autoCapture,shareCaptures,maxItems,retentionDays},localAccess}` |
 | PATCH | `/api/clipboard/settings` | 仅本机请求可用（远程 403）；部分更新上述设置；`maxItems` 20–2000，`retentionDays` 0–3650（0 表示不自动清理）；收紧策略后立即裁剪历史 |
 
 `ClipboardItem`：`{id,kind,text,contentHash,sourceDeviceId,sourceName,shared,pinned,createdAt,updatedAt}`；`kind` ∈ `text` / `link`（含 `http://` 或 `https://`）。
 
-所有剪贴板接口都需要请求头令牌（`Authorization: Bearer` 或 `X-Meridian-Token`），**不接受**查询参数 token；SSE 事件 `change` 的 `kind` 新增 `clipboard`（仅通知变更，正文通过 `GET /api/clipboard` 获取）。桌面端后台自动采集直接写入本机历史（`sourceName="本机"`），并受 `autoCapture` 设置控制。
+所有剪贴板接口都需要请求头令牌（`Authorization: Bearer` 或 `X-Meridian-Token`），**不接受**查询参数 token；SSE 事件 `change` 的 `kind` 新增 `clipboard`（仅通知变更，正文通过 `GET /api/clipboard` 获取）。桌面端后台自动采集直接写入本机历史（`sourceName="本机"`），并受 `autoCapture` 设置控制。只有 `sharingEnabled`、`autoCapture` 和 `shareCaptures` 都开启时，新采集的文本才会自动共享。后者默认关闭，前两项任意一项关闭会将其重置为关闭。
 
 ## 历史与资料库
 

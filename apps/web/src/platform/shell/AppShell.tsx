@@ -1,5 +1,4 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { toast } from 'sonner';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
@@ -73,7 +72,7 @@ export function AppShell({ system }: { system: SystemInfo }) {
           collapsed={collapsed}
           onToggleSidebar={toggleSidebar}
           onOpenCommand={() => setCommandOpen(true)}
-          onOpenClipboard={() => system.permissions && !system.permissions.clipboard ? toast.error("当前设备没有剪贴板权限") : setClipboardOpen(true)}
+          onOpenClipboard={system.permissions?.clipboard === false ? undefined : () => setClipboardOpen(true)}
           activeItem={activeItem}
           counts={counts}
           activeTaskCount={runningCount}
@@ -87,10 +86,10 @@ export function AppShell({ system }: { system: SystemInfo }) {
           </div>
         </main>
       </div>
-      <MobileNav badge={badge} />
+      <MobileNav badge={badge} permissions={system.permissions} />
       <Suspense fallback={null}>
         {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
-        {clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} />}
+        {clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
       </Suspense>
     </div>
   );

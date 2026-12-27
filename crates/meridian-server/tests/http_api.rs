@@ -1932,8 +1932,7 @@ async fn clipboard_api_requires_header_token_and_enforces_remote_scope() {
         .unwrap();
     assert_eq!(cleared["removed"], 0);
 
-    // Remote scope: disabled by default, then read-only shared entries and
-    // writes forced to shared after the host enables sharing.
+    // Sharing starts enabled, but the host can deny access on every page.
     let remote_server =
         start_server_with_access(Some("clip-secret"), 20, Some(AccessScope::Remote)).await;
     let remote_empty: Value = remote_server
@@ -1948,6 +1947,18 @@ async fn clipboard_api_requires_header_token_and_enforces_remote_scope() {
         .unwrap();
     assert_eq!(remote_empty["localAccess"], false);
     assert_eq!(remote_empty["items"].as_array().unwrap().len(), 0);
+    assert_eq!(remote_empty["settings"]["sharingEnabled"], true);
+    remote_server
+        .service
+        .update_clipboard_settings(
+            AccessScope::Local,
+            meridian_core::models::ClipboardSettingsPatch {
+                sharing_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     let remote_denied = remote_server
         .client
         .post(format!("{}/api/clipboard", remote_server.base))
@@ -2870,4 +2881,106 @@ async fn background_library_scans_return_a_snapshot_and_share_one_worker() {
     assert_eq!(after["total"], 236);
     assert_eq!(after["scan"], done);
     server.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn clipboard_pages_use_filtered_totals_and_preserve_visibility() {
+    let server = start_server_with_access(Some("clip-page"), 30, Some(AccessScope::Remote)).await;
+    let host = &server.service;
+    let client = meridian_core::models::ClientIdentity {
+        device_id: None,
+        name: "host".into(),
+        local: true,
+    };
+    for i in 0..25 {
+        let item = host
+            .create_clipboard_item(
+                AccessScope::Local,
+                &client,
+                meridian_core::models::ClipboardCreateRequest {
+                    text: format!("{} {i}", if i % 2 == 0 { "match" } else { "other" }),
+                    shared: i != 24,
+                },
+            )
+            .await
+            .unwrap();
+        if i == 0 {
+            host.update_clipboard_item(
+                AccessScope::Local,
+                &item.id,
+                meridian_core::models::ClipboardUpdateRequest {
+                    pinned: Some(true),
+                    shared: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+    }
+    let page = |offset: u32| {
+        server
+            .client
+            .get(format!(
+                "{}/api/clipboard?q=MaTcH&limit=5&offset={offset}",
+                server.base
+            ))
+            .bearer_auth("clip-page")
+    };
+    let mut seen = std::collections::HashSet::new();
+    for (offset, expected) in [(0, 5), (5, 5), (10, 2), (15, 0)] {
+        let data: Value = page(offset)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(data["total"], 12);
+        assert_eq!(data["limit"], 5);
+        assert_eq!(data["offset"], offset);
+        let rows = data["items"].as_array().unwrap();
+        assert_eq!(rows.len(), expected);
+        if offset == 0 {
+            assert_eq!(rows[0]["text"], "match 0");
+        }
+        for row in rows {
+            assert_eq!(row["shared"], true);
+            assert_ne!(row["text"], "match 24");
+            assert!(seen.insert(row["id"].as_str().unwrap().to_owned()));
+        }
+    }
+    assert_eq!(seen.len(), 12);
+    let local = host
+        .list_clipboard_page(AccessScope::Local, Some("match"), Some(5), 10)
+        .await
+        .unwrap();
+    assert_eq!((local.total, local.items.len()), (13, 3));
+    host.update_clipboard_settings(
+        AccessScope::Local,
+        meridian_core::models::ClipboardSettingsPatch {
+            sharing_enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let closed: Value = page(5).send().await.unwrap().json().await.unwrap();
+    assert_eq!(closed["total"], 0);
+    assert!(closed["items"].as_array().unwrap().is_empty());
+    assert_eq!(closed["settings"]["sharingEnabled"], false);
+    assert_eq!(
+        server
+            .client
+            .post(format!("{}/api/clipboard", server.base))
+            .bearer_auth("clip-page")
+            .json(&json!({"text":"disabled"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    host.shutdown().await;
 }

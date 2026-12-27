@@ -5,7 +5,7 @@ import { Logo } from '../../components/Logo';
 import { cn } from '../../lib/utils';
 import type { ServerEventsStatus } from '../../hooks/useServerEvents';
 import {
-  PLATFORM_NAV_ITEMS,
+  platformNavItems,
   TOOL_MODULES,
   isNavActive,
   type NavItem,
@@ -126,7 +126,7 @@ export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: Si
       </nav>
 
       <div className="shrink-0 space-y-1 border-t border-border p-2">
-        {PLATFORM_NAV_ITEMS.map((item) => (
+        {platformNavItems().map((item) => (
           <SidebarLink
             key={item.id}
             item={item}

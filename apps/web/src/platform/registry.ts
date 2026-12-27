@@ -44,7 +44,7 @@ export interface ToolModule {
 export const MEDIA_VAULT_MODULE: ToolModule = {
   id: 'media-vault',
   name: '工作台',
-  description: '文件、解析下载、资料库与剪贴板。',
+  description: '本地文件与共享空间。',
   icon: FolderOpen,
   navItems: [
     {
@@ -82,11 +82,11 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       shortLabel: '剪贴板',
       to: '/clipboard',
       icon: Clipboard,
-      description: '本机剪贴板历史、跨设备共享与链接快速解析',
+      description: '本机剪贴板历史与跨设备共享',
       groupId: 'media-vault',
     },
   ],
-  routes: ['/', '/downloads', '/library', '/clipboard'],
+  get routes() { return this.navItems.map(item => item.to); },
 };
 
 export const TOOL_MODULES: ToolModule[] = [MEDIA_VAULT_MODULE];
@@ -136,36 +136,30 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   },
 ];
 
-export const PLATFORM_NAV_ITEMS: NavItem[] = [
+const PLATFORM_NAV_ITEMS: NavItem[] = [
   {
     id: 'settings',
     label: '设置与系统',
     shortLabel: '设置',
     to: '/settings',
     icon: Settings2,
-    description: '外观、下载、共享授权、剪贴板与媒体工具',
+    description: SETTINGS_SECTIONS.map(section => section.label).join('、'),
     groupId: 'platform',
   },
 ];
 
-export const PRIMARY_NAV: NavItem[] = [
-  ...MEDIA_VAULT_MODULE.navItems,
-  ...PLATFORM_NAV_ITEMS,
-];
+export function platformNavItems(): NavItem[] {
+  return PLATFORM_NAV_ITEMS;
+}
 
-export const MOBILE_NAV_ITEMS: NavItem[] = [
-  MEDIA_VAULT_MODULE.navItems[0],
-  MEDIA_VAULT_MODULE.navItems[1],
-  MEDIA_VAULT_MODULE.navItems[2],
-  PLATFORM_NAV_ITEMS[0],
-];
+export function primaryNav(): NavItem[] {
+  return [...MEDIA_VAULT_MODULE.navItems, ...platformNavItems()];
+}
 
 export function findNavItem(pathname: string): NavItem {
-  if (pathname === '/') return PRIMARY_NAV[0];
-  const match = PRIMARY_NAV.find(
-    (item) => item.to !== '/' && (pathname === item.to || pathname.startsWith(`${item.to}/`)),
-  );
-  return match ?? PRIMARY_NAV[0];
+  const items = primaryNav();
+  if (pathname === '/') return items[0];
+  return items.find((item) => isNavActive(item, pathname)) ?? items[0];
 }
 
 export function isNavActive(item: NavItem, pathname: string): boolean {

@@ -1349,7 +1349,8 @@ async fn clipboard_history_shared_scope_and_settings_rules() {
     let svc = AppService::new(config).await.unwrap();
 
     let defaults = svc.clipboard_settings().await.unwrap();
-    assert!(!defaults.sharing_enabled);
+    assert!(defaults.sharing_enabled);
+    assert!(!defaults.share_captures);
     assert!(defaults.auto_capture);
     assert_eq!(defaults.max_items, 200);
     assert_eq!(defaults.retention_days, 30);
@@ -1424,8 +1425,16 @@ async fn clipboard_history_shared_scope_and_settings_rules() {
         1
     );
 
-    // Remote access is closed until sharing is enabled, and only local
-    // requests may change clipboard settings.
+    // An explicit opt-out must disable remote reads and writes.
+    svc.update_clipboard_settings(
+        AccessScope::Local,
+        ClipboardSettingsPatch {
+            sharing_enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let denied = svc
         .create_clipboard_item(
             AccessScope::Remote,
@@ -2378,4 +2387,89 @@ async fn replacement_keeps_the_custom_stem_but_uses_the_new_container() {
     );
     assert!(cfg.root_dir.join("Downloads/演示 [format].mp4").exists());
     assert!(!old.exists());
+}
+
+#[tokio::test]
+async fn clipboard_network_default_preserves_private_captures_and_explicit_opt_out() {
+    let temp = TempDir::new().unwrap();
+    let cfg = base_config(&temp, 0, 5);
+    let svc = AppService::new(cfg.clone()).await.unwrap();
+    let defaults = svc.clipboard_settings().await.unwrap();
+    assert!(defaults.sharing_enabled);
+    assert!(!defaults.share_captures);
+    assert!(
+        !svc.capture_clipboard_local("private")
+            .await
+            .unwrap()
+            .unwrap()
+            .shared
+    );
+    svc.update_clipboard_settings(
+        AccessScope::Local,
+        ClipboardSettingsPatch {
+            share_captures: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        svc.capture_clipboard_local("shared")
+            .await
+            .unwrap()
+            .unwrap()
+            .shared
+    );
+    assert_eq!(
+        svc.list_clipboard(AccessScope::Remote, None, None)
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    let closed = svc
+        .update_clipboard_settings(
+            AccessScope::Local,
+            ClipboardSettingsPatch {
+                sharing_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!closed.settings.share_captures);
+    svc.shutdown().await;
+    let next = AppService::new(cfg).await.unwrap();
+    assert!(!next.clipboard_settings().await.unwrap().sharing_enabled);
+    assert_eq!(
+        next.list_clipboard(AccessScope::Remote, None, None)
+            .await
+            .unwrap()
+            .total,
+        0
+    );
+    next.update_clipboard_settings(
+        AccessScope::Local,
+        ClipboardSettingsPatch {
+            sharing_enabled: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !next
+            .capture_clipboard_local("new private")
+            .await
+            .unwrap()
+            .unwrap()
+            .shared
+    );
+    let visible = next
+        .list_clipboard(AccessScope::Remote, None, None)
+        .await
+        .unwrap();
+    assert_eq!(visible.total, 1);
+    assert_eq!(visible.items[0].text, "shared");
+    next.shutdown().await;
 }

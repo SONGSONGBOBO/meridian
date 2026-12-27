@@ -77,6 +77,8 @@ pub struct ClipboardItem {
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardSettings {
     pub sharing_enabled: bool,
+    #[serde(default)]
+    pub share_captures: bool,
     pub auto_capture: bool,
     pub max_items: u32,
     /// 0 means never expire automatically.
@@ -86,7 +88,8 @@ pub struct ClipboardSettings {
 impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
-            sharing_enabled: false,
+            sharing_enabled: true,
+            share_captures: false,
             auto_capture: true,
             max_items: 200,
             retention_days: 30,
@@ -97,6 +100,8 @@ impl Default for ClipboardSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardList {
+    pub limit: u32,
+    pub offset: u32,
     pub items: Vec<ClipboardItem>,
     pub total: u32,
     pub settings: ClipboardSettings,
@@ -130,6 +135,8 @@ pub struct ClipboardUpdateRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardSettingsPatch {
+    #[serde(default)]
+    pub share_captures: Option<bool>,
     #[serde(default)]
     pub sharing_enabled: Option<bool>,
     #[serde(default)]
