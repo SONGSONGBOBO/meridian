@@ -18,11 +18,11 @@ impl AppService {
     }
 
     fn launch_workers(&self, lease: File) -> Workers {
-        #[cfg(not(feature = "downloads"))]
-        let tasks = Vec::new();
-        #[cfg(feature = "downloads")]
         let tasks = vec![
+            tokio::spawn(self.clone().upload_cleanup_loop()),
+            #[cfg(feature = "downloads")]
             tokio::spawn(self.clone().parse_scheduler_loop()),
+            #[cfg(feature = "downloads")]
             tokio::spawn(self.clone().download_scheduler_loop()),
         ];
         self.publish("refresh");

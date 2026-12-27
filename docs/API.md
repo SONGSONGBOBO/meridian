@@ -12,7 +12,7 @@
 
 - `POST /api/pair` 接受 JSON `{"code":"…"}`，成功返回 `{"token":"…"}`，禁止缓存。配对码通过二维码的 URL 片段传递，有效期 5 分钟。重发、使用、设备轮换、吊销或重启共享后失效。无效码返回 410。
 - `GET /s/{code}` 只允许读取一份被明确分享的文件，按附件下载，支持单段 Range。10 分钟后或撤销后返回 404。分享由桌面命令签发，重新校验共享范围和文件版本，关闭共享时清空。已开始的传输可能继续。
-- `GET /api/system` 提供 `maxUploadBytes` 与 `imageThumbnails`，工具的 `probe` 可为 `missing / checking / ready / timeout / failed`。检测成功时按文件路径、大小和修改时间在进程内缓存版本。上传先校验已知长度，同时保留流式上限。
+- `GET /api/system` 提供 `maxUploadBytes`、`resumableUploadBytes` 与 `imageThumbnails`，工具的 `probe` 可为 `missing / checking / ready / timeout / failed`。检测成功时按文件路径、大小和修改时间在进程内缓存版本。上传先校验已知长度，同时保留流式上限。
 
 **文件系统访问作用域**：文件接口根据连接来源自动区分作用域。来自本机回环地址（`127.0.0.1` / `::1`）的请求为 `local`：既可以继续使用旧的主共享根相对路径（保持标签与文件关联兼容），也可以使用本机绝对路径（Windows `C:/...`、`\\server\share\...`；Unix `/...`）或 `@locations` 访问整台机器的任意路径。来自其他网络地址的请求为 `remote`：拒绝所有本机绝对路径（403），只允许主共享根相对路径、`@locations`（仅列出主共享目录与配置的远程可访问路径）以及 `@root/<id>/<相对路径>`（设置中配置的额外共享路径）；每条路径都会 canonicalize 并校验位于对应根目录内，拒绝 `..` 与符号链接逃逸。嵌入/测试可通过 `ServerOptions.access_mode` 强制 `local` / `remote`。**写操作（增删改）在 local 与 remote 下都只允许发生在主共享根目录与设置中配置的共享路径内**，本机浏览共享根之外保持只读；禁止重命名 / 删除共享根目录本身。
 
@@ -44,7 +44,7 @@
 
 设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，主机可以一键为选中设备设置文件增删权限，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理与 PATCH 设置要求本机访问。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
 
-`GET /api/files` 支持 `limit`（1–500）与 `offset`。省略 limit 保持全量兼容。返回 total 为原目录数，matched 为筛选后条目数。请求 `navigation=true` 才附加同一排序和筛选下的 previewPaths。资料库 `overview=true` 只返回总数和分类等统计，不展开本地文件。
+`GET /api/files` 支持 `limit`（1–500）与 `offset`。省略 limit 保持全量兼容。返回 total 为原目录数，matched 为筛选后条目数。请求 `navigation=true` 才附加同一排序和筛选下的 `previewPaths`。同时传 `around=<条目的逻辑路径>` 时，最多返回 33 个首尾环绕的邻近路径，锚点位于 `floor(length / 2)`。`previewIndex` 是锚点在全目录可预览项中的零基序号，`previewTotal` 为可预览总数。锚点不存在时返回空数组并省略序号。目录分页和搜索均可传 `refresh=true` 跳过短期缓存。资料库 `overview=true` 只返回总数和分类等统计，不展开本地文件。
 
 ## 系统与设置
 
@@ -69,18 +69,32 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/files?path=&sort=&tag=&author=` | 列目录；`path` 支持主共享根相对路径（默认 `""`）、`@locations`（位置页）、`@root/<id>/...`（额外共享路径），本机 `local` 请求还支持绝对路径；`sort` ∈ `name-asc, name-desc, mtime-desc, mtime-asc, size-desc, size-asc, type-asc, type-desc`（默认 `name-asc`，非法回退）；`tag` / `author` 同时给出取交集，只筛当前目录顶层文件并隐藏目录；返回 `{path,parent,breadcrumbs,entries,total,filtered,sort,rootName,writable}`，`writable` 表示当前目录是否位于可写共享路径内 |
-| GET | `/api/files/search?path=&q=&limit=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）递归搜索文件名（忽略大小写）；`limit` 1–300 默认 100；深度 8；返回 `{query,path,items,total,truncated}` |
+| GET | `/api/files/search?path=&q=&limit=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）递归搜索文件名（忽略大小写）；`limit` 1–300 默认 100。深度 8，最多访问 50,000 项。返回 `{query,path,items,total,truncated}` |
 | GET | `/api/files/facets` | `{tags:[{name,color,count}], authors:[{name,count}]}`（全库计数，供筛选下拉） |
 | GET | `/api/files/raw?path=&download=1` | 文件流。预览类型默认 `inline`；任何类型 `download=1` 强制附件。支持单区间 `Range`。文本类永远 `text/plain; charset=utf-8`；含 `Content-Disposition`（UTF-8 filename*）、`Accept-Ranges`、`ETag` 无。 |
 | GET | `/api/files/thumb?path=&size=` | 视频使用 ffmpeg 生成海报。Mac 图片使用 Image I/O 生成 JPEG，长边取 192、480（默认）或 1600。缓存按路径、尺寸、大小和修改时间区分。 |
 | POST | `/api/files/tags/add` | body `{path,name}`；返回该文件最新 `{path,tags}` |
 | POST | `/api/files/tags/remove` | 同上；移除最后一个引用后清理标签字典 |
 | POST | `/api/files/mkdir` | body `{path,name}`；在 `path` 目录下创建文件夹 `name`（`path` 默认共享根）；返回 `{path,size,modifiedAt}`；同名冲突 409；`name` 不允许包含路径分隔符或 Windows 非法字符，目标必须位于可写共享路径内 |
-| POST | `/api/files/upload?path=&name=&overwrite=1` | 原始字节请求体上传文件到 `path` 目录，`name` 为单级文件名；默认不覆盖（同名 409），`overwrite=1` 允许覆盖普通文件；单文件上限 256 MB；返回 `{path,size,modifiedAt}`；通过临时文件写入后重命名，拒绝覆盖符号链接 / 文件夹 |
+| POST | `/api/files/upload?path=&name=&overwrite=1` | 原始字节请求体上传文件到 `path` 目录，`name` 为单级文件名；默认不覆盖（同名 409），`overwrite=1` 允许覆盖普通文件；单文件上限 256 MiB；返回 `{path,size,modifiedAt}`；通过临时文件写入后重命名，拒绝覆盖符号链接 / 文件夹 |
+| POST | `/api/files/uploads` | 以 `{path,name,size,sha256}` 开始或查找会话。返回 `{id,offset,chunkBytes,result}`。最后一项通常为 null，已完成时为文件写入结果 |
+| PUT | `/api/files/uploads/{id}?offset=` | 发送原始分块，长度必须为 `min(chunkBytes,size-offset)`。成功时返回更新后的会话，进度冲突返回 409 |
+| POST | `/api/files/uploads/{id}/complete` | 校验完整长度与摘要后发布，返回 `{path,size,modifiedAt}`。已有同名文件时返回 409。一次成功的提交可重复确认 |
+| DELETE | `/api/files/uploads/{id}` | 清理调用方的会话和临时分块，成功返回 JSON null。已发布的文件保持原样 |
 | GET | `/api/files/text?path=` | 读取可编辑文本文件（UTF-8，≤2 MB）；返回 `{path,content,size,modifiedAt,version}`；非文本类型 / 非 UTF-8 / 超过 2 MB 返回 400，越界 403 |
 | POST | `/api/files/text` | body `{path,content,overwrite?,expectedVersion?}`；新建或保存文本文件（扩展名需为文本类型，UTF-8 ≤2 MB）；新建冲突返回 409，覆盖需带读取时的 version 作为 expectedVersion，缺失或过期返回 409；返回 `{path,size,modifiedAt}` |
 | POST | `/api/files/rename` | body `{path,newName}`；在所在目录内重命名文件/文件夹（不支持跨目录移动）；目标已存在 409；文件及目录子树重命名会同步 `file_tags`/`file_links` 的 key 与相对路径；共享根目录本身不可重命名；返回 `{path,size,modifiedAt}` |
-| DELETE | `/api/files?path=` | 删除文件或递归删除文件夹（共享根目录本身返回 403）；返回 `{path,removed:true}`；同时清理文件和子目录的标签 / 资料库关联并标记资料库目录索引待重扫 |
+| DELETE | `/api/files?path=` | 删除文件或递归删除文件夹（共享根目录本身返回 403）；返回 `{path,removed:true}`；同步清理关联和索引记录，目录变更安排复扫 |
+
+### 分块上传与续传
+
+所有会话操作沿用写权限和 `X-Meridian-Workspace` 请求头。`GET /api/system` 的 `maxUploadBytes` 为原始单请求上限，`resumableUploadBytes` 为分块上传上限。未声明分块能力的服务仍用单请求接口。文件大小按字节计，允许 1 字节到 32 GiB，摘要是 64 位十六进制 SHA-256。分块大小为 4 MiB。
+
+重连时用同一授权、共享根、目录、文件名、大小和摘要再次发起 `POST /api/files/uploads`，从响应的 `offset` 继续。服务重启后须先刷新工作区标识并重新确认文件。禁止用本机发送进度猜测断点。长度错误或摘要不符返回 400，整文件校验失败会清理分块。会话不存在、已过期或归属不符时返回 404。
+
+服务端将临时分块保存在数据目录的 `.meridian-uploads` 中，24 小时无活动后过期。启动、每小时及开启上传时清理过期会话。全服务最多 64 个未完成会话，按声明的大小合计最多 64 GiB。跨卷发布时，目标卷还需有完整文件大小的可用空间。
+
+### 条目结构
 
 `FileEntry`：`{name,path,isDir,size,modifiedAt,kind,extension,tags:[TagRef],video: VideoBrief|null}`；`kind` ∈ `folder,image,video,audio,pdf,text,archive,other`。`path` 为该条目在当前逻辑命名空间下的规范路径（主共享根相对路径 / `@root/<id>/...` / 本机绝对路径 / `@locations` 子项），统一使用正斜杠；标签按该逻辑路径的稳定 key 存储（本机绝对路径使用 `abs:` 前缀，旧相对路径 key 保持不变）。
 
@@ -194,9 +208,11 @@
 | GET | `/api/library?background=true` | 立即读取当前可用索引，必要时启动后台扫描。支持相同的搜索、分页和 `overview=true`。响应中的 `scan` 为当前扫描状态 |
 | GET | `/api/library/scan` | 仅读取当前扫描状态，不触发扫描。授权的只读设备也可使用 |
 | POST | `/api/library/scan?background=true` | 异步扫描，返回 HTTP 202 和扫描状态。已有扫描时加入同一任务。需工作区请求头和写入权限 |
-| POST | `/api/library/scan` | 立即递归扫描主共享根与已配置共享路径并刷新 `library_files` 索引；返回 `{roots,files,mediaFiles,truncated,scannedAt}`；上限 5000 文件 / 50000 访问项 / 深度 16，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library` 事件 |
+| POST | `/api/library/scan` | 立即递归扫描主共享根与已配置共享路径并刷新 `library_files` 索引；返回 `{roots,files,mediaFiles,truncated,scannedAt}`；分批扫描，深度上限 16，取消或未遍历完整时保留未核对的记录，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library` 事件 |
 | GET | `/api/library/{id}` | 获取单个资料条目 `LibraryItem`。正 ID 为解析档案（含关联本地文件 `localFiles`）；负 ID 为目录扫描出的文件条目（`origin="file"`，`fileRel` 等字段）；`id` 不存在返回 404，非数字返回 400 |
 | GET | `/api/videos/{id}/thumb` | 返回档案来源封面图片（JPEG/PNG/WebP/GIF）。服务端按 `webpage_url` 来源域与来源站点（如 `www.pornhub.com`）带 `Referer` 抓取，规避 CDN 防盗链并在 `<data-dir>/thumb-cache/` 缓存；无封面/档案不存在返回 404。接受查询令牌。 |
+
+普通文件通过 Meridian 新增、编辑、改名或删除后，已有完整索引按路径更新。目录操作、重叠共享根、扫描中的并发变更和增量更新失败会触发完整核对。距上次完整扫描 90 秒后再次查询资料库也会触发核对，手动扫描可立即核对外部修改。
 
 `ParseHistoryItem`：`{id,url,videoId,queueSeq,createdAt,startedAt,finishedAt,updatedAt,archivedAt,downloadJobId,downloadStatus,downloadError,info}`。`downloadStatus` 优先来自 `download_history`，否则来自仍在运行的 `download_jobs`（镜像当前阶段）；两者都不存在时为 `null`。
 

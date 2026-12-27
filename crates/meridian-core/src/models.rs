@@ -208,6 +208,7 @@ pub struct ServerMeta {
 #[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
     pub max_upload_bytes: usize,
+    pub resumable_upload_bytes: u64,
     pub image_thumbnails: bool,
     pub workspace_id: String,
     #[serde(default)]
@@ -281,6 +282,10 @@ pub struct FileListing {
     pub matched: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_paths: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_total: Option<usize>,
     pub path: String,
     pub parent: Option<String>,
     pub breadcrumbs: Vec<Breadcrumb>,

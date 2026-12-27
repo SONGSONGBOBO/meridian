@@ -2516,6 +2516,46 @@ async fn file_pagination_matches_full_sort_and_preview_sequence() {
         joined.extend_from_slice(body["entries"].as_array().unwrap());
     }
     assert_eq!(joined, *full["entries"].as_array().unwrap());
+    for i in [0, 99, 100, 229] {
+        let page: Value = get(&format!(
+            "?offset={i}&limit=1&navigation=true&around=file-{i}.txt"
+        ))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(page["previewIndex"], i);
+        assert_eq!(page["previewTotal"], 230);
+        assert_eq!(page["previewPaths"].as_array().unwrap().len(), 33);
+        for (slot, index) in [(15, (i + 229) % 230), (16, i), (17, (i + 1) % 230)] {
+            assert_eq!(page["previewPaths"][slot], format!("file-{index}.txt"));
+        }
+    }
+    let search = || get("/search?q=unique");
+    assert_eq!(
+        search().await.unwrap().json::<Value>().await.unwrap()["total"],
+        0
+    );
+    server
+        .service
+        .upload_file_scoped(AccessScope::Local, "", "unique.txt", false, vec![42])
+        .await
+        .unwrap();
+    assert_eq!(
+        search().await.unwrap().json::<Value>().await.unwrap()["total"],
+        1
+    );
+    let fresh: Value = get("?limit=1").await.unwrap().json().await.unwrap();
+    assert_eq!(fresh["total"], 232);
+    std::fs::write(server.root.join("file-0.txt"), "updated").unwrap();
+    let updated: Value = get("?refresh=true&limit=2")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["entries"][1]["size"], 7);
 }
 
 #[tokio::test]
@@ -2550,6 +2590,15 @@ async fn device_permissions_are_enforced_live_and_survive_reopen() {
     };
     let sys: Value = get("system").send().await.unwrap().json().await.unwrap();
     assert_eq!(sys["permissions"]["write"], false);
+    assert_eq!(
+        post("files/uploads")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(sys["dataDir"], "");
     assert_eq!(get("files").send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(
@@ -2983,4 +3032,82 @@ async fn clipboard_pages_use_filtered_totals_and_preserve_visibility() {
         StatusCode::FORBIDDEN
     );
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn chunk_http_checks_workspace_size_hash_and_no_clobber() {
+    let server = start_server_with_access(Some("token"), 20, Some(AccessScope::Remote)).await;
+    let base = format!("{}/api/files/uploads", server.base);
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let start = |name: &str, size: u64| {
+        server
+            .with_auth(server.client.post(&base))
+            .json(&json!({"path":"","name":name,"size":size,"sha256":sha}))
+    };
+    assert_eq!(start("../bad", 3).send().await.unwrap().status(), 400);
+    assert_eq!(
+        start("big.mov", 32 * 1024 * 1024 * 1024 + 1)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(start("empty", 0).send().await.unwrap().status(), 400);
+    assert_eq!(
+        start("file", 3)
+            .header("x-meridian-workspace", "gone")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let get_id = |value: Value| value["id"].as_str().unwrap().to_owned();
+    let id = get_id(start("file", 3).send().await.unwrap().json().await.unwrap());
+    let put = |id: &str, offset: u64, data: &str| {
+        server
+            .with_auth(server.client.put(format!("{base}/{id}?offset={offset}")))
+            .body(data.to_owned())
+            .send()
+    };
+    let finish = |id: &str| {
+        server
+            .with_auth(server.client.post(format!("{base}/{id}/complete")))
+            .send()
+    };
+    assert_eq!(put(&id, 1, "ab").await.unwrap().status(), 409);
+    assert_eq!(put(&id, 0, "ab").await.unwrap().status(), 400);
+    assert_eq!(put(&id, 0, "abcd").await.unwrap().status(), 400);
+    assert_eq!(put(&id, 0, "bad").await.unwrap().status(), 200);
+    assert_eq!(finish(&id).await.unwrap().status(), 400);
+    assert!(!server.root.join("file").exists());
+    let id = get_id(start("file", 3).send().await.unwrap().json().await.unwrap());
+    assert_eq!(put(&id, 0, "abc").await.unwrap().status(), 200);
+    let target = server.root.join("file");
+    std::fs::write(&target, "existing").unwrap();
+    assert_eq!(finish(&id).await.unwrap().status(), 409);
+    assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+    assert_eq!(
+        server
+            .with_auth(server.client.delete(format!("{base}/{id}")))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(finish(&id).await.unwrap().status(), 404);
+    let id = get_id(
+        start("ok.txt", 3)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(put(&id, 0, "abc").await.unwrap().status(), 200);
+    assert_eq!(finish(&id).await.unwrap().status(), 200);
+    assert_eq!(std::fs::read(server.root.join("ok.txt")).unwrap(), b"abc");
 }

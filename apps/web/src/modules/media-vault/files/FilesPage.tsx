@@ -132,10 +132,17 @@ export default function FilesPage() {
   const blocked = blockedPath === path;
   useEffect(() => setBlockedPath(null), [path]);
 
+  const forced = useRef(false);
+  const consumeRefresh = () => {
+    const refresh = forced.current;
+    forced.current = false;
+    return refresh || undefined;
+  };
   const listingQ = useQuery({
     queryKey: ['files', 'list', path, sort, tag, author, page],
     queryFn: () =>
       api.files.list({
+        refresh: consumeRefresh(),
         limit: PAGE_SIZE,
         offset: (page - 1) * PAGE_SIZE,
         path,
@@ -150,15 +157,21 @@ export default function FilesPage() {
   useEffect(() => {
     if (!search && listingQ.data && page > pages) commit({ page: String(pages) });
   }, [search, listingQ.data, page, pages]);
+  // Move the anchor only near an edge. Neighbouring previews use the current
+  // window while the next one loads, including at the ends of the directory.
+  const [anchor, setAnchor] = useState('');
+  const around = anchor || previewRel;
   const navigationQ = useQuery({
-    queryKey: ['files', 'navigation', path, sort, tag, author],
-    queryFn: () => api.files.list({ path, sort, tag, author, limit: 1, navigation: true }),
+    queryKey: ['files', 'navigation', path, sort, tag, author, around],
+    queryFn: () => api.files.list({ path, sort, tag, author, limit: 1, navigation: true, around }),
     enabled: !blocked && !search && !!previewRel && pages > 1,
-    select: (result) => result.previewPaths,
+    placeholderData: (previous, q) =>
+      q?.queryKey.slice(2, 6).every((v, i) => v === [path, sort, tag, author][i]) ? previous : undefined,
+    gcTime: 15_000,
   });
   const searchQ = useQuery({
     queryKey: ['files', 'search', path, search],
-    queryFn: () => api.files.search({ path, q: search, limit: 200 }),
+    queryFn: ({ signal }) => api.files.search({ path, q: search, limit: 200, refresh: consumeRefresh() }, signal),
     enabled: !blocked && Boolean(search),
   });
   const facetsQ = useQuery({
@@ -359,19 +372,35 @@ export default function FilesPage() {
     ? entries.find((entry) => entry.path === previewRel) ?? previewStub(previewRel)
     : null;
 
+  const windowPaths = navigationQ.data?.previewPaths;
+  const windowPosition = windowPaths?.indexOf(previewRel) ?? -1;
+  const windowTotal = navigationQ.data?.previewTotal ?? windowPaths?.length ?? 0;
+  useEffect(() => {
+    if (!previewRel || search || pages <= 1) { setAnchor(''); return; }
+    if (!anchor || (!navigationQ.isPlaceholderData && windowPaths && (windowPosition < 0 ||
+      (windowTotal > windowPaths.length && (windowPosition < 4 || windowPosition >= windowPaths.length - 4))))) {
+      setAnchor(previewRel);
+    }
+  }, [previewRel, search, pages, anchor, navigationQ.isPlaceholderData, windowPaths, windowPosition, windowTotal]);
+  const inWindow = !search && pages > 1 && windowPosition >= 0 && windowTotal > 0;
   const previewPaths = useMemo(() => {
     if (!previewRel) return [];
-    if (!search && pages > 1 && navigationQ.data) return navigationQ.data;
+    if (inWindow && windowPaths) return windowPaths;
     const dir = parentRel(previewRel);
     return entries.filter(
       entry => !entry.isDir && isPreviewable(entry.kind) && parentRel(entry.path) === dir,
     ).map(entry => entry.path);
-  }, [entries, previewRel, pages, navigationQ.data, search]);
-  const previewIndex = previewRel ? previewPaths.indexOf(previewRel) : -1;
-  const previewTotal = previewPaths.length;
+  }, [entries, previewRel, inWindow, windowPaths]);
+  const localIndex = previewRel ? previewPaths.indexOf(previewRel) : -1;
+  const previewTotal = inWindow ? windowTotal : previewPaths.length;
+  const previewIndex = inWindow && navigationQ.data?.previewIndex != null
+    ? (navigationQ.data.previewIndex + localIndex - Math.floor(previewPaths.length / 2) + previewTotal) % previewTotal
+    : localIndex;
   const adjacent = (step: number) => {
     if (previewIndex < 0 || previewTotal < 2) return null;
-    const target = previewPaths[(previewIndex + step + previewTotal) % previewTotal];
+    const pos = localIndex + step;
+    if (previewPaths.length < previewTotal && (pos < 0 || pos >= previewPaths.length)) return null;
+    const target = previewPaths[(pos + previewPaths.length) % previewPaths.length];
     return entries.find(entry => entry.path === target) ?? previewStub(target);
   };
   const prevPreview = adjacent(-1);
@@ -468,9 +497,10 @@ export default function FilesPage() {
     invalidateFileQueries();
   };
 
-  const { uploadFiles, uploading, uploadPanel } = useUploads(path, writable, system.maxUploadBytes);
+  const { uploadFiles, uploading, uploadPanel } = useUploads(path, writable, system.maxUploadBytes, system.resumableUploadBytes);
 
   const refresh = () => {
+    forced.current = true;
     void queryClient.invalidateQueries({ queryKey: ['files'] });
   };
 

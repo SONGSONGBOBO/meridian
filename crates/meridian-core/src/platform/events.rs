@@ -18,6 +18,9 @@ impl AppService {
     }
 
     pub fn publish(&self, kind: &str) {
+        if matches!(kind, "files" | "settings" | "refresh" | "library") {
+            self.refresh_file_cache();
+        }
         let _ = self.inner.events.send(ServerEvent {
             kind: kind.to_string(),
             at: now_ms(),

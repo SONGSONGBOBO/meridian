@@ -16,7 +16,7 @@ use std::time::UNIX_EPOCH;
 pub const MAX_TEXT_EDIT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 
-fn modified_ms(meta: &std::fs::Metadata) -> Millis {
+pub(super) fn modified_ms(meta: &std::fs::Metadata) -> Millis {
     meta.modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
@@ -56,7 +56,7 @@ struct StagedWrite {
 }
 
 impl AppService {
-    async fn resolve_parent_dir_name(
+    pub(super) async fn resolve_parent_dir_name(
         &self,
         scope: AccessScope,
         parent_raw: &str,
@@ -134,8 +134,29 @@ impl AppService {
         Ok(())
     }
 
-    async fn after_file_mutation(&self) -> Result<(), CoreError> {
-        self.mark_library_scan_stale().await?;
+    pub(super) async fn after_file_mutation(
+        &self,
+        change: Option<(&Path, bool)>,
+    ) -> Result<(), CoreError> {
+        #[cfg(feature = "library")]
+        let indexed = if let Some((path, removed)) = change {
+            self.index_file_change(path, removed)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error,"incremental indexing deferred");
+                    false
+                })
+        } else {
+            false
+        };
+        #[cfg(not(feature = "library"))]
+        let indexed = {
+            let _ = change;
+            false
+        };
+        if !indexed {
+            self.mark_library_scan_stale().await?;
+        }
         self.publish("files");
         self.publish("library");
         Ok(())
@@ -162,7 +183,7 @@ impl AppService {
         })
         .await
         .map_err(|error| CoreError::bad_request(format!("创建文件夹失败：{error}")))??;
-        self.after_file_mutation().await?;
+        self.after_file_mutation(None).await?;
         Ok(FileWriteResponse {
             path: logical,
             size,
@@ -199,7 +220,7 @@ impl AppService {
         let (_, target, _) = self
             .resolve_parent_dir_name(scope, parent_path, name)
             .await?;
-        let (temp, size) = commit::stage(&target, reader, MAX_UPLOAD_BYTES).await?;
+        let (temp, size) = commit::stage(&target, reader, MAX_UPLOAD_BYTES as u64).await?;
         self.commit_staged(
             scope,
             parent_path,
@@ -229,6 +250,7 @@ impl AppService {
             return Err(CoreError::conflict("目标目录已变更"));
         }
         let size = write.size;
+        let indexed_path = target.clone();
         let meta = tokio::task::spawn_blocking(move || {
             commit::publish(
                 write.temp,
@@ -239,7 +261,8 @@ impl AppService {
         })
         .await
         .map_err(std::io::Error::other)??;
-        self.after_file_mutation().await?;
+        self.after_file_mutation(Some((&indexed_path, false)))
+            .await?;
         Ok(FileWriteResponse {
             path,
             size,
@@ -307,7 +330,7 @@ impl AppService {
             ));
         }
         let (temp, size) =
-            commit::stage(&target, req.content.as_bytes(), MAX_TEXT_EDIT_BYTES).await?;
+            commit::stage(&target, req.content.as_bytes(), MAX_TEXT_EDIT_BYTES as u64).await?;
         self.commit_staged(
             scope,
             &parent,
@@ -357,6 +380,7 @@ impl AppService {
             .ok_or_else(|| CoreError::forbidden("不能重命名该路径"))?
             .to_path_buf();
         let destination = parent.join(new_name);
+        let indexed_path = destination.clone();
         let new_name_owned = new_name.to_string();
         let new_logical = access::join_logical(
             &access::parent_logical_path(&old_logical).unwrap_or_default(),
@@ -381,7 +405,12 @@ impl AppService {
             0
         };
         let modified_at = modified_ms(&current_meta);
-        self.after_file_mutation().await?;
+        self.after_file_mutation(
+            current_meta
+                .is_file()
+                .then_some((indexed_path.as_path(), false)),
+        )
+        .await?;
         Ok(FileWriteResponse {
             path: new_logical,
             size,
@@ -400,6 +429,7 @@ impl AppService {
         Self::ensure_not_managed_root(&ctx, &resolved.canonical)?;
         let source = resolved.canonical.clone();
         let logical = resolved.logical.clone();
+        let removed_file = std::fs::symlink_metadata(&source)?.is_file();
         let old_key = access::managed_path(&ctx, &source)
             .ok_or_else(|| CoreError::forbidden("路径不在共享目录内"))?;
         let op = self.begin_file_operation(&old_key, None).await?;
@@ -413,7 +443,8 @@ impl AppService {
         .await
         .map_err(std::io::Error::other)?;
         self.finish_file_operation(&op, result).await?;
-        self.after_file_mutation().await?;
+        self.after_file_mutation(removed_file.then_some((resolved.canonical.as_path(), true)))
+            .await?;
         Ok(FileDeleteResponse {
             path: logical,
             removed: true,

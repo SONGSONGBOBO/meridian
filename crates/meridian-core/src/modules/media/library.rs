@@ -210,28 +210,61 @@ impl AppService {
             UNION ALL SELECT -id,modified_at FROM library_files WHERE root_id=(SELECT id FROM active_root)
             AND ?2='' AND (?3='' OR ?3='本地文件') AND (?4='' OR category=?4)
             AND (?5='' OR instr(search_text,?5)>0)";
-        let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM ({candidates})"))
-            .bind(q)
-            .bind(uploader)
-            .bind(&extractor)
-            .bind(&category)
-            .bind(q.to_lowercase())
-            .fetch_one(&mut *snapshot)
-            .await?;
+        let unfiltered =
+            q.is_empty() && uploader.is_empty() && extractor.is_empty() && category.is_empty();
+        let scanned_categories:Vec<(String,i64)>=sqlx::query_as(
+            "SELECT category,n FROM library_counts WHERE root_id=(SELECT id FROM active_root) AND n>0",
+        ).fetch_all(&mut *snapshot).await?;
+        let scanned_count: i64 = scanned_categories.iter().map(|(_, n)| n).sum();
+        let total: i64 = if unfiltered {
+            scanned_count
+                + sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM videos")
+                    .fetch_one(&mut *snapshot)
+                    .await?
+        } else {
+            sqlx::query_scalar(&format!("SELECT count(*) FROM ({candidates})"))
+                .bind(q)
+                .bind(uploader)
+                .bind(&extractor)
+                .bind(&category)
+                .bind(q.to_lowercase())
+                .fetch_one(&mut *snapshot)
+                .await?
+        };
         let mut items = Vec::new();
         if limit > 0 && i64::from(offset) < total {
-            let ids: Vec<i64> = sqlx::query_scalar(&format!(
-                "SELECT id FROM ({candidates}) ORDER BY ts DESC,id DESC LIMIT ?6 OFFSET ?7"
-            ))
-            .bind(q)
-            .bind(uploader)
-            .bind(&extractor)
-            .bind(&category)
-            .bind(q.to_lowercase())
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&mut *snapshot)
-            .await?;
+            // Both sources have covering time indexes. Take at most one
+            // prefix from each before merging signed IDs with the same tie-break.
+            let ids: Vec<i64> = if unfiltered && scanned_count == total {
+                sqlx::query_scalar(
+                    "SELECT -id FROM library_files WHERE root_id=(SELECT id FROM active_root)
+                    ORDER BY modified_at DESC,id ASC LIMIT ? OFFSET ?",
+                )
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(&mut *snapshot)
+                .await?
+            } else if unfiltered {
+                sqlx::query_scalar("SELECT id FROM (
+                    SELECT * FROM (SELECT id,last_parsed_at AS ts FROM videos ORDER BY last_parsed_at DESC,id DESC LIMIT ?1)
+                    UNION ALL SELECT * FROM (SELECT -id,modified_at FROM library_files
+                        WHERE root_id=(SELECT id FROM active_root) ORDER BY modified_at DESC,library_files.id ASC LIMIT ?1))
+                    ORDER BY ts DESC,id DESC LIMIT ?2 OFFSET ?3")
+                    .bind(i64::from(offset)+i64::from(limit)).bind(limit).bind(offset).fetch_all(&mut *snapshot).await?
+            } else {
+                sqlx::query_scalar(&format!(
+                    "SELECT id FROM ({candidates}) ORDER BY ts DESC,id DESC LIMIT ?6 OFFSET ?7"
+                ))
+                .bind(q)
+                .bind(uploader)
+                .bind(&extractor)
+                .bind(&category)
+                .bind(q.to_lowercase())
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(&mut *snapshot)
+                .await?
+            };
             let page = serde_json::to_string(&ids)?;
             let rows=sqlx::query("SELECT id,extractor,source_id,title,uploader,duration_secs,upload_date,view_count,
                     description,webpage_url,thumbnail_url,is_live,formats_count,parsed_count,first_seen_at,last_parsed_at,media_kind
@@ -240,7 +273,7 @@ impl AppService {
             for row in rows {
                 items.push(library_item_from_row(&row)?);
             }
-            let rows=sqlx::query("SELECT id,path,file_name,category,file_kind,size,modified_at FROM library_files
+            let rows=sqlx::query("SELECT id,path,file_name,category,file_kind,size,modified_at FROM library_files NOT INDEXED
                 WHERE root_id=(SELECT id FROM active_root) AND id IN (SELECT -value FROM json_each(?) WHERE value<0)")
                 .bind(&page).fetch_all(&mut *snapshot).await?;
             for row in rows {
@@ -275,11 +308,6 @@ impl AppService {
                 count: row.try_get::<i64, _>("count")?.max(0) as u32,
             });
         }
-        let scanned_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM library_files WHERE root_id=(SELECT id FROM active_root)",
-        )
-        .fetch_one(&mut *snapshot)
-        .await?;
         if scanned_count > 0 {
             extractors.push(LibraryFacet {
                 name: LOCAL_FILE_EXTRACTOR.to_string(),
@@ -298,15 +326,8 @@ impl AppService {
             let count = row.try_get::<i64, _>("count")?.max(0) as u32;
             category_counts.insert(kind, count);
         }
-        let scanned_category_rows = sqlx::query(
-            "SELECT category AS kind, COUNT(*) AS count FROM library_files WHERE root_id=(SELECT id FROM active_root) GROUP BY category",
-        )
-        .fetch_all(&mut *snapshot)
-        .await?;
-        for row in scanned_category_rows {
-            let kind: String = row.try_get("kind")?;
-            let count = row.try_get::<i64, _>("count")?.max(0) as u32;
-            *category_counts.entry(kind).or_default() += count;
+        for (kind, count) in scanned_categories {
+            *category_counts.entry(kind).or_default() += count.max(0) as u32;
         }
         let categories = [
             ("video", "视频"),

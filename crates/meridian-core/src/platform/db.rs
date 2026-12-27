@@ -15,6 +15,12 @@ pub const DOWNLOAD_COLUMNS: &str = "id, parse_id, video_id, url, title, uploader
     finished_at, archived_at, retry_count, retry_at, replace_path, replace_version, replacement_note";
 
 const SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS upload_sessions (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, root_id TEXT NOT NULL, destination TEXT NOT NULL,
+        spec TEXT NOT NULL, size INTEGER NOT NULL, offset INTEGER NOT NULL DEFAULT 0,
+        touched INTEGER NOT NULL, result TEXT,
+        UNIQUE(owner, root_id, destination, spec)
+    )",
     "CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -315,9 +321,28 @@ async fn migrate_file_scope(pool: &SqlitePool, config: &CoreConfig) -> Result<()
     }
     for sql in [
         "CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id)",
+        "CREATE INDEX IF NOT EXISTS idx_file_links_path ON file_links(root_id,file_rel)",
+        "CREATE INDEX IF NOT EXISTS idx_videos_order ON videos(last_parsed_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_file_links_video ON file_links(root_id,video_id,file_rel COLLATE NOCASE,file_rel)",
         "CREATE INDEX IF NOT EXISTS idx_library_files_category ON library_files(root_id,category)",
         "CREATE INDEX IF NOT EXISTS idx_library_files_time ON library_files(root_id,modified_at DESC,id ASC)",
+        // Backfill once on upgrade, then keep category totals in the same
+        // transactions as indexed files (including pruning and journal repair).
+        "CREATE TABLE IF NOT EXISTS library_counts(root_id TEXT NOT NULL,category TEXT NOT NULL,
+            n INTEGER NOT NULL,PRIMARY KEY(root_id,category)) WITHOUT ROWID",
+        "INSERT INTO library_counts(root_id,category,n)
+            SELECT root_id,category,COUNT(*) FROM library_files
+            WHERE NOT EXISTS(SELECT 1 FROM library_counts) GROUP BY root_id,category",
+        "CREATE TRIGGER IF NOT EXISTS library_count_add AFTER INSERT ON library_files BEGIN
+            INSERT INTO library_counts VALUES(new.root_id,new.category,1)
+            ON CONFLICT(root_id,category) DO UPDATE SET n=n+1; END",
+        "CREATE TRIGGER IF NOT EXISTS library_count_remove AFTER DELETE ON library_files BEGIN
+            UPDATE library_counts SET n=n-1 WHERE root_id=old.root_id AND category=old.category; END",
+        "CREATE TRIGGER IF NOT EXISTS library_count_change AFTER UPDATE OF category,root_id ON library_files
+            WHEN new.category<>old.category OR new.root_id<>old.root_id BEGIN
+            UPDATE library_counts SET n=n-1 WHERE root_id=old.root_id AND category=old.category;
+            INSERT INTO library_counts VALUES(new.root_id,new.category,1)
+            ON CONFLICT(root_id,category) DO UPDATE SET n=n+1; END",
         "CREATE TABLE IF NOT EXISTS root_bindings(id TEXT PRIMARY KEY, path TEXT NOT NULL)",
         "INSERT OR IGNORE INTO root_bindings(id,path) SELECT id,path FROM remote_roots",
         "CREATE TABLE IF NOT EXISTS file_operations(id TEXT PRIMARY KEY, root_id TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT)",

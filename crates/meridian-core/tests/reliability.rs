@@ -606,3 +606,170 @@ async fn startup_snapshot_excludes_a_root_removed_while_offline() {
     ));
     next.shutdown().await;
 }
+
+#[tokio::test]
+async fn indexing_beyond_5000_and_file_edits_do_not_repeat_the_walk() {
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    for i in 0..5003 {
+        fs::write(svc.root().join(format!("file-{i}.txt")), b"x").unwrap();
+    }
+    let first = svc.scan_library().await.unwrap();
+    assert_eq!(first.files, 5003);
+    assert!(!first.truncated);
+    let run = svc.library_scan_progress().run_id;
+    let id = |path: &'static str| {
+        sqlx::query_scalar::<_, i64>("SELECT id FROM library_files WHERE path=?")
+            .bind(path)
+            .fetch_one(svc.pool())
+    };
+    let unchanged = id("file-7.txt").await.unwrap();
+    svc.upload_file_scoped(LOCAL, "", "new.txt", false, vec![1])
+        .await
+        .unwrap();
+    assert_eq!(list(&svc).await.total, 5004);
+    let added = id("new.txt").await.unwrap();
+    svc.upload_file_scoped(LOCAL, "", "new.txt", true, vec![1; 42])
+        .await
+        .unwrap();
+    assert_eq!(id("new.txt").await.unwrap(), added);
+    let entry = svc.get_library_item(-added).await.unwrap();
+    assert_eq!(entry.file_size, Some(42));
+    svc.rename_entry_scoped(LOCAL, "new.txt", "renamed.png")
+        .await
+        .unwrap();
+    assert!(id("new.txt").await.is_err());
+    assert_eq!(
+        svc.list_library(None, None, None, Some("image"), 10, 0)
+            .await
+            .unwrap()
+            .total,
+        1
+    );
+    svc.delete_entry_scoped(LOCAL, "renamed.png").await.unwrap();
+    assert_eq!(list(&svc).await.total, 5003);
+    assert_eq!(svc.library_scan_progress().run_id, run);
+    fs::remove_file(svc.root().join("file-99.txt")).unwrap();
+    fs::write(svc.root().join("outside.txt"), b"outside").unwrap();
+    assert_eq!(svc.scan_library().await.unwrap().files, 5003);
+    assert!(id("outside.txt").await.is_ok());
+    assert!(id("file-99.txt").await.is_err());
+    assert_eq!(id("file-7.txt").await.unwrap(), unchanged);
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn durable_upload_recovers_confirmed_bytes_and_is_scoped_to_owner_and_root() {
+    use meridian_core::modules::files::uploads::{UploadCaller, UploadSpec};
+    use sha2::{Digest, Sha256};
+    let temp = TempDir::new().unwrap();
+    let caller = UploadCaller {
+        scope: AccessScope::Remote,
+        device: Some("a".into()),
+        peer: None,
+    };
+    let mut data = vec![11u8; 4 * 1024 * 1024];
+    data.extend_from_slice(b"tail");
+    let spec = || UploadSpec {
+        path: String::new(),
+        name: "视频.mov".into(),
+        size: data.len() as u64,
+        sha256: hex::encode(Sha256::digest(&data)),
+    };
+    let svc = open(&temp, "share").await;
+    let session = svc.start_upload(caller.clone(), spec()).await.unwrap();
+    let id = session.id;
+    let chunk = session.chunk_bytes as usize;
+    let send = || svc.upload_chunk(caller.clone(), id, 0, &data[..chunk]);
+    let (a, b) = tokio::join!(send(), send());
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!(svc.finish_upload(caller.clone(), id).await.is_err());
+    assert_eq!(list(&svc).await.total, 0);
+    assert!(!svc.root().join("视频.mov").exists());
+    let stage = temp
+        .path()
+        .join("state/.meridian-uploads")
+        .join(format!("{id}.part"));
+    // Simulate loss of power between writing the file and the SQLite commit.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&stage)
+        .unwrap()
+        .set_len(data.len() as u64 + 77)
+        .unwrap();
+    svc.shutdown().await;
+    drop(svc);
+    let other = open(&temp, "elsewhere").await;
+    assert!(other.cancel_upload(caller.clone(), id).await.is_err());
+    other.shutdown().await;
+    drop(other);
+    let svc = open(&temp, "share").await;
+    let resumed = svc.start_upload(caller.clone(), spec()).await.unwrap();
+    assert_eq!(resumed.id, id);
+    assert_eq!(resumed.offset, chunk as u64);
+    let other = UploadCaller {
+        device: Some("another".into()),
+        ..caller.clone()
+    };
+    assert!(svc.cancel_upload(other, id).await.is_err());
+    let tail = || svc.upload_chunk(caller.clone(), id, resumed.offset, &data[chunk..]);
+    tail().await.unwrap();
+    assert!(tail().await.is_err());
+    let done = svc.finish_upload(caller.clone(), id).await.unwrap();
+    assert_eq!(done.size, data.len() as u64);
+    assert_eq!(
+        svc.finish_upload(caller.clone(), id)
+            .await
+            .unwrap()
+            .modified_at,
+        done.modified_at
+    );
+    assert!(svc
+        .start_upload(caller.clone(), spec())
+        .await
+        .unwrap()
+        .result
+        .is_some());
+    assert_eq!(fs::read(svc.root().join("视频.mov")).unwrap(), data);
+    assert!(!stage.exists());
+    assert_eq!(list(&svc).await.total, 1);
+    svc.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_upload_drops_partial_data_and_reserves_a_fresh_session() {
+    use meridian_core::modules::files::uploads::{UploadCaller, UploadSpec};
+    let temp = TempDir::new().unwrap();
+    let svc = open(&temp, "share").await;
+    let caller = UploadCaller {
+        scope: AccessScope::Remote,
+        device: Some("paired".into()),
+        peer: None,
+    };
+    let spec = || UploadSpec {
+        path: String::new(),
+        name: "clip.mov".into(),
+        size: 3,
+        sha256: "0".repeat(64),
+    };
+    let first = svc.start_upload(caller.clone(), spec()).await.unwrap().id;
+    svc.upload_chunk(caller.clone(), first, 0, &b"abc"[..])
+        .await
+        .unwrap();
+    let part = temp
+        .path()
+        .join("state/.meridian-uploads")
+        .join(format!("{first}.part"));
+    assert!(part.is_file());
+    sqlx::query("UPDATE upload_sessions SET touched=0")
+        .execute(svc.pool())
+        .await
+        .unwrap();
+    let next = svc.start_upload(caller.clone(), spec()).await.unwrap();
+    assert_ne!(first, next.id);
+    assert_eq!(next.offset, 0);
+    assert!(!part.exists());
+    assert!(!svc.root().join("clip.mov").exists());
+    svc.cancel_upload(caller, next.id).await.unwrap();
+    svc.shutdown().await;
+}

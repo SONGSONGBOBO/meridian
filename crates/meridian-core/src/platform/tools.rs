@@ -484,7 +484,11 @@ fn write_executable_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(feature = "downloads")]
 async fn download_http_bytes(url: &str, label: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Meridian/0.1.0 (tool downloader)")
+        .user_agent(concat!(
+            "Meridian/",
+            env!("CARGO_PKG_VERSION"),
+            " (tool downloader)"
+        ))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::limited(6))

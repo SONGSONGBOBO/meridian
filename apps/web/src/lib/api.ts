@@ -302,11 +302,11 @@ export const api = {
     return `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
   },
   files: {
-    list(params: { limit?: number; offset?: number; navigation?: boolean; path?: string; sort?: FileSort | string; tag?: string; author?: string } = {}) {
+    list(params: { limit?: number; offset?: number; navigation?: boolean; around?: string; refresh?: boolean; path?: string; sort?: FileSort | string; tag?: string; author?: string } = {}) {
       return request<FileListing>(`/api/files${toQuery(params)}`);
     },
-    search(params: { path?: string; q: string; limit?: number }) {
-      return request<SearchResponse>(`/api/files/search${toQuery(params)}`);
+    search(params: { path?: string; q: string; limit?: number; refresh?: boolean }, signal?: AbortSignal) {
+      return request<SearchResponse>(`/api/files/search${toQuery(params)}`, { signal });
     },
     facets() {
       return request<FileFacets>('/api/files/facets');

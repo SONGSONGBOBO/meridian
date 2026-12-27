@@ -65,11 +65,11 @@ async function scale(){
     await run(root,db,async({raw,req})=>{
       await delay(1200)
       const scan=await raw('library/scan','POST')
-      assert.equal(scan.data().files,Math.min(n,5000))
+      assert.equal(scan.data().files,n)
       record('manual'+n,{ms:scan.ms,...scan.data()})
       for(const [key,url] of Object.entries({health:'health',files:'files',page:'files?limit=100',bySize:'files?limit=100&sort=size-desc',byType:'files?limit=100&sort=type-desc',miss:'files/search?q=xxnomatchxx',overview:'library?limit=1',list:'library?limit=24'})){
         const pre=await req(url)
-        if(['files','page','bySize','byType','overview','list'].includes(key))assert.equal(pre.total,['overview','list'].includes(key)?Math.min(n,5000):n)
+        if(['files','page','bySize','byType','overview','list'].includes(key))assert.equal(pre.total,n)
         const samples=[]
         let bytes
         for(let i=0;i<25;i++){

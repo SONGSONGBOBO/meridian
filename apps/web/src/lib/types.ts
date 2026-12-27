@@ -52,6 +52,7 @@ export interface ParseSettings {
 
 export interface SystemInfo extends ParseSettings {
   maxUploadBytes?: number;
+  resumableUploadBytes?: number;
   imageThumbnails?: boolean;
   workspaceId: string;
   permissions?: DevicePermissions | null;
@@ -117,6 +118,8 @@ export interface Breadcrumb {
 export interface FileListing {
   matched: number;
   previewPaths?: string[];
+  previewIndex?: number;
+  previewTotal?: number;
   path: string;
   parent: string | null;
   breadcrumbs: Breadcrumb[];

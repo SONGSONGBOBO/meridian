@@ -1,5 +1,6 @@
 //! Directory listing, recursive search, sorting and metadata enrichment.
 
+use super::cache::{BrowseCache, PageKey, Snapshot};
 use crate::error::CoreError;
 use crate::models::{
     AccessScope, AuthorFacet, DirEntry, DirListing, FileEntry, FileFacets, FileListing,
@@ -211,7 +212,8 @@ const SKIP_NAMES: &[&str] = &[
 /// Hide OS bookkeeping and repository metadata from the browser, matching the
 /// legacy lan-files behavior (important when sharing a whole drive root).
 pub(crate) fn skip_entry_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(".DS_Store")
+    name.eq_ignore_ascii_case(".meridian-uploads")
+        || name.eq_ignore_ascii_case(".DS_Store")
         || name.starts_with("._")
         || name.starts_with(".meridian-upload-")
         || name.starts_with(".meridian-tmp-")
@@ -489,8 +491,10 @@ pub async fn list_files_scoped(
     .await
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct FilePage {
+    pub around: Option<String>,
+    pub refresh: bool,
     pub limit: Option<usize>,
     pub offset: usize,
     pub navigation: bool,
@@ -574,6 +578,8 @@ pub async fn list_page(
             total,
             matched: total,
             preview_paths: None,
+            preview_index: None,
+            preview_total: None,
             filtered: false,
             sort: sort_mode.as_str().to_string(),
             root_name: resolved.root_name,
@@ -585,17 +591,6 @@ pub async fn list_page(
         .clone()
         .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
     let writable = access::is_writable_path(ctx, &canonical);
-    let logical_dir = resolved.logical.clone();
-    let space_root = resolved.space_root.clone();
-    let space_kind = resolved.kind.clone();
-    let mut entries = tokio::task::spawn_blocking(move || {
-        let mut entries = read_entries_at(&canonical, &logical_dir, &space_root, &space_kind)?;
-        sort_entries(&mut entries, sort_mode);
-        Ok::<_, CoreError>(entries)
-    })
-    .await
-    .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
-    let total = entries.len();
     let tag_filter = tag_filter
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -611,48 +606,127 @@ pub async fn list_page(
         .map(str::to_string);
     let filtered = tag_filter.is_some() || author_filter.is_some();
 
-    if filtered {
-        enrich(pool, ctx, &mut entries).await?;
-        entries.retain(|entry| {
-            if entry.is_dir {
-                return false;
+    let key = PageKey::new(
+        ctx.scope,
+        &resolved,
+        sort_mode.as_str(),
+        tag_filter.clone(),
+        author_filter.clone(),
+    );
+    let slot = ctx.cache.page(key, page.refresh);
+    let snapshot = slot
+        .get_or_try_init(|| async {
+            let logical_dir = resolved.logical.clone();
+            let space_root = resolved.space_root.clone();
+            let space_kind = resolved.kind.clone();
+            let mut entries = tokio::task::spawn_blocking(move || {
+                let mut entries =
+                    read_entries_at(&canonical, &logical_dir, &space_root, &space_kind)?;
+                sort_entries(&mut entries, sort_mode);
+                Ok::<_, CoreError>(entries)
+            })
+            .await
+            .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
+            let total = entries.len();
+            if filtered {
+                enrich(pool, ctx, &mut entries).await?;
+                entries.retain(|entry| {
+                    if entry.is_dir {
+                        return false;
+                    }
+                    if let Some(tag) = &tag_filter {
+                        if !entry.tags.iter().any(|t| {
+                            crate::modules::files::tags::normalize_tag_input(&t.name).to_lowercase()
+                                == *tag
+                        }) {
+                            return false;
+                        }
+                    }
+                    if let Some(author) = &author_filter {
+                        let matches = entry
+                            .video
+                            .as_ref()
+                            .and_then(|v| v.uploader.as_deref())
+                            .map(|u| u == author)
+                            .unwrap_or(false);
+                        if !matches {
+                            return false;
+                        }
+                    }
+                    true
+                });
             }
-            if let Some(tag) = &tag_filter {
-                if !entry.tags.iter().any(|t| {
-                    crate::modules::files::tags::normalize_tag_input(&t.name).to_lowercase() == *tag
-                }) {
-                    return false;
-                }
-            }
-            if let Some(author) = &author_filter {
-                let matches = entry
-                    .video
-                    .as_ref()
-                    .and_then(|v| v.uploader.as_deref())
-                    .map(|u| u == author)
-                    .unwrap_or(false);
-                if !matches {
-                    return false;
-                }
-            }
-            true
-        });
-    }
-    let matched = entries.len();
+            let previews: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| {
+                    (!e.is_dir && super::paths::is_previewable(&e.kind)).then_some(i)
+                })
+                .collect();
+            let cost = entries.capacity() * std::mem::size_of::<FileEntry>()
+                + previews.capacity() * std::mem::size_of::<usize>()
+                + entries
+                    .iter()
+                    .map(|e| {
+                        e.name.len()
+                            + e.path.len()
+                            + e.kind.len()
+                            + e.extension.as_ref().map_or(0, String::len)
+                            + e.tags
+                                .iter()
+                                .map(|t| 48 + t.name.len() + t.color.len())
+                                .sum::<usize>()
+                            + e.video.as_ref().map_or(0, |v| {
+                                v.title.len()
+                                    + v.source_id.len()
+                                    + v.extractor.len()
+                                    + v.uploader.as_ref().map_or(0, String::len)
+                            })
+                    })
+                    .sum::<usize>();
+            ctx.cache.account(&slot, cost);
+            Ok::<_, CoreError>(Snapshot {
+                total,
+                entries,
+                previews,
+            })
+        })
+        .await?;
+    let total = snapshot.total;
+    let matched = snapshot.entries.len();
+    let start = page.offset.min(matched);
+    let count = page.limit.map_or(matched, |n| n.clamp(1, 500));
+    let mut entries = snapshot.entries[start..start.saturating_add(count).min(matched)].to_vec();
+    let mut preview_index = None;
+    let mut preview_total = None;
     let preview_paths = page.navigation.then(|| {
-        entries
-            .iter()
-            .filter(|e| !e.is_dir && super::paths::is_previewable(&e.kind))
-            .map(|e| e.path.clone())
-            .collect()
+        let indices = &snapshot.previews;
+        let path_at = |idx: usize| snapshot.entries[indices[idx]].path.clone();
+        if let Some(anchor) = page.around.as_deref() {
+            preview_total = Some(indices.len());
+            preview_index = indices
+                .iter()
+                .position(|&i| snapshot.entries[i].path == anchor);
+            // Place the anchor in the middle. Wrap in directory order.
+            let Some(pos) = preview_index else {
+                return Vec::new();
+            };
+            let n = indices.len();
+            let radius = 16.min(n / 2);
+            return (0..n.min(33))
+                .map(|i| path_at((pos + n + i - radius) % n))
+                .collect();
+        }
+        (0..indices.len()).map(path_at).collect()
     });
-    page.apply(&mut entries);
     if !filtered {
         enrich(pool, ctx, &mut entries).await?;
     }
     Ok(FileListing {
         matched,
         preview_paths,
+        preview_index,
+        preview_total,
         parent: resolved.parent,
         path: resolved.logical,
         breadcrumbs: resolved.breadcrumbs,
@@ -701,14 +775,23 @@ pub async fn search_files_scoped(
     let space_root = resolved.space_root.clone();
     let kind = resolved.kind.clone();
     let q_owned = q.clone();
+    let cache = ctx.cache.clone();
     let (raw_hits, truncated) = tokio::task::spawn_blocking(move || {
-        search_files_at(&canonical, &logical, &space_root, &kind, &q_owned, limit)
+        search_files_at(
+            &cache,
+            &canonical,
+            &logical,
+            &space_root,
+            &kind,
+            &q_owned,
+            limit,
+        )
     })
     .await
     .map_err(|e| CoreError::bad_request(format!("搜索失败: {e}")))??;
     let mut items: Vec<FileEntry> = raw_hits;
     enrich(pool, ctx, &mut items).await?;
-    items.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+    items.sort_by_cached_key(|e| natural_key(&e.path));
     Ok(SearchResponse {
         query: query.trim().to_string(),
         path: resolved.logical,
@@ -719,6 +802,7 @@ pub async fn search_files_scoped(
 }
 
 fn search_files_at(
+    cache: &BrowseCache,
     base_canonical: &Path,
     base_logical: &str,
     space_root: &Path,
@@ -736,32 +820,37 @@ fn search_files_at(
     queue.push_back((base_canonical.to_path_buf(), base_logical.to_string(), 0));
 
     'outer: while let Some((dir, logical_dir, depth)) = queue.pop_front() {
-        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+        // A queued child could have been replaced while walking its siblings.
+        if depth > 0
+            && !std::fs::canonicalize(&dir).is_ok_and(|p| p == dir && !access::private_transfer(&p))
+        {
+            continue;
+        }
+        let Ok(names) = cache.names(&dir, MAX_SEARCH_VISITED - visited) else {
             continue;
         };
-        for item in read_dir {
-            let Ok(item) = item else { continue };
+        for item in names.iter() {
             visited += 1;
             if visited > MAX_SEARCH_VISITED {
                 truncated = true;
                 break 'outer;
             }
-            let Ok(file_type) = item.file_type() else {
+            let file_type = item.kind;
+            let matched = item.folded.contains(q);
+            if !file_type.is_dir() && !matched {
+                continue;
+            }
+            let name = &item.name;
+            if (logical_dir.is_empty() && access::reserved(name)) || skip_entry_name(name) {
+                continue;
+            }
+            let mut fs_path = dir.join(name);
+            // Always check the live entry; a cached regular file might have
+            // become a link since enumeration. Never walk a directory link.
+            let Ok(link) = std::fs::symlink_metadata(&fs_path) else {
                 continue;
             };
-            // Never follow directory symlinks; file symlinks must stay inside
-            // primary/remote roots. Local absolute browsing may read any target.
-            if file_type.is_symlink() && item.path().is_dir() {
-                continue;
-            }
-            let name = item.file_name().to_string_lossy().to_string();
-            if (logical_dir.is_empty() && access::reserved(&name)) || skip_entry_name(&name) {
-                continue;
-            }
-            if !file_type.is_dir() && !name.to_lowercase().contains(q) {
-                continue;
-            }
-            let mut fs_path = item.path();
+            let file_type = link.file_type();
             if file_type.is_symlink() {
                 match std::fs::canonicalize(&fs_path) {
                     Ok(p) => {
@@ -775,15 +864,24 @@ fn search_files_at(
                     Err(_) => continue,
                 }
             }
-            let Ok(meta) = std::fs::metadata(&fs_path) else {
-                continue;
+            let meta = if file_type.is_symlink() {
+                let Ok(target) = std::fs::metadata(&fs_path) else {
+                    continue;
+                };
+                if target.is_dir() {
+                    continue;
+                }
+                target
+            } else {
+                link
             };
             let is_dir = meta.is_dir();
             if !is_dir && !meta.is_file() {
                 continue;
             }
-            let logical_path = access::join_logical(&logical_dir, &name);
-            if name.to_lowercase().contains(q) {
+            let logical_path = access::join_logical(&logical_dir, name);
+            if matched {
+                let name = name.clone();
                 let modified_at = meta
                     .modified()
                     .ok()

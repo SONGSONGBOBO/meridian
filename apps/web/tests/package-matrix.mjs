@@ -23,6 +23,7 @@ for (let mask = 0; mask < 2 ** optionalFeatures.length; mask++) {
   assert.equal(names.some(name => name.startsWith('pdf-assets/')), enabled.includes('books'));
   assert.equal(names.some(name => name.includes('QuickClipboardDialog')), enabled.includes('clipboard'));
   assert.ok(names.includes('favicon.svg'));
+  assert.ok(names.some(name => name.includes('hash.worker-')), selection + ' upload worker');
   assert.ok(!names.some(name => name.startsWith('demo/')));
   console.log(selection, 'OK');
 }

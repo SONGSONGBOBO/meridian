@@ -3,26 +3,32 @@
 use crate::error::{ApiError, ApiJson, ApiQuery, ApiResult, ApiScope};
 use crate::http::AppState;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{FromRequestParts, Path, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     RANGE, X_CONTENT_TYPE_OPTIONS,
 };
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use futures_util::TryStreamExt;
 use meridian_core::models::*;
 use meridian_core::modules::files::paths::{content_type_for, file_kind_from_name, is_previewable};
+use meridian_core::modules::files::uploads::{UploadCaller, UploadSpec, UploadStatus};
 use meridian_core::CoreError;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
 use tokio_util::io::StreamReader;
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub(crate) struct FilesQuery {
+    around: Option<String>,
+    #[serde(default)]
+    refresh: bool,
     limit: Option<usize>,
     #[serde(default)]
     offset: usize,
@@ -40,6 +46,8 @@ pub(crate) struct FilesQuery {
 
 #[derive(Deserialize)]
 pub(crate) struct SearchQuery {
+    #[serde(default)]
+    refresh: bool,
     #[serde(default)]
     path: Option<String>,
     q: String,
@@ -110,6 +118,8 @@ pub(crate) async fn list_files(
             query.tag.as_deref(),
             query.author.as_deref(),
             meridian_core::modules::files::listing::FilePage {
+                around: query.around,
+                refresh: query.refresh,
                 limit: query.limit,
                 offset: query.offset,
                 navigation: query.navigation,
@@ -124,6 +134,9 @@ pub(crate) async fn search_files(
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<SearchQuery>,
 ) -> ApiResult<SearchResponse> {
+    if query.refresh {
+        state.service.refresh_file_cache();
+    }
     let result = state
         .service
         .search_files_scoped(
@@ -461,4 +474,80 @@ pub(crate) async fn video_thumbnail(
         .map_err(|_| ApiError(CoreError::bad_request("无效的媒体档案 ID")))?;
     let (bytes, content_type) = state.service.video_thumbnail(video_id).await?;
     Ok(crate::routes::files::image_response(bytes, &content_type))
+}
+
+// Resolve the owner from the authenticated session, never from request JSON.
+pub(crate) struct Owner(UploadCaller);
+impl<S: Send + Sync> FromRequestParts<S> for Owner {
+    type Rejection = ApiError;
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let client = parts
+            .extensions
+            .get::<ClientIdentity>()
+            .ok_or_else(|| CoreError::forbidden("无法确定上传设备"))?;
+        Ok(Self(UploadCaller {
+            scope: parts
+                .extensions
+                .get::<AccessScope>()
+                .copied()
+                .unwrap_or(AccessScope::Remote),
+            device: client.device_id.clone(),
+            peer: parts
+                .extensions
+                .get::<crate::groups::Delegation>()
+                .map(|d| d.peer.clone()),
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ChunkQuery {
+    offset: u64,
+}
+
+fn upload_id(id: &str) -> Result<Uuid, CoreError> {
+    Uuid::parse_str(id).map_err(|_| CoreError::bad_request("无效的上传编号"))
+}
+
+pub(crate) async fn start_upload(
+    State(state): State<AppState>,
+    Owner(owner): Owner,
+    ApiJson(spec): ApiJson<UploadSpec>,
+) -> ApiResult<UploadStatus> {
+    Ok(Json(state.service.start_upload(owner, spec).await?))
+}
+
+pub(crate) async fn upload_chunk(
+    State(state): State<AppState>,
+    Owner(owner): Owner,
+    Path(id): Path<String>,
+    ApiQuery(query): ApiQuery<ChunkQuery>,
+    body: Body,
+) -> ApiResult<UploadStatus> {
+    let body = StreamReader::new(body.into_data_stream().map_err(std::io::Error::other));
+    Ok(Json(
+        state
+            .service
+            .upload_chunk(owner, upload_id(&id)?, query.offset, body)
+            .await?,
+    ))
+}
+
+pub(crate) async fn finish_upload(
+    State(state): State<AppState>,
+    Owner(owner): Owner,
+    Path(id): Path<String>,
+) -> ApiResult<FileWriteResponse> {
+    Ok(Json(
+        state.service.finish_upload(owner, upload_id(&id)?).await?,
+    ))
+}
+
+pub(crate) async fn cancel_upload(
+    State(state): State<AppState>,
+    Owner(owner): Owner,
+    Path(id): Path<String>,
+) -> ApiResult<()> {
+    state.service.cancel_upload(owner, upload_id(&id)?).await?;
+    Ok(Json(()))
 }

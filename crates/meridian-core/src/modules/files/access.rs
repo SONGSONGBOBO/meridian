@@ -28,6 +28,7 @@ pub struct RemoteRoot {
 
 #[derive(Clone, Debug)]
 pub struct AccessContext {
+    pub(crate) cache: std::sync::Arc<super::cache::BrowseCache>,
     pub scope: AccessScope,
     pub primary_root: PathBuf,
     pub primary_name: String,
@@ -45,6 +46,7 @@ impl AccessContext {
             scope,
             primary_root,
             primary_name,
+            cache: Default::default(),
             remote_roots,
         }
     }
@@ -55,6 +57,7 @@ impl AccessContext {
             scope,
             primary_root: primary_root.to_path_buf(),
             primary_name: name,
+            cache: Default::default(),
             remote_roots: Vec::new(),
         }
     }
@@ -154,11 +157,13 @@ pub fn managed_roots(ctx: &AccessContext) -> Vec<PathBuf> {
 }
 
 pub(crate) fn private_transfer(path: &Path) -> bool {
-    path.iter()
-        .any(|s| s.eq_ignore_ascii_case(".meridian-downloads"))
+    path.iter().any(|s| {
+        s.eq_ignore_ascii_case(".meridian-downloads") || s.eq_ignore_ascii_case(".meridian-uploads")
+    })
 }
 pub(crate) fn reserved(name: &str) -> bool {
     name.eq_ignore_ascii_case(".meridian-downloads")
+        || name.eq_ignore_ascii_case(".meridian-uploads")
         || name.eq_ignore_ascii_case("@root")
         || name.eq_ignore_ascii_case(LOCATIONS_PATH)
 }

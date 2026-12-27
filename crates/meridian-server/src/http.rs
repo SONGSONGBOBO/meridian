@@ -114,6 +114,15 @@ pub fn build_router(
         )
         .route("/api/files/mkdir", post(files::create_folder))
         .route("/api/files/upload", post(files::upload_file))
+        .route("/api/files/uploads", post(files::start_upload))
+        .route(
+            "/api/files/uploads/{id}",
+            axum::routing::put(files::upload_chunk).delete(files::cancel_upload),
+        )
+        .route(
+            "/api/files/uploads/{id}/complete",
+            post(files::finish_upload),
+        )
         .route("/api/files/rename", post(files::rename_entry))
         .route(
             "/api/files/text",

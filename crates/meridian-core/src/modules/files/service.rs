@@ -17,12 +17,14 @@ impl AppService {
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .clone();
-        AccessContext::new(
+        let mut ctx = AccessContext::new(
             scope,
             self.inner.root.clone(),
             access::primary_display_name(&self.inner.root),
             remote_roots,
-        )
+        );
+        ctx.cache = self.inner.browse.clone();
+        ctx
     }
 
     pub async fn list_files(
@@ -88,6 +90,10 @@ impl AppService {
     ) -> Result<SearchResponse, CoreError> {
         let ctx = self.access_context(scope);
         listing::search_files_scoped(&self.inner.pool, &ctx, rel, query, limit).await
+    }
+
+    pub fn refresh_file_cache(&self) {
+        self.inner.browse.clear();
     }
 
     pub async fn file_facets(&self) -> Result<FileFacets, CoreError> {

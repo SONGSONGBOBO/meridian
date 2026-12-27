@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "chrono",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "meridian-core",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "meridian-tasks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ntapi",
  "serde",

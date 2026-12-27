@@ -138,7 +138,9 @@ impl AppService {
             clipboard_config: tokio::sync::RwLock::new(None),
             settings_lock: Mutex::new(()),
             file_mutations: Mutex::new(()),
-            uploads: tokio::sync::Semaphore::new(4),
+            browse: Default::default(),
+            upload_sessions: Default::default(),
+            uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             #[cfg(feature = "books")]
             book_imports: Arc::new(tokio::sync::Semaphore::new(2)),
             library_scan_lock: Mutex::new(()),

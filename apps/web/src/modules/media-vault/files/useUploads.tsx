@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api, ApiError, errorMessage } from '../../../lib/api';
+import { discardUpload, uploadLarge, type Phase } from './resumable';
 import { formatBytes } from '../../../lib/utils';
 import { Button } from '../../../components/ui/button';
 
@@ -11,13 +12,27 @@ interface Batch {
   index: number;
   count: number;
   percent: number;
+  phase: Phase;
+  large: boolean;
 }
 
-export function useUploads(path: string, writable: boolean, limit = 256 * 1024 * 1024) {
+export function useUploads(path: string, writable: boolean, singleLimit = 256 * 1024 * 1024, resumableLimit = 0) {
+  const limit = Math.max(singleLimit, resumableLimit);
+  const sessions = useRef(new WeakMap<File, string>());
+  const discard = (files: File[]) => {
+    for (const file of files) {
+      const id = sessions.current.get(file);
+      if (!id) continue;
+      sessions.current.delete(file);
+      void discardUpload(id).catch(e => {
+        if (!(e instanceof ApiError && e.status === 404)) toast.error('未能清理分块，过期后将自动清理');
+      });
+    }
+  };
   const client = useQueryClient();
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<Batch | null>(null);
-  const [failed, setFailed] = useState<{ path: string; files: File[] } | null>(null);
+  const [failed, setFailed] = useState<{ path: string; files: File[]; paused: boolean; position: string } | null>(null);
   useEffect(() => () => active.current?.abort(), []);
   const uploadFiles = async (files: File[]) => {
     if (active.current || !files.length || !writable) return;
@@ -30,15 +45,22 @@ export function useUploads(path: string, writable: boolean, limit = 256 * 1024 *
     active.current = controller;
     setFailed(null);
     const retry: File[] = [];
+    let position = '';
     let done = 0;
     try {
       for (const [i, file] of accepted.entries()) {
         if (controller.signal.aborted) break;
-        const report = (percent: number) =>
-          setProgress({ path, name: file.name, index: i + 1, count: accepted.length, percent });
+        const large = resumableLimit >= file.size && file.size > Math.min(8 * 1024 * 1024, singleLimit);
+        const report = (percent: number, phase: Phase = '上传中', id?: string) => {
+          if (id) sessions.current.set(file, id);
+          position = phase + ' ' + percent + '%';
+          setProgress({ path, name: file.name, index: i + 1, count: accepted.length, percent, phase, large });
+        };
         report(0);
         try {
-          await api.files.upload(path, file, controller.signal, report);
+          if (large) await uploadLarge(path, file, controller.signal, report);
+          else await api.files.upload(path, file, controller.signal, report);
+          sessions.current.delete(file);
           done++;
         } catch (e) {
           if (controller.signal.aborted) {
@@ -53,7 +75,8 @@ export function useUploads(path: string, writable: boolean, limit = 256 * 1024 *
     } finally {
       active.current = null;
       setProgress(null);
-      if (retry.length) setFailed({ path, files: retry });
+      if (controller.signal.reason === 'cancel') discard(retry);
+      else if (retry.length) setFailed({ path, files: retry, position, paused: controller.signal.reason === 'pause' });
       if (done) {
         toast.success(`已上传 ${done} 个文件到 ${path || '共享根目录'}`);
         // An upload may have completed while SSE was reconnecting.
@@ -73,16 +96,26 @@ export function useUploads(path: string, writable: boolean, limit = 256 * 1024 *
     <div className="rounded-lg border bg-card p-3 text-xs" role="status">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate">上传 {progress.index}/{progress.count} · {progress.path ? progress.path + '/' : ''}{progress.name}</span>
-        <span>{progress.percent === 100 ? '正在保存' : progress.percent + '%'}</span>
-        <Button size="sm" onClick={() => active.current?.abort()}>取消上传</Button>
+        <span>{progress.phase === '正在保存' ? progress.phase : progress.phase + ' ' + progress.percent + '%'}</span>
       </div>
-      <progress aria-label="上传进度" className="mt-2 block h-1 w-full accent-[var(--accent)]" value={progress.percent} max={100} />
+      <progress aria-label="上传进度" className="my-2 block h-1 w-full accent-[var(--accent)]" value={progress.percent} max={100} />
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {progress.large && <span className="mr-auto min-w-0 flex-1 text-muted-foreground">
+          请保持页面打开。中断后 24 小时内回到此目录，重选原文件可续传。
+        </span>}
+        {progress.phase !== '正在保存' && <>
+          {progress.large && <Button size="sm" className="min-h-11" onClick={() => active.current?.abort('pause')}>暂停</Button>}
+          <Button size="sm" className="min-h-11" variant="ghost" onClick={() => active.current?.abort('cancel')}>取消上传</Button>
+        </>}
+      </div>
     </div>
   ) : failed && failed.path === path && writable ? (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-xs">
-      <span className="mr-auto">{failed.files.length} 个文件未上传</span>
-      <Button size="sm" onClick={() => void uploadFiles(failed.files)}>重试未完成项</Button>
-      <Button size="sm" variant="ghost" onClick={() => setFailed(null)}>关闭</Button>
+      <span className="min-w-0 flex-1">{failed.paused ? '已暂停 · ' + failed.position : failed.files.length + ' 个文件未上传'}</span>
+      <Button size="sm" className="min-h-11" onClick={() => void uploadFiles(failed.files)}>{failed.paused ? '继续上传' : '重试未完成项'}</Button>
+      <Button size="sm" className="min-h-11" variant="ghost" onClick={() => { discard(failed.files); setFailed(null); }}>
+        {failed.paused || failed.files.some(file => sessions.current.has(file)) ? '取消上传' : '关闭'}
+      </Button>
     </div>
   ) : null;
   return { uploading: !!progress, uploadFiles, uploadPanel };

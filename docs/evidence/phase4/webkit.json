@@ -1,0 +1,90 @@
+{
+  "browser": "Playwright WebKit 27.2",
+  "profile": "iPhone 13, 390 x 844, HTTP on loopback via a local test proxy",
+  "file": "257 MiB + 13 bytes, synthetic data, not encoded media",
+  "pureJs": {
+    "paused": {
+      "bytes": 269484045,
+      "offset": 8388608,
+      "overflow": 0,
+      "ms": 21692,
+      "secure": false
+    },
+    "resumed": {
+      "resumeOffset": 12582912,
+      "lostResponseOffset": 16777216,
+      "bytes": 269484045,
+      "elapsed": 24992,
+      "digest": "baf2a2d8e1e6ba8f1c354ecce13835f82d0821a938756131a8c5159dc8551bda",
+      "attempts": 67
+    }
+  },
+  "wasm": {
+    "paused": {
+      "bytes": 269484045,
+      "offset": 8388608,
+      "overflow": 0,
+      "ms": 1747,
+      "secure": false
+    },
+    "resumed": {
+      "resumeOffset": 12582912,
+      "lostResponseOffset": 16777216,
+      "bytes": 269484045,
+      "elapsed": 5148,
+      "digest": "baf2a2d8e1e6ba8f1c354ecce13835f82d0821a938756131a8c5159dc8551bda",
+      "attempts": 67
+    }
+  },
+  "verifiedSourceAndDestinationSHA256": true,
+  "navigation": "1→205→1→21",
+  "cancellation": "no staged or final file",
+  "retryExistingSmallFile": "ok",
+  "pairAndReload": "ok",
+  "pairReplay": "rejected",
+  "SSE": "ok",
+  "table": {
+    "375-write": {
+      "viewport": [
+        375,
+        667
+      ],
+      "visibleRows": 5,
+      "horizontalScroll": 0,
+      "actionHeight": 44
+    },
+    "390-read": {
+      "viewport": [
+        390,
+        844
+      ],
+      "visibleRows": 8,
+      "horizontalScroll": 0,
+      "actionHeight": 44
+    },
+    "844-write": {
+      "viewport": [
+        844,
+        390
+      ],
+      "visibleRows": 3,
+      "horizontalScroll": 0,
+      "actionHeight": 44
+    }
+  },
+  "otherPageOverflow": {
+    "/groups": 0,
+    "/library": 0,
+    "/clipboard": 0,
+    "/books": 0,
+    "reader": 0,
+    "/settings": 0
+  },
+  "threeSmallUploads": [
+    200,
+    200,
+    200
+  ],
+  "directoryRefreshes": 1,
+  "idle30Seconds": {}
+}

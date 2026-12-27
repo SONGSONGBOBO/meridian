@@ -58,7 +58,9 @@ pub(crate) struct AppInner {
     pub(crate) clipboard_config: tokio::sync::RwLock<Option<crate::models::ClipboardSettings>>,
     pub(crate) settings_lock: Mutex<()>,
     pub(crate) file_mutations: Mutex<()>,
-    pub(crate) uploads: tokio::sync::Semaphore,
+    pub(crate) browse: std::sync::Arc<crate::modules::files::cache::BrowseCache>,
+    pub(crate) upload_sessions: crate::modules::files::uploads::SessionLocks,
+    pub(crate) uploads: std::sync::Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "books")]
     pub(crate) book_imports: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) library_dirty: AtomicBool,

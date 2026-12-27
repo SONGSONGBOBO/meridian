@@ -102,12 +102,8 @@ fn is_usable_lan_ipv4(ip: Ipv4Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_link_local() {
         return false;
     }
-    let octets = ip.octets();
-    // Clash/Mihomo TUN fake-IP range; not reachable from other LAN devices.
-    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
-        return false;
-    }
-    true
+    // Clash/Mihomo synthetic addresses are unreachable from other LAN devices.
+    !matches!(ip.octets(), [198, 18 | 19, _, _])
 }
 
 fn lan_priority(ip: Ipv4Addr) -> u8 {

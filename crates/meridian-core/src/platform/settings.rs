@@ -332,6 +332,7 @@ impl AppService {
         let data_dir = std::fs::canonicalize(&self.inner.config.data_dir)
             .unwrap_or_else(|_| self.inner.config.data_dir.clone());
         Ok(SystemInfo {
+            resumable_upload_bytes: crate::modules::files::uploads::MAX_SIZE,
             max_upload_bytes: crate::modules::files::manage::MAX_UPLOAD_BYTES,
             image_thumbnails: cfg!(target_os = "macos"),
             workspace_id: self.workspace_id().to_owned(),

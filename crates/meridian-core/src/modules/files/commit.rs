@@ -44,7 +44,7 @@ pub(super) fn version(bytes: &[u8]) -> String {
 pub(super) async fn stage(
     target: &Path,
     input: impl AsyncRead + Unpin,
-    limit: usize,
+    limit: u64,
 ) -> Result<(TempPath, u64), CoreError> {
     let parent = target
         .parent()
@@ -60,9 +60,9 @@ pub(super) async fn stage(
     let (handle, path) = temp.into_parts();
     // Drop the writer before the TempPath guard on cancellation (also on Windows).
     let mut out = BufWriter::with_capacity(128 * 1024, tokio::fs::File::from_std(handle));
-    let mut input = input.take(limit as u64 + 1);
+    let mut input = input.take(limit + 1);
     let copied = tokio::io::copy(&mut input, &mut out).await?;
-    if copied > limit as u64 {
+    if copied > limit {
         return Err(CoreError::bad_request(format!(
             "文件超过 {} MiB 上限",
             limit / 1024 / 1024

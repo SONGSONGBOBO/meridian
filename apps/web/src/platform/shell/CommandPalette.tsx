@@ -99,7 +99,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
 
   const searchQ = useQuery({
     queryKey: ['files', 'search', 'palette', debounced],
-    queryFn: () => api.files.search({ q: debounced, limit: 8 }),
+    queryFn: ({signal}) => api.files.search({ q: debounced, limit: 8 }, signal),
     enabled: open && debounced.length > 0,
     staleTime: 5000,
     retry: false,

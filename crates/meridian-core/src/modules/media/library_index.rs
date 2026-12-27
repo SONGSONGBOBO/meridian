@@ -5,17 +5,16 @@ use crate::modules::files::{
     paths::{file_key, file_kind_from_name},
 };
 use crate::{models::*, AppService, CoreError};
-use sqlx::{QueryBuilder, Row, Sqlite};
+use sqlx::{Connection, QueryBuilder, Row, Sqlite};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-const SCAN_MAX_FILES: usize = 5_000;
-const SCAN_MAX_VISITED: usize = 50_000;
 const SCAN_MAX_DEPTH: usize = 16;
+const BATCH_SIZE: usize = 400;
 fn library_category_for_kind(kind: &str) -> &'static str {
     match kind {
         "video" => "video",
@@ -44,6 +43,32 @@ struct ScanPass {
     truncated: bool,
 }
 
+fn scanned_file(path: String, name: String, meta: &std::fs::Metadata) -> ScannedFile {
+    let file_kind = file_kind_from_name(&name);
+    let category = library_category_for_kind(&file_kind).to_string();
+    let modified_at = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    ScannedFile {
+        path,
+        file_name: name,
+        category,
+        file_kind,
+        size: meta.len().min(i64::MAX as u64) as i64,
+        modified_at,
+    }
+}
+
+fn invisible(name: &str) -> bool {
+    name.is_empty()
+        || skip_entry_name(name)
+        || name.eq_ignore_ascii_case(".ds_store")
+        || name.eq_ignore_ascii_case("thumbs.db")
+}
+
 fn scan_roots_blocking(
     roots: Vec<ScanRoot>,
     skip_keys: HashSet<String>,
@@ -52,125 +77,97 @@ fn scan_roots_blocking(
     id: u64,
     sender: tokio::sync::mpsc::Sender<Vec<ScannedFile>>,
 ) -> ScanPass {
-    let mut files = Vec::with_capacity(100);
+    let mut files = Vec::with_capacity(BATCH_SIZE);
     let mut discovered = 0usize;
     let mut last = Instant::now();
     let mut visited = 0usize;
     let mut truncated = false;
     let scanned_roots = roots.len() as u32;
-    'roots: for root in roots {
-        if discovered >= SCAN_MAX_FILES {
+    // Visit every top-level share before descending into its children.
+    let mut queue: VecDeque<_> = roots
+        .into_iter()
+        .map(|root| (root.canonical, root.logical_prefix, 0))
+        .collect();
+    'roots: while let Some((dir, logical_dir, depth)) = queue.pop_front() {
+        if sender.is_closed() {
             truncated = true;
-            break;
+            break 'roots;
         }
-        let mut queue: Vec<(PathBuf, String, usize)> =
-            vec![(root.canonical.clone(), root.logical_prefix.clone(), 0)];
-        while let Some((dir, logical_dir, depth)) = queue.pop() {
-            if sender.is_closed() {
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            truncated = true;
+            continue;
+        };
+        for item in read_dir {
+            if sender.is_closed() || svc.inner.library_dirty.load(Ordering::Acquire) {
                 truncated = true;
                 break 'roots;
             }
-            let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            if files.len() >= BATCH_SIZE || last.elapsed() >= Duration::from_millis(150) {
+                svc.report_discovery(id, visited, discovered, false);
+                if !files.is_empty()
+                    && sender
+                        .blocking_send(std::mem::replace(
+                            &mut files,
+                            Vec::with_capacity(BATCH_SIZE),
+                        ))
+                        .is_err()
+                {
+                    truncated = true;
+                    break 'roots;
+                }
+                last = Instant::now();
+            }
+            let Ok(item) = item else {
                 truncated = true;
                 continue;
             };
-            for item in read_dir {
-                if sender.is_closed() || svc.inner.library_dirty.load(Ordering::Acquire) {
-                    truncated = true;
-                    break 'roots;
-                }
-                if files.len() >= 100 || last.elapsed() >= Duration::from_millis(150) {
-                    svc.report_discovery(id, visited, discovered, false);
-                    if !files.is_empty()
-                        && sender
-                            .blocking_send(std::mem::replace(&mut files, Vec::with_capacity(100)))
-                            .is_err()
-                    {
-                        truncated = true;
-                        break 'roots;
-                    }
-                    last = Instant::now();
-                }
-                let Ok(item) = item else {
-                    truncated = true;
-                    continue;
-                };
-                visited += 1;
-                if visited > SCAN_MAX_VISITED {
-                    truncated = true;
-                    break 'roots;
-                }
-                let Ok(file_type) = item.file_type() else {
-                    truncated = true;
-                    continue;
-                };
-                // Never follow symlinks while indexing the shared library.
-                if file_type.is_symlink() {
-                    continue;
-                }
-                let name = item.file_name().to_string_lossy().to_string();
-                if (logical_dir.is_empty() && access::reserved(&name))
-                    || name.is_empty()
-                    || skip_entry_name(&name)
-                    || name.eq_ignore_ascii_case(".ds_store")
-                    || name.eq_ignore_ascii_case("thumbs.db")
-                {
-                    continue;
-                }
-                let Ok(meta) = item.metadata() else {
-                    truncated = true;
-                    continue;
-                };
-                if meta.is_dir() {
-                    if depth < SCAN_MAX_DEPTH {
-                        let logical_child = access::join_logical(&logical_dir, &name);
-                        queue.push((item.path(), logical_child, depth + 1));
-                    } else {
-                        truncated = true;
-                    }
-                    continue;
-                }
-                if !meta.is_file() {
-                    continue;
-                }
-                if discovered >= SCAN_MAX_FILES {
-                    truncated = true;
-                    break 'roots;
-                }
-                let path = access::join_logical(&logical_dir, &name);
-                let key = file_key(&path);
-                if skip_keys.contains(&key) {
-                    continue;
-                }
-                let stem = Path::new(&name)
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or(&name);
-                if !skip_source_ids.is_empty()
-                    && bracket_tokens(stem)
-                        .into_iter()
-                        .any(|token| skip_source_ids.contains(&token.to_lowercase()))
-                {
-                    continue;
-                }
-                let file_kind = file_kind_from_name(&name);
-                let category = library_category_for_kind(&file_kind).to_string();
-                let modified_at = meta
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .map(|duration| duration.as_millis() as i64)
-                    .unwrap_or(0);
-                discovered += 1;
-                files.push(ScannedFile {
-                    path,
-                    file_name: name,
-                    category,
-                    file_kind,
-                    size: meta.len().min(i64::MAX as u64) as i64,
-                    modified_at,
-                });
+            visited += 1;
+            let Ok(file_type) = item.file_type() else {
+                truncated = true;
+                continue;
+            };
+            // Never follow symlinks while indexing the shared library.
+            if file_type.is_symlink() {
+                continue;
             }
+            let name = item.file_name().to_string_lossy().to_string();
+            if (logical_dir.is_empty() && access::reserved(&name)) || invisible(&name) {
+                continue;
+            }
+            let Ok(meta) = item.metadata() else {
+                truncated = true;
+                continue;
+            };
+            if meta.is_dir() {
+                if depth < SCAN_MAX_DEPTH {
+                    let logical_child = access::join_logical(&logical_dir, &name);
+                    queue.push_back((item.path(), logical_child, depth + 1));
+                } else {
+                    truncated = true;
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let path = access::join_logical(&logical_dir, &name);
+            let key = file_key(&path);
+            if skip_keys.contains(&key) {
+                continue;
+            }
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or(&name);
+            if !skip_source_ids.is_empty()
+                && bracket_tokens(stem)
+                    .into_iter()
+                    .any(|token| skip_source_ids.contains(&token.to_lowercase()))
+            {
+                continue;
+            }
+            discovered += 1;
+            files.push(scanned_file(path, name, &meta));
         }
     }
     if !sender.is_closed() {
@@ -390,27 +387,44 @@ impl AppService {
             let source_id: String = row.try_get("source_id")?;
             skip_source_ids.insert(source_id.to_lowercase());
         }
-        // The blocking thread can run ahead by at most eight batches. It never
+        // The blocking thread can run ahead by at most two batches. It never
         // opens a DB transaction, and closing the receiver stops the walk.
-        let (sender, mut receiver) = tokio::sync::mpsc::channel::<Vec<ScannedFile>>(8);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel::<Vec<ScannedFile>>(2);
         let svc = self.clone();
         let walk = tokio::task::spawn_blocking(move || {
             let roots = svc.library_scan_roots();
             scan_roots_blocking(roots, skip_keys, skip_source_ids, &svc, id, sender)
         });
-        let mut seen = Vec::new();
+        // A connection-local table bounds the memory used for pruning. Never
+        // keep a transaction open while waiting for the filesystem walker.
+        let mut conn = self.inner.pool.acquire().await?;
+        sqlx::query(
+            "CREATE TEMP TABLE IF NOT EXISTS scan_seen(path TEXT PRIMARY KEY) WITHOUT ROWID",
+        )
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("DELETE FROM temp.scan_seen")
+            .execute(&mut *conn)
+            .await?;
+        let mut indexed = 0u32;
         let mut media_files = 0;
         let mut last_notice = None::<Instant>;
         while let Some(batch) = receiver.recv().await {
-            let changed = self.write_scan_batch(&batch).await?;
+            let changed = self.write_scan_batch(&mut conn, &batch).await?;
+            let mut keys =
+                QueryBuilder::<Sqlite>::new("INSERT OR IGNORE INTO temp.scan_seen(path) ");
+            keys.push_values(&batch, |mut b, file| {
+                b.push_bind(&file.path);
+            });
+            keys.build().execute(&mut *conn).await?;
             for file in batch {
                 if file.category != "other" {
                     media_files += 1;
                 }
-                seen.push(file.path);
+                indexed += 1;
             }
             self.inner.library_scan.send_modify(|s| {
-                s.indexed = seen.len() as u32;
+                s.indexed = indexed;
                 s.media_files = media_files;
                 s.revision += 1;
                 if changed {
@@ -430,22 +444,24 @@ impl AppService {
         // Never prune on a cancelled, incomplete or superseded snapshot.
         let _guard = self.inner.library_scan_lock.lock().await;
         self.check_scan_current()?;
-        let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         if !pass.truncated {
             sqlx::query(
                 "DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root)
-                AND path NOT IN (SELECT value FROM json_each(?))",
+                AND path NOT IN (SELECT path FROM temp.scan_seen)",
             )
-            .bind(serde_json::to_string(&seen)?)
             .execute(&mut *tx)
             .await?;
         }
         self.prune_unshared_library_roots(&mut tx).await?;
         self.check_scan_current()?;
         tx.commit().await?;
+        sqlx::query("DROP TABLE temp.scan_seen")
+            .execute(&mut *conn)
+            .await?;
         Ok(LibraryScanResult {
             roots: pass.roots,
-            files: seen.len() as u32,
+            files: indexed,
             media_files,
             truncated: pass.truncated,
             scanned_at: now_ms(),
@@ -474,7 +490,101 @@ impl AppService {
         Ok(())
     }
 
-    async fn write_scan_batch(&self, batch: &[ScannedFile]) -> Result<bool, CoreError> {
+    // A committed edit already knows the exact managed path. Apply only
+    // that row, without extending the 90s window for out-of-band changes.
+    // Directory operations, overlapping shares and in-flight walks reconcile
+    // through the regular coalesced scanner.
+    pub(crate) async fn index_file_change(
+        &self,
+        target: &Path,
+        removed: bool,
+    ) -> Result<bool, CoreError> {
+        let before = self.library_scan_progress();
+        if before.running
+            || before.error.is_some()
+            || before.last_result.as_ref().is_none_or(|r| r.truncated)
+            || self.inner.library_dirty.load(Ordering::Acquire)
+        {
+            return Ok(false);
+        }
+        let ctx = self.access_context(AccessScope::Remote);
+        if access::managed_roots(&ctx)
+            .iter()
+            .filter(|root| target.starts_with(root))
+            .count()
+            != 1
+        {
+            return Ok(false);
+        }
+        let Some(path) = access::managed_path(&ctx, target) else {
+            return Ok(false);
+        };
+        let relative = path
+            .strip_prefix(access::REMOTE_ROOT_PREFIX)
+            .and_then(|p| p.split_once('/'))
+            .map_or(path.as_str(), |(_, rel)| rel);
+        if relative.split('/').count() > SCAN_MAX_DEPTH + 1 {
+            return Ok(false);
+        }
+        if !removed && !relative.split('/').any(invisible) {
+            let name = relative.rsplit('/').next().unwrap_or_default().to_owned();
+            let meta = tokio::fs::symlink_metadata(target).await?;
+            if !meta.is_file() {
+                return Ok(false);
+            }
+            let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM file_links WHERE root_id=(SELECT id FROM active_root) AND (file_key=? OR file_rel=?))")
+                .bind(file_key(&path)).bind(&path).fetch_one(&self.inner.pool).await?;
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&name);
+            let tokens = bracket_tokens(stem);
+            let mut known = linked;
+            if !known && !tokens.is_empty() {
+                // Match full scan semantics, including Unicode case folding of source IDs.
+                let tokens: HashSet<_> = tokens.into_iter().map(|t| t.to_lowercase()).collect();
+                let ids:Vec<String>=sqlx::query_scalar("SELECT source_id FROM videos WHERE source_id IS NOT NULL AND TRIM(source_id)<>''")
+                    .fetch_all(&self.inner.pool).await?;
+                known = ids.iter().any(|id| tokens.contains(&id.to_lowercase()));
+            }
+            if known {
+                sqlx::query("DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND path=?")
+                    .bind(path).execute(&self.inner.pool).await?;
+            } else {
+                let row = scanned_file(path, name, &meta);
+                let mut conn = self.inner.pool.acquire().await?;
+                self.write_scan_batch(&mut conn, &[row]).await?;
+            }
+        }
+        let (files,media):(i64,i64)=sqlx::query_as("SELECT COALESCE(SUM(n),0),COALESCE(SUM(CASE WHEN category<>'other' THEN n ELSE 0 END),0)
+            FROM library_counts WHERE root_id=(SELECT id FROM active_root)").fetch_one(&self.inner.pool).await?;
+        // Deletion and removal of the old name are part of the file operation journal.
+        let mut applied = false;
+        self.inner.library_scan.send_if_modified(|s| {
+            if s.running || s.run_id != before.run_id {
+                return false;
+            }
+            s.revision += 1;
+            s.content_revision = s.revision;
+            s.indexed = files as u32;
+            s.media_files = media as u32;
+            s.total_files = Some(s.indexed);
+            s.discovered = s.indexed;
+            if let Some(last) = &mut s.last_result {
+                last.files = s.indexed;
+                last.media_files = s.media_files;
+            }
+            applied = true;
+            true
+        });
+        Ok(applied)
+    }
+
+    async fn write_scan_batch(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        batch: &[ScannedFile],
+    ) -> Result<bool, CoreError> {
         let _guard = self.inner.library_scan_lock.lock().await;
         self.check_scan_current()?;
         // Compare before upserting. SQLite otherwise consumes an AUTOINCREMENT
@@ -497,7 +607,7 @@ impl AppService {
              WHERE f.id IS NULL OR f.size<>b.size OR f.modified_at<>b.mtime OR f.search_text<>b.search OR f.file_kind<>b.kind OR f.category<>b.category
              ON CONFLICT(root_id,path) DO UPDATE SET file_name=excluded.file_name,category=excluded.category,
              file_kind=excluded.file_kind,size=excluded.size,modified_at=excluded.modified_at,scanned_at=excluded.scanned_at,search_text=excluded.search_text");
-        let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
         self.check_scan_current()?;
         let changed = q.build().execute(&mut *tx).await?.rows_affected() > 0;
         self.check_scan_current()?;

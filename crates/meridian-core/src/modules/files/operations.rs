@@ -85,7 +85,15 @@ impl AppService {
             }
         }
         for path in std::iter::once(&old).chain(new.iter()) {
-            sqlx::query("DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND (path=?1 OR substr(path,1,length(?1)+1)=?1||'/')")
+            // The '/' prefix range ends just before '0' in SQLite BINARY order.
+            // Both lookups use the unique (root_id,path) index.
+            sqlx::query(
+                "DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND path=?",
+            )
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM library_files WHERE root_id=(SELECT id FROM active_root) AND path>=?1||'/' AND path<?1||'0'")
                 .bind(path).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM file_operations WHERE id=?")
