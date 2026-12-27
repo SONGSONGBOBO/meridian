@@ -266,39 +266,50 @@ pnpm build:desktop              # 平台安装包：Windows NSIS / macOS .app + 
 - **媒体工具检测与下载**：设置页「媒体工具」始终可点击「检测三方工具版本」重新扫描环境变量、PATH、资源目录、WinGet 目录与 `<data-dir>/tools/bin` 并重新探测 yt-dlp / ffmpeg / ffprobe / lux / you-get 的版本（结果以版本号显示，无法取得版本时显示「版本未知」）；缺失时「下载缺失工具」或对应行下载按钮会自动下载并安装到 `<data-dir>/tools/bin`（yt-dlp 从 GitHub Releases 下载；Windows 的 ffmpeg/ffprobe 从 BtbN FFmpeg-Builds 压缩包解压安装），安装后立即启用（后台解析/下载 worker 无需重启即可使用新工具）并刷新界面与 `/api/system`。可通过环境变量 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖下载地址；非 Windows 平台的一键 ffmpeg 安装暂不支持，请用系统包管理器安装。**可选备用解析引擎** lux（如 `scoop install lux` / `brew install lux`，或配置 `MERIDIAN_LUX`）与 you-get（`pip install you-get`，或配置 `MERIDIAN_YOU_GET`）不会被自动下载；安装后会在 yt-dlp 解析失败时自动回退。**规则扩展**：`<data-dir>/yt-dlp-plugins`（及 `MERIDIAN_YTDLP_PLUGIN_DIRS`）会作为 `--plugin-dirs` 传给解析与下载命令；插件包（`.zip` / `.whl` / `.egg`，根目录包含 `yt_dlp_plugins`）直接放入，或放入包含 `yt_dlp_plugins` 子目录的插件文件夹（不要把 `yt_dlp_plugins` 直接放在规则目录根下）；插件以本机权限执行，请只安装可信来源。图片图集多文件队列（如 gallery-dl）暂不在当前单文件下载模型内。
 - 启动性能与子进程窗口：`yt-dlp`/`ffmpeg`/`ffprobe` 版本探测在后台执行，不阻塞窗口与 HTTP 服务就绪；所有由桌面 GUI 启动的媒体工具和探测进程在 Windows 上使用 `CREATE_NO_WINDOW`（不弹出 cmd 黑窗）。旧数据迁移只在首次启动执行一次。
 - 桌面壳启动时在 `127.0.0.1` 的随机端口启动与 Web 相同的 Rust 服务，并默认生成 256-bit 随机访问令牌（只有显式设置 `MERIDIAN_TOKEN` 时才会使用指定值）；前端通过 `invoke("get_runtime")` 读取地址与令牌，初始化失败会显示启动错误而不会静默退回浏览器模式。
-- `tauri.windows.conf.json` / `tauri.macos.conf.json` 分别把平台的 yt-dlp 发布件打进安装包。macOS 打包脚本会自动在缺少 `resources/bin/yt-dlp` 时执行 `pnpm setup:tools` 下载 `yt-dlp_macos` 并赋予可执行权限。
+- `tauri.windows.conf.json` / `tauri.macos.conf.json` 分别把平台的 yt-dlp 发布件打进安装包。macOS 发布包启用下载且选择内置工具时，脚本会在缺少 `resources/bin/yt-dlp` 时执行 `pnpm setup:tools` 下载 `yt-dlp_macos` 并赋予可执行权限。
 - **macOS 适配**：Tauri 平台配置自动合并 `tauri.macos.conf.json`（输出 `.app` + `.dmg`）；原生目录选择在主线程打开（`rfd`）；工具探测额外包含 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin`（Finder 启动的 GUI 不继承登录 shell PATH），应用包内 `Contents/Resources/bin/yt-dlp` 通过可执行文件祖先目录被发现；`yt-dlp` 缺失时仍可从设置页下载 `yt-dlp_macos`；`ffmpeg`/`ffprobe` 可通过 `brew install ffmpeg` 安装，Windows 之外的 ffmpeg 一键下载保持禁用并提示包管理器。macOS 构建需在 macOS 主机上执行（未在 Windows 主机交叉编译）。
 - 本仓库在 Windows 上完成了编译、桌面自动化与实机验证（`target/release/meridian-desktop.exe` 能启动窗口并初始化内嵌回环服务与数据目录）。
 
-### Release 打包（Windows）
+### 按功能打包（Windows / macOS）
 
-```powershell
-pnpm package:release
-# 或直接运行（可双击 scripts\package-release.cmd）：
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
+在项目根目录运行 `pnpm package:release`。不带参数时仍生成完整包。想缩小体积，先选实际要分发的产物，再选需要的功能。可以在任意命令末尾加 `--dry-run` 查看配置和输出路径。
+
+```sh
+# 仅文件与共享功能，生成一个桌面安装器
+pnpm package:release --features files --targets installer
+
+# 文件、资料库和书架，只生成带 Web 界面的服务端
+pnpm package:release --features library,books --targets server
+
+# 文件、剪贴板和解析下载，生成便携版，运行时再提供 yt-dlp
+pnpm package:release --features clipboard,downloads --targets portable --no-ytdlp
+
+# 保留所有功能，只生成桌面便携版和服务端，不带安装器或 yt-dlp
+pnpm package:release --targets portable,server --no-ytdlp
 ```
 
-Windows 脚本会在独立构建目录中打包，保留运行中的程序。依次执行 `pnpm install --frozen-lockfile`、前端构建（含 `tsc --noEmit`）、`cargo build --release -p meridian-server`、桌面端 `tauri build`（NSIS 安装包），最后汇集产物到 `dist\Meridian-<version>-windows-<arch>\` 并生成 `SHA256SUMS.txt` 与同名 `.zip`：
+`--features` 和 `--targets` 都接受逗号分隔的列表。省略某一项或设为 `full` 会选中该项的全部内容。功能和产物可独立组合。
 
-- `meridian-desktop.exe`（桌面端 release）
-- `Meridian_<version>_x64-setup.exe`（Windows NSIS 安装包）
-- `meridian-server.exe`（Web / 局域网服务端）
-- `resources\bin\yt-dlp.exe`（仓库中存在时附带）
-- `使用说明.txt`、`README.md`、`SHA256SUMS.txt`
+| 功能 | 包含内容 |
+| --- | --- |
+| `files` | 始终保留文件管理、标签、预览、共享与设置。只选此项可生成基础版。本机有 ffmpeg 时仍可生成本地视频缩略图。 |
+| `downloads` | 链接解析、下载队列、查重、历史和媒体工具。关闭后不运行解析和下载任务，仍可从共享目录下载已有文件。 |
+| `library` | 资料库、档案详情和目录扫描。可独立索引本地文件。 |
+| `clipboard` | 剪贴板历史、桌面自动记录和跨设备共享。普通复制粘贴不依赖此模块。 |
+| `books` | 书架、文档导入与阅读器。关闭时排除 PDF.js、Worker、字符映射和备用字体。 |
 
-常用参数：`-SkipInstall`（跳过依赖安装）、`-SkipServer`（只打桌面端）、`-SkipDesktop`（只打服务端）、`-RunTests`（构建前跑 workspace 与桌面端测试）。例如 `powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -SkipInstall`。
+| 产物 | Windows | macOS |
+| --- | --- | --- |
+| `server` | `meridian-server.exe` | `meridian-server` |
+| `portable` | `meridian-desktop.exe` | `Meridian.app` |
+| `installer` | NSIS `*-setup.exe` | `.dmg` |
 
-### Release 打包（macOS）
-
-在 macOS 主机（Apple Silicon 或 Intel，已安装 Xcode Command Line Tools、Rust、Node/pnpm）上运行：
-
-```bash
-pnpm setup:tools                 # 首次：下载 resources/bin/yt-dlp（yt-dlp_macos）
-pnpm package:release:mac         # 等价于 bash scripts/package-release-macos.sh
-# 可选参数：--skip-install --skip-server --skip-desktop --run-tests
-```
-
-脚本会构建前端、`meridian-server` 与桌面端 Tauri `.app` / `.dmg`，汇集到 `dist/Meridian-<version>-macos-<arch>/`（`Meridian.app`、`.dmg`、`meridian-server`、`resources/bin/yt-dlp`、`使用说明.txt`、`README.md`、`SHA256SUMS.txt`）并生成同名 `.zip`。未配置签名时首次打开可能被 Gatekeeper 拦截，可按 `使用说明.txt` 执行 `xattr -dr com.apple.quarantine /Applications/Meridian.app`；正式分发可通过 Tauri 的 Apple 签名/公证环境变量配置。macOS 版同样支持本机全路径浏览、远程可访问路径配置与局域网一设备一令牌。
+- 启用 `downloads` 时默认内置 yt-dlp，缺少本机平台的工具时自动执行 `pnpm setup:tools`。加 `--no-ytdlp` 可以保留下载功能，运行时通过 PATH、`MERIDIAN_YTDLP` 或「设置 → 媒体工具」提供工具。未开启下载时自动跳过获取和打包。ffmpeg、ffprobe 始终由运行环境提供。
+- 安装器与 macOS 应用自带所选资源，单独分发它们时不重复附带外部副本。服务端和 Windows 便携版共用一份 `resources/bin`。Windows 便携版解压后如有此目录，请与 EXE 一起保留。
+- 前端和 Rust 使用同一组特性。脚本将前端写入 `.scratch/package-web/<功能组合>`，在 `.scratch/package-target` 编译，保留普通开发构建及运行中的程序。输出到 `dist/Meridian-<版本>-<平台>-<架构>[选项后缀]/` 及同名 ZIP。包内有 `release.json`、`使用说明.txt`、`README.md`、`LICENSE` 和 `SHA256SUMS.txt`。相同组合重新打包会替换该组合的输出。
+- `--skip-install` 跳过依赖安装，`--run-tests` 在发布构建前测试所选 Rust 特性。用 `pnpm test:package` 检查组合规则，`pnpm test:package:web` 验证全部 16 种前端组合，`pnpm test:all` 测试完整默认配置。对含服务端的包，解压后可执行 `node scripts/check-server-package.mjs "<解压出的包目录>"`，检查哈希、内嵌资源和接口，测试使用临时数据及随机回环端口。
+- 兼容 `--skip-server` 和 `--skip-desktop`。Windows 仍可双击 `scripts/package-release.cmd` 或运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Features files,clipboard -Targets portable -SkipInstall`，支持 `-NoYtDlp`、`-RunTests` 和 `-DryRun`。
+- macOS 需在装有 Xcode Command Line Tools、Rust 和 Node/pnpm 的 Mac 上运行，也可使用 `pnpm package:release:mac` 加相同参数。正式分发可通过 Tauri 配置 Apple 签名和公证。
 
 ## 配置与存储
 

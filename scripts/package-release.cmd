@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem Meridian release packaging wrapper: stop running Meridian apps, then build and package.
+rem Uses a separate Cargo target directory, including when Meridian is running.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0package-release.ps1" %*
 set "EXITCODE=%ERRORLEVEL%"
 if not "%EXITCODE%"=="0" (

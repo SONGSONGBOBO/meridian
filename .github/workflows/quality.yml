@@ -30,5 +30,9 @@ jobs:
           mkdir -p resources/bin
           cp "target/debug/meridian-fake-ytdlp$suffix" "resources/bin/yt-dlp$suffix"
       - run: pnpm test:all
+      - name: Check optional features
+        run: |
+          pnpm test:package:web
+          cargo test --locked --workspace --no-default-features
       - name: Check release asset embedding
         run: cargo build --locked --release -p meridian-server

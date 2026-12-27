@@ -15,7 +15,7 @@ pnpm setup:tools -- --force # 重新下载当前平台的 yt-dlp
 
 `ffmpeg` / `ffprobe` 不在本脚本下载范围内：Windows 可执行 `winget install Gyan.FFmpeg`，macOS 可执行 `brew install ffmpeg`，并确保它们在 `PATH` 中（Web 服务也可通过 `--ffmpeg/--ffprobe` 指定路径）。
 
-桌面端打包时，Windows 配置（`apps/desktop/src-tauri/tauri.windows.conf.json`）只打包本目录的 `yt-dlp.exe`，macOS 配置（`tauri.macos.conf.json`）只打包 `yt-dlp`。在 macOS 上打包前请先在 macOS 上运行 `pnpm setup:tools` 获取对应平台的二进制。
+使用 pnpm package:release 时，只有开启 downloads 且未指定 --no-ytdlp 才会获取并附带当前平台的 yt-dlp。只打安装器时，工具已包含在安装器内。直接运行 pnpm build:desktop 则使用平台默认资源配置，需要先执行 pnpm setup:tools。
 
 ## 许可证
 
