@@ -362,6 +362,17 @@ pub(crate) async fn raw_file(
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let inline = is_previewable(&kind) && !force_download;
+    let mime = content_type_for(&kind, &name);
+    stream_file(canonical, name, mime, inline, headers).await
+}
+
+pub(super) async fn stream_file(
+    canonical: std::path::PathBuf,
+    name: String,
+    mime: &str,
+    inline: bool,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let total_len = tokio::fs::metadata(&canonical).await?.len();
     let range_header = headers.get(RANGE).and_then(|v| v.to_str().ok());
     let plan = parse_range_header(range_header, total_len);
@@ -369,7 +380,7 @@ pub(crate) async fn raw_file(
     let common = |status: StatusCode| {
         Response::builder()
             .status(status)
-            .header(CONTENT_TYPE, content_type_for(&kind, &name))
+            .header(CONTENT_TYPE, mime)
             .header(ACCEPT_RANGES, "bytes")
             .header(CONTENT_DISPOSITION, content_disposition(disposition, &name))
             .header(X_CONTENT_TYPE_OPTIONS, "nosniff")

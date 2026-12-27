@@ -13,8 +13,12 @@ path = "src/lib.rs"
 name = "meridian-server"
 path = "src/main.rs"
 
+[features]
+default = ["books"]
+books = ["meridian-core/books"]
+
 [dependencies]
-meridian-core = { path = "../meridian-core" }
+meridian-core = { default-features = false, path = "../meridian-core" }
 axum.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

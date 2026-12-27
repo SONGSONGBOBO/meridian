@@ -330,6 +330,10 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
         sqlx::query(statement).execute(pool).await?;
     }
     migrate_file_scope(pool, config).await?;
+    #[cfg(feature = "books")]
+    sqlx::raw_sql(include_str!("../modules/books/schema.sql"))
+        .execute(pool)
+        .await?;
     let has_replacement_id: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pragma_table_info('file_operations') WHERE name='replacement_job_id')").fetch_one(pool).await?;
     if !has_replacement_id {
         sqlx::query("ALTER TABLE file_operations ADD COLUMN replacement_job_id TEXT")

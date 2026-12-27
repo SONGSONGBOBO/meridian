@@ -115,7 +115,10 @@ pub fn build_router(
         .route("/api/files/raw", get(files::raw_file))
         .route("/api/files/thumb", get(files::file_thumbnail))
         .route("/api/files/tags/add", post(files::add_file_tag))
-        .route("/api/files/tags/remove", post(files::remove_file_tag))
+        .route("/api/files/tags/remove", post(files::remove_file_tag));
+    #[cfg(feature = "books")]
+    let api = api.merge(crate::routes::books::routes());
+    let api = api
         .route(
             "/api/parse-items",
             get(parse::list_parses).post(parse::enqueue_parses),

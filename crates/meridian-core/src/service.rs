@@ -110,6 +110,8 @@ impl AppService {
             settings_lock: Mutex::new(()),
             file_mutations: Mutex::new(()),
             uploads: tokio::sync::Semaphore::new(4),
+            #[cfg(feature = "books")]
+            book_imports: Arc::new(tokio::sync::Semaphore::new(2)),
             library_scan_lock: Mutex::new(()),
             library_scan: tokio::sync::watch::channel(Default::default()).0,
             library_dirty: AtomicBool::new(true),

@@ -72,6 +72,9 @@ fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) ->
     if matches!(*method, Method::GET | Method::HEAD) {
         return true;
     }
+    if path.starts_with("/api/books/") || path == "/api/books" {
+        return permissions.write && (*method != Method::DELETE || permissions.delete);
+    }
     if path == "/api/files" && *method == Method::DELETE {
         return permissions.write && permissions.delete;
     }
@@ -102,6 +105,8 @@ pub(crate) async fn workspace_precondition(
 ) -> Response {
     let path = req.uri().path();
     let changes_disk = path == "/api/files"
+        || path == "/api/books"
+        || path.starts_with("/api/books/")
         || path.starts_with("/api/files/")
         || path == "/api/library/scan"
         || path.starts_with("/api/downloads/duplicates/")

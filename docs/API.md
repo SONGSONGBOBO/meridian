@@ -211,6 +211,28 @@ SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知�
 
 清空 / 移除历史不会删除磁盘文件、`videos` 档案、`file_links` 或标签。
 
+## 书架
+
+启用 `books` 模块时注册以下接口。沿用 Bearer 鉴权。所有写入携带 `X-Meridian-Workspace`，设备需写权限，DELETE 另需删除权限。原件下载同样使用请求头认证。书籍 ID 为 UUID，分组 ID 为正整数。写入成功后发布 `books` 变更事件（书签由阅读器单独刷新）。
+
+| 方法与路径 | 请求与结果 |
+| --- | --- |
+| GET /api/books | 可传 q、sort（recent / added / title）、groupId（不传为全部，0 为未分组）、offset、limit（默认 36，最多 100）。返回 books、groups、all、ungrouped、total、resume，不含正文与存储路径 |
+| POST /api/books?name=…&groupId=… | 请求体为文件字节，文件名按 URL 编码。返回 `{id, duplicate}`。不分组时省略 groupId |
+| POST /api/books/from-file | `{path, groupId?}` 从当前调用方有权读取的文件创建副本 |
+| POST /api/books/groups，PATCH /api/books/groups/{id} | `{name}` 创建或改名，返回分组 ID |
+| DELETE /api/books/groups/{id} | 组内书籍移回未分组 |
+| POST /api/books/move | `{ids, groupId}` 一次移动 1–100 本，目标为 null 时移回未分组。所选项有误则整体回滚 |
+| GET /api/books/{id} | 单本元数据与阅读位置 |
+| PATCH /api/books/{id} | `{title, author, groupId}` 修改书架信息 |
+| DELETE /api/books/{id} | 移除书架副本、目录、进度与书签 |
+| GET /api/books/{id}/original | 附件下载，支持单段 Range |
+| GET /api/books/{id}/contents | start 是从零开始的分节序号，可选 q 搜标题。最多返回 101 项，前 100 项为一页，下一页从第 101 项的 section 开始 |
+| GET /api/books/{id}/chapters/{section} | 返回 `{section,title,text}`，只适用于文本类书籍 |
+| PUT /api/books/{id}/position | `{section,sections,fraction}`，序号从零起，fraction 是节内滚动比例 0–1，PDF 按页计 |
+| GET /api/books/{id}/marks | 按位置列出书签，每本至多 500 个 |
+| POST 或 DELETE /api/books/{id}/marks | 请求体同阅读位置，添加时另传 label |
+
 ## 静态托管
 
 `meridian-server` 内嵌 `apps/web/dist`。`GET /` 或任意不带扩展名的前端路由返回 `index.html`（带 CSP）；`/assets/*` 等带哈希的构建产物长期缓存；未知 `/api/*` 返回 JSON 404；缺失的静态资源返回 404。方法仅允许 GET/HEAD。

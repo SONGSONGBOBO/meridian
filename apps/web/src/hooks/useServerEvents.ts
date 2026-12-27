@@ -66,6 +66,9 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
         case 'settings':
           schedule('settings', [['settings'], ['system'], ['overview'], ['files', 'list', '@locations']], 90);
           break;
+        case 'books':
+          schedule('books', [['books']], 300);
+          break;
         case 'clipboard':
           schedule('clipboard', [['clipboard']], 120);
           break;
@@ -81,6 +84,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['files'],
               ['library'],
               ['library-scan'],
+              ['books'],
               ['system'],
               ['clipboard'],
             ],

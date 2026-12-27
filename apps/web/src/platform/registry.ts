@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Clipboard,
   Download,
   FolderOpen,
@@ -74,6 +75,15 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       to: '/library',
       icon: Library,
       description: '检索媒体档案、查看详情并定位本地文件',
+      groupId: 'media-vault',
+    },
+    {
+      id: 'books',
+      label: '书架',
+      shortLabel: '书架',
+      to: '/books',
+      icon: BookOpen,
+      description: '导入、分组和阅读书籍与文档',
       groupId: 'media-vault',
     },
     {

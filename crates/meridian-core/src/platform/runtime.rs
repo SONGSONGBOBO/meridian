@@ -42,6 +42,8 @@ pub(crate) struct AppInner {
     pub(crate) settings_lock: Mutex<()>,
     pub(crate) file_mutations: Mutex<()>,
     pub(crate) uploads: tokio::sync::Semaphore,
+    #[cfg(feature = "books")]
+    pub(crate) book_imports: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) library_dirty: AtomicBool,
     pub(crate) library_scan_lock: Mutex<()>,
     pub(crate) library_scan: tokio::sync::watch::Sender<crate::models::LibraryScanProgress>,

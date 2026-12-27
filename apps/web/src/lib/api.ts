@@ -51,7 +51,7 @@ export class ApiError extends Error {
 
 type QueryValue = string | number | boolean | null | undefined;
 
-function toQuery(params?: Record<string, QueryValue>): string {
+export function toQuery(params?: Record<string, QueryValue>): string {
   if (!params) return '';
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -71,6 +71,7 @@ interface RequestOptions {
   body?: unknown;
   rawBody?: Blob | ArrayBuffer;
   signal?: AbortSignal;
+  keepalive?: boolean;
 }
 
 // Never silently rebind pending callbacks or a multi-file upload to a new root.
@@ -80,7 +81,7 @@ function workspaceChanged(): never {
   throw new ApiError('工作区已变更，请刷新后重新确认操作', 409, 'workspace_changed');
 }
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const runtime = getRuntime();
   const headers = new Headers({ Accept: 'application/json' });
   if (runtime.token) headers.set('Authorization', `Bearer ${runtime.token}`);
@@ -101,6 +102,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       headers,
       body,
       signal: options.signal,
+      keepalive: options.keepalive,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;

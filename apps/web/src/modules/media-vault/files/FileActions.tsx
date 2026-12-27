@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import {
   SquareArrowOutUpRight,
+  BookPlus,
   Copy,
   Download,
   FilePenLine,
@@ -40,6 +41,7 @@ export function folderClickProps(
 
 export interface FileActionHandlers {
   onOpenTab: (path: string) => void;
+  onAddBook?: (entry: FileEntry) => void;
   onOpen: (entry: FileEntry) => void;
   onOpenDir: (path: string) => void;
   onFilterTag: (entry: FileEntry, tagName: string) => void;
@@ -59,6 +61,7 @@ interface FileRowActionsProps
   extends Pick<
     FileActionHandlers,
     | 'onOpenTab'
+    | 'onAddBook'
     | 'onEditTags'
     | 'onDownload'
     | 'onCopyLink'
@@ -77,6 +80,7 @@ export function FileRowActions({
   entry,
   mode = 'table',
   onOpenTab,
+  onAddBook,
   onEditTags,
   onDownload,
   onCopyLink,
@@ -87,6 +91,11 @@ export function FileRowActions({
   onEditText,
   canWrite = false,
 }: FileRowActionsProps) {
+  const addBook = !entry.isDir && onAddBook && /\.(txt|md|markdown|docx|epub|pdf)$/i.test(entry.name) && (
+    <DropdownMenuItem onSelect={() => onAddBook(entry)}>
+      <BookPlus size={14} aria-hidden="true" />加入书架
+    </DropdownMenuItem>
+  );
   const openTabButton = entry.isDir && (
     <IconButton label={`在新标签页打开 ${entry.name}`} size="sm" onClick={() => onOpenTab(entry.path)}>
       <SquareArrowOutUpRight size={15} aria-hidden="true" />
@@ -152,6 +161,7 @@ export function FileRowActions({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {openTabMenu}
+            {addBook}
             {!entry.isDir ? (
               <DropdownMenuItem onSelect={() => onShowDetails(entry)}>
                 <Info size={14} aria-hidden="true" />
@@ -234,6 +244,7 @@ export function FileRowActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           {openTabMenu}
+          {addBook}
           {!entry.isDir ? (
             <DropdownMenuItem onSelect={() => onShowDetails(entry)}>
               <Info size={14} aria-hidden="true" />

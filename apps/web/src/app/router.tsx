@@ -7,6 +7,8 @@ import { AppShell } from '../platform/shell/AppShell';
 const FilesPage = lazy(() => import('../modules/media-vault/files/FilesPage'));
 const DownloadsPage = lazy(() => import('../modules/media-vault/downloads/DownloadsPage'));
 const LibraryPage = lazy(() => import('../modules/media-vault/library/LibraryPage'));
+const BooksPage = lazy(() => import('../modules/books/BooksPage'));
+const ReaderPage = lazy(() => import('../modules/books/ReaderPage'));
 const ClipboardPage = lazy(() => import('../modules/media-vault/clipboard/ClipboardPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
@@ -42,7 +44,9 @@ export function AppRouter({ system }: { system: SystemInfo }) {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />
         <Route element={<AppShell system={system} />}>
+          <Route path="books" element={<Suspended><BooksPage /></Suspended>} />
           <Route
             index
             element={

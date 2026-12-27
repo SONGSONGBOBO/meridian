@@ -580,6 +580,9 @@ export default function FilesPage() {
   }
 
   const actionHandlers = {
+    onAddBook: (system.permissions?.write ?? true)
+      ? (entry: FileEntry) => navigate('/books', { state: { source: { path: entry.path, name: entry.name } } })
+      : undefined,
     onOpenTab: tabs.open,
     onOpen: openEntry,
     onOpenDir: (target: string) => openDir(target),
