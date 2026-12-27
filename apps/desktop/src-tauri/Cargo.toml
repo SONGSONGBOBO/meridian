@@ -27,6 +27,10 @@ meridian-core = { default-features = false, path = "../../../crates/meridian-cor
 meridian-server = { default-features = false, path = "../../../crates/meridian-server" }
 uuid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+meridian-tasks = { path = "../../../crates/meridian-tasks" }
+
 [[bin]]
 name = "meridian-desktop"
 path = "src/main.rs"

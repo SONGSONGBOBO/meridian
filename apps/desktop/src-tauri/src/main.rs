@@ -4,6 +4,9 @@
 //! API used by the web build. The local runtime and the authenticated LAN
 //! listener use separate tokens and access scopes.
 
+#[cfg(windows)]
+mod tasks;
+
 use meridian_core::platform::legacy;
 use meridian_core::platform::local_db::{
     desktop_share_enabled, load_desktop_root, save_desktop_root, save_desktop_share_enabled,
@@ -875,6 +878,8 @@ fn main() {
                 state.restore_network_share(DEFAULT_SHARE_PORT, !startup.warnings.is_empty()),
             );
             app.manage(state);
+            #[cfg(windows)]
+            app.manage(tasks::MonitorState::default());
 
             // Local clipboard history watcher. Captured entries are local-only
             // by default; sharing with remote devices is an explicit action.
@@ -926,6 +931,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime,
+            #[cfg(windows)]
+            tasks::task_snapshot,
+            #[cfg(windows)]
+            tasks::task_image_path,
+            #[cfg(windows)]
+            tasks::end_task,
             choose_shared_root,
             #[cfg(feature = "downloads")]
             pick_download_directory,

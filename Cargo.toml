@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/meridian-core",
   "crates/meridian-server",
+  "crates/meridian-tasks",
   "apps/desktop/src-tauri",
 ]
 

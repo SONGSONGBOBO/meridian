@@ -20,6 +20,17 @@ Meridian 是一个面向 **Web 与 Windows / macOS 桌面端** 的工具集成�
 - 本设备的下载目录与分片线程偏好独立保存。只有主机点击保存按钮才会更新服务端默认值。
 - `pnpm test:all` 运行 Web 行为测试、类型检查、构建、Rust 格式与严格 Clippy 检查及包含桌面端的全部测试。先执行 `pnpm build`，再用 `pnpm bench:server scale`、`pnpm bench:server archive` 和 Windows 上的 `pnpm bench:server upload` 测量独立测试数据。目录规模可附加 `--large` 测试 20,000 项。
 
+## Windows 任务管理器
+
+在 Windows 桌面端左侧选择 **任务管理器**，或在命令面板搜索「任务管理器」。此功能仅在本机运行，浏览器、局域网共享和 macOS 端均无此入口。桌面端不向 HTTP 或 SSE 提供进程数据和控制接口。
+
+- 点开 CPU、内存、磁盘或网络可查看详情。CPU 百分比按全机逻辑处理器总时间归一化。内存列是包含共享页面的工作集，各进程之和可能超过物理内存使用量。进程 I/O 包含文件、设备和网络等读写，与磁盘卡片的本地固定卷速率口径不同。
+- 默认每秒刷新，可选 0.5、1、2 或 5 秒。初次采样和恢复后需要两个采样点才能计算速率，暂不可用时显示「—」。离开页面、最小化或暂停后停止自动采样，进程快照和最近 60 个资源采样点只保留在内存中。
+- 按进程名或 PID 搜索，点击列头切换排序。应用分类按可见主窗口识别，系统分类显示会话 0 进程，其余归到后台。双击进程或用方向键选择后回车查看路径、父 PID、启动时间、线程、句柄和内存信息。部分进程的路径受 Windows 权限限制。
+- **结束任务会丢失未保存的工作**。选择进程后点击「结束任务」，在 Windows 确认框核对进程名和 PID。只允许结束当前用户、当前会话内有操作权限的非关键进程，禁止结束 Meridian 主进程。只操作选中的一个进程，不递归结束子进程。
+
+开发验证可在 Windows 运行 `cargo test --locked -p meridian-tasks`。运行 `cargo test --locked --release -p meridian-tasks profile -- --ignored --nocapture` 可单独测量本机采样和 JSON 序列化耗时。采样器使用 [Windows 系统信息接口](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntquerysysteminformation)，操作前用[创建时间](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes)复核进程身份，并在同一进程句柄上[结束并等待退出](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess)。
+
 ## 解析设置与故障诊断
 
 在「下载 → 下载设置 → 解析」或「设置与系统 → 媒体工具 → 解析队列」修改设置。主机保存后直接生效，局域网设备只读。解析并发、同时下载数和下载分片数各自独立。

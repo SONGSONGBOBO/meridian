@@ -2,6 +2,7 @@ export interface RuntimeBoot {
   apiBase: string;
   token: string;
   desktop: boolean;
+  platform?: string;
 }
 
 const TOKEN_KEY = 'meridian.access_token';
@@ -72,14 +73,16 @@ let runtime: RuntimeBoot = { apiBase: '', token: '', desktop: false };
  */
 export async function initRuntime(): Promise<RuntimeBoot> {
   let desktop = false;
+  let platform: string | undefined;
   let apiBase = '';
   let token = '';
   if (typeof window !== 'undefined' && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const value = await invoke<{ apiBase: string; token?: string | null; desktop?: boolean }>('get_runtime');
+      const value = await invoke<{ apiBase: string; token?: string | null; desktop?: boolean; platform?: string }>('get_runtime');
       apiBase = value.apiBase ?? '';
       token = value.token ?? '';
+      platform = value.platform;
       desktop = true;
     } catch (error) {
       console.error('Failed to read the Meridian desktop runtime', error);
@@ -102,6 +105,7 @@ export async function initRuntime(): Promise<RuntimeBoot> {
     apiBase: apiBase.replace(/\/+$/, ''),
     token,
     desktop,
+    platform,
   };
   return runtime;
 }
@@ -128,4 +132,8 @@ export function setAccessToken(token: string, remember = true): void {
 
 export function isDesktop(): boolean {
   return runtime.desktop;
+}
+
+export function hasTaskManager(): boolean {
+  return runtime.desktop && runtime.platform === 'windows';
 }

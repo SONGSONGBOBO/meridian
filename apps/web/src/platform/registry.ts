@@ -1,4 +1,5 @@
 import {
+  Activity,
   BookOpen,
   Clipboard,
   Download,
@@ -10,6 +11,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
+import { hasTaskManager } from '../lib/runtime';
 
 export interface NavItem {
   id: string;
@@ -146,6 +148,16 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   }] : []),
 ];
 
+const TASK_MANAGER: NavItem = {
+  id: 'tasks',
+  label: '任务管理器',
+  shortLabel: '任务',
+  to: '/tasks',
+  icon: Activity,
+  description: 'CPU、内存、磁盘、网络和本机进程',
+  groupId: 'platform',
+};
+
 const PLATFORM_NAV_ITEMS: NavItem[] = [
   {
     id: 'settings',
@@ -159,7 +171,7 @@ const PLATFORM_NAV_ITEMS: NavItem[] = [
 ];
 
 export function platformNavItems(): NavItem[] {
-  return PLATFORM_NAV_ITEMS;
+  return hasTaskManager() ? [TASK_MANAGER, ...PLATFORM_NAV_ITEMS] : PLATFORM_NAV_ITEMS;
 }
 
 export function primaryNav(): NavItem[] {

@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Skeleton } from '../components/ui/skeleton';
 import type { SystemInfo } from '../lib/types';
+import { hasTaskManager } from '../lib/runtime';
 import { AppShell } from '../platform/shell/AppShell';
 
 const FilesPage = lazy(() => import('../modules/media-vault/files/FilesPage'));
@@ -10,6 +11,7 @@ const LibraryPage = __LIBRARY__ ? lazy(() => import('../modules/media-vault/libr
 const BooksPage = __BOOKS__ ? lazy(() => import('../modules/books/BooksPage')) : null;
 const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage')) : null;
 const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
+const TaskManagerPage = lazy(() => import('../modules/tasks/TaskManagerPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
 function PageFallback() {
@@ -46,6 +48,9 @@ export function AppRouter({ system }: { system: SystemInfo }) {
       <Routes>
         {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
         <Route element={<AppShell system={system} />}>
+          {hasTaskManager() && (
+            <Route path="tasks" element={<Suspended><TaskManagerPage /></Suspended>} />
+          )}
           {BooksPage && <Route path="books" element={<Suspended><BooksPage /></Suspended>} />}
           <Route
             index
