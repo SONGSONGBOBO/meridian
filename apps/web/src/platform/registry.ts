@@ -1,5 +1,6 @@
 import {
   Activity,
+  Network,
   BookOpen,
   Clipboard,
   Download,
@@ -159,6 +160,15 @@ const TASK_MANAGER: NavItem = {
 };
 
 const PLATFORM_NAV_ITEMS: NavItem[] = [
+  {
+    id: 'groups',
+    label: '共享组',
+    shortLabel: '共享组',
+    to: '/groups',
+    icon: Network,
+    description: '加入共享组、管理成员与跨服务器访问',
+    groupId: 'platform',
+  },
   {
     id: 'settings',
     label: '设置与系统',

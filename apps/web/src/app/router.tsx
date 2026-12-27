@@ -11,6 +11,7 @@ const LibraryPage = __LIBRARY__ ? lazy(() => import('../modules/media-vault/libr
 const BooksPage = __BOOKS__ ? lazy(() => import('../modules/books/BooksPage')) : null;
 const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage')) : null;
 const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
+const GroupsPage = lazy(() => import('../modules/groups/GroupsPage'));
 const TaskManagerPage = lazy(() => import('../modules/tasks/TaskManagerPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
@@ -48,6 +49,7 @@ export function AppRouter({ system }: { system: SystemInfo }) {
       <Routes>
         {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
         <Route element={<AppShell system={system} />}>
+          <Route path="groups" element={<Suspended><GroupsPage /></Suspended>} />
           {hasTaskManager() && (
             <Route path="tasks" element={<Suspended><TaskManagerPage /></Suspended>} />
           )}

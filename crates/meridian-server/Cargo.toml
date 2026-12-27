@@ -40,8 +40,9 @@ percent-encoding.workspace = true
 uuid.workspace = true
 url.workspace = true
 
-[dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+
+[dev-dependencies]
 flate2 = "1"
 tempfile = "3"
 tower.workspace = true

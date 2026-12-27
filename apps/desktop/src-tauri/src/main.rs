@@ -4,6 +4,7 @@
 //! API used by the web build. The local runtime and the authenticated LAN
 //! listener use separate tokens and access scopes.
 
+mod groups;
 #[cfg(windows)]
 mod tasks;
 
@@ -944,6 +945,7 @@ fn main() {
             #[cfg(feature = "downloads")]
             open_plugin_dir,
             get_network_share_state,
+            groups::share_groups,
             list_share_devices,
             create_share_device,
             rename_share_device,

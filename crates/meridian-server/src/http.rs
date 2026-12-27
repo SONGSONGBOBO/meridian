@@ -97,6 +97,11 @@ pub fn build_router(
     let api = Router::new()
         .route("/api/health", get(system::health))
         .route("/api/system", get(system::system))
+        .route("/api/share-groups", get(crate::groups::list))
+        .route(
+            "/api/share-groups/launch",
+            axum::routing::post(crate::groups::launch),
+        )
         .route("/api/system/dirs", get(system::list_dirs))
         .route("/api/events", get(system::events))
         .route(
@@ -228,6 +233,7 @@ pub fn build_router(
 
     Router::new()
         .merge(api)
+        .merge(crate::groups::pairing())
         .fallback(static_handler)
         .layer(cors_layer(cors_origins))
         .layer(

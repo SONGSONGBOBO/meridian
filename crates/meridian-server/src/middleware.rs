@@ -63,6 +63,9 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path == "/api/share-groups/launch" && method == Method::POST {
+        return true;
+    }
     if path.starts_with("/api/parse-items/") && path.ends_with("/attempts") {
         return permissions.downloads;
     }
@@ -179,7 +182,7 @@ pub(crate) async fn require_token(
                 .get("x-meridian-token")
                 .and_then(|v| v.to_str().ok())
         });
-    let header_identity = header_token.and_then(|token| auth.resolve(token));
+
     // Query tokens are unavoidable for elements that cannot set headers
     // (`<video>`, `<img>`, EventSource), but they leak more readily into proxy
     // logs and browser history. Restrict them to read-only media/event GETs;
@@ -188,17 +191,39 @@ pub(crate) async fn require_token(
     let query_allowed = req.method() == Method::GET
         && (matches!(path, "/api/files/raw" | "/api/files/thumb" | "/api/events")
             || is_video_thumb);
-    let query_identity = if query_allowed {
+    let query_token = if query_allowed {
         req.uri().query().and_then(|query| {
             url::form_urlencoded::parse(query.as_bytes())
-                .find_map(|(key, value)| (key == "token").then(|| auth.resolve(&value)).flatten())
+                .find(|(key, _)| key == "token")
+                .map(|(_, value)| value.into_owned())
         })
     } else {
         None
     };
-    if let Some((device_id, device_name, permissions)) = header_identity.or(query_identity) {
+    let token = header_token.or(query_token.as_deref()).unwrap_or("");
+    let mut delegation = None;
+    let identity = if token.starts_with("mg1.") && !local && auth.share_devices.is_some() {
+        if let Some(store) = &auth.share_devices {
+            delegation = crate::groups::resolve(store, token).await;
+        }
+        delegation.as_ref().map(|d| {
+            (
+                Some(d.user.id.clone()),
+                d.user.name.clone(),
+                Some(d.user.permissions),
+            )
+        })
+    } else {
+        auth.resolve(token)
+    };
+    if let Some((device_id, device_name, permissions)) = identity {
         if local_only || permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
             return forbidden();
+        }
+        if let Some(session) = delegation {
+            let grant = token.to_owned();
+            req.extensions_mut().insert(crate::groups::Watch(grant));
+            req.extensions_mut().insert(session);
         }
         if let Some(p) = permissions {
             req.extensions_mut().insert(p);

@@ -1,5 +1,6 @@
 mod assets;
 mod error;
+pub mod groups;
 pub mod http;
 mod middleware;
 mod routes;

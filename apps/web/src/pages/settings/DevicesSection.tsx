@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -245,6 +246,10 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
 
   return (
     <section id="devices" className="scroll-mt-4 space-y-4">
+      <Link to="/groups" className="flex items-center justify-between gap-2 rounded-lg border bg-card px-4 py-3 text-sm hover:border-accent">
+        <span>使用共享组，让同一设备访问多台服务器</span>
+        <span className="shrink-0 text-accent">打开共享组 →</span>
+      </Link>
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div className="flex items-start gap-3">

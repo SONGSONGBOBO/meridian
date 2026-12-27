@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../../lib/api';
+import { api, request } from '../../lib/api';
+import { isDesktop, rememberGroupHome } from '../../lib/runtime';
 import type { SystemInfo } from '../../lib/types';
 import { usePreferences } from '../../lib/store';
 import { useServerEvents } from '../../hooks/useServerEvents';
@@ -23,6 +24,22 @@ export function AppShell({ system }: { system: SystemInfo }) {
   const collapsed = usePreferences((state) => state.sidebarCollapsed);
   const toggleSidebar = usePreferences((state) => state.toggleSidebar);
   const activeItem = findNavItem(location.pathname);
+  const { data: membership } = useQuery({
+    queryKey: ['group-shortcut'],
+    enabled: !isDesktop() && !!system.permissions,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      const list = await request<{
+        groups: {host: string; servers: {id: string; name: string}[]}[];
+        active?: string;
+        home?: string;
+      }>('/api/share-groups');
+      if (list.home) rememberGroupHome(list.home);
+      const first = list.groups[0];
+      return first?.servers.find(s => s.id === list.active)?.name ?? first?.host ?? null;
+    },
+  });
 
   const overviewQ = useQuery({
     queryKey: ['overview'],
@@ -74,6 +91,7 @@ export function AppShell({ system }: { system: SystemInfo }) {
           onToggleSidebar={toggleSidebar}
           onOpenCommand={() => setCommandOpen(true)}
           onOpenClipboard={system.permissions?.clipboard === false ? undefined : () => setClipboardOpen(true)}
+          groupServer={membership}
           activeItem={activeItem}
           counts={counts}
           activeTaskCount={runningCount}

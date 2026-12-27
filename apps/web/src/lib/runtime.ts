@@ -5,6 +5,50 @@ export interface RuntimeBoot {
   platform?: string;
 }
 
+// A delegated session belongs to this tab only. Preserve any independent
+// device pairing already stored for this server.
+const GROUP_KEY = 'meridian.group.session';
+const GROUP_HOME = 'meridian.group.home';
+export function groupHome(): string | null {
+  try {
+    const home = sessionStorage.getItem(GROUP_HOME);
+    return home && /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(home) ? home : null;
+  } catch { return null; }
+}
+
+function consumeGroupToken(): string {
+  const match = /^#meridian-access=(mg1\.[a-f0-9]{32}\.[a-f0-9]{64})$/.exec(location.hash);
+  if (match) {
+    history.replaceState(null, '', location.pathname + location.search);
+    try {
+      sessionStorage.setItem(GROUP_KEY, match[1]);
+      sessionStorage.removeItem(GROUP_HOME);
+    } catch { /* continue in this page only */ }
+    return match[1];
+  }
+  try { return sessionStorage.getItem(GROUP_KEY) ?? ''; } catch { return ''; }
+}
+
+export function rememberGroupHome(home: string) {
+  try { sessionStorage.setItem(GROUP_HOME,home); } catch { /* optional */ }
+}
+
+export function exitGroupSession() {
+  clearGroupToken();
+  location.replace('/');
+}
+
+export function hasGroupSession() {
+  return !runtime.desktop && runtime.token.startsWith('mg1.');
+}
+
+function clearGroupToken() {
+  try {
+    sessionStorage.removeItem(GROUP_KEY);
+    sessionStorage.removeItem(GROUP_HOME);
+  } catch { /* optional */ }
+}
+
 const TOKEN_KEY = 'meridian.access_token';
 const SESSION_TOKEN_KEY = 'meridian.access_token_session';
 const REMEMBER_KEY = 'meridian.remember_device';
@@ -52,6 +96,11 @@ export function rememberedDevicePreference(): boolean {
 function consumeQueryToken(): { token: string; remember: boolean } | null {
   try {
     const url = new URL(window.location.href);
+    if (url.pathname === '/groups' && url.hash.startsWith('#meridian-device=')) {
+      const token = decodeURIComponent(url.hash.slice('#meridian-device='.length)).trim();
+      window.history.replaceState(null, '', url.pathname);
+      return token ? { token, remember: true } : null;
+    }
     const raw = url.searchParams.get('token');
     if (!raw || !raw.trim()) return null;
     const remember = url.searchParams.get('remember') !== '0';
@@ -95,10 +144,11 @@ export async function initRuntime(): Promise<RuntimeBoot> {
     apiBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
     const fromQuery = consumeQueryToken();
     if (fromQuery) {
+      clearGroupToken();
       token = fromQuery.token;
       persistAccessToken(token, fromQuery.remember);
     } else {
-      token = readStoredAccessToken();
+      token = consumeGroupToken() || readStoredAccessToken();
     }
   }
   runtime = {
@@ -115,6 +165,7 @@ export function getRuntime(): RuntimeBoot {
 }
 
 export function setAccessToken(token: string, remember = true): void {
+  clearGroupToken();
   runtime.token = token.trim();
   if (!runtime.desktop) {
     if (runtime.token) {

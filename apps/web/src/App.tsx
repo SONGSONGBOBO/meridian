@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Lock, RefreshCw, TriangleAlert } from 'lucide-react';
 import { ApiError, api, errorMessage } from './lib/api';
 import { queryClient } from './lib/queryClient';
-import { rememberedDevicePreference, setAccessToken } from './lib/runtime';
+import { exitGroupSession, hasGroupSession, groupHome, rememberedDevicePreference, setAccessToken } from './lib/runtime';
 import { useThemeSync } from './hooks/useTheme';
 import { AppRouter } from './app/router';
 import { Providers } from './app/providers';
@@ -85,6 +85,8 @@ function AuthScreen({
             <div className="text-[11px] text-muted-foreground">Meridian · 访问令牌</div>
           </div>
         </div>
+        {hasGroupSession() && <Button className="mb-3" size="sm" onClick={exitGroupSession}>退出组访问，使用本机原有配对</Button>}
+        {groupHome() && <a className="mb-3 block text-sm text-accent" href={groupHome() + '/groups'}>共享组连接已失效，返回组主机重新连接 →</a>}
         <h1 className="text-lg font-semibold tracking-tight text-foreground">欢迎回到 Meridian</h1>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
           这个工作台启用了访问令牌。输入服务启动时设置的令牌，即可继续使用你的共享空间。

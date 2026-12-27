@@ -6,6 +6,8 @@
 //! `<data-dir>/share-devices.json` and `desktop-share-token` files are migrated
 //! once and removed.
 
+pub mod groups;
+
 use crate::models::{now_ms, Millis};
 use crate::platform::local_db;
 use rusqlite::{params, Connection};
@@ -179,6 +181,7 @@ fn persist_device(conn: &Connection, device: &ShareDevice) -> Result<(), String>
 pub struct ShareDeviceStore {
     conn: Mutex<Option<Connection>>,
     devices: RwLock<Vec<ShareDevice>>,
+    groups: Mutex<groups::Vault>,
 }
 
 impl ShareDeviceStore {
@@ -269,6 +272,7 @@ impl ShareDeviceStore {
             Err(error) => eprintln!("[meridian] warning: {error}"),
         }
         Arc::new(Self {
+            groups: Mutex::new(groups::Vault::open(connection.as_ref())),
             conn: Mutex::new(connection),
             devices: RwLock::new(devices),
         })

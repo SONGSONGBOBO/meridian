@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronRight,
+  Network,
   Clipboard,
   LoaderCircle,
   PanelLeftClose,
@@ -19,6 +20,7 @@ interface TopbarProps {
   onOpenCommand: () => void;
   onOpenClipboard?: () => void;
   activeItem: NavItem;
+  groupServer?: string | null;
   counts: OverviewCounts | undefined;
   activeTaskCount: number;
 }
@@ -29,6 +31,7 @@ export function Topbar({
   onOpenCommand,
   onOpenClipboard,
   activeItem,
+  groupServer,
   counts,
   activeTaskCount,
 }: TopbarProps) {
@@ -67,6 +70,13 @@ export function Topbar({
       </div>
 
       <div className="ml-auto flex items-center gap-1.5">
+        {groupServer && activeItem.id !== 'groups' && (
+          <button type="button" title={groupServer + ' · 切换服务器'} aria-label="切换服务器"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-accent-soft px-2 text-xs text-accent"
+            onClick={() => navigate('/groups')}>
+            <Network size={15} /><span className="hidden max-w-32 truncate lg:inline">{groupServer}</span>
+          </button>
+        )}
         {__DOWNLOADS__ && activeTaskCount > 0 ? (
           <>
             <button
