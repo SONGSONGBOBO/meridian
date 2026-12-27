@@ -28,7 +28,7 @@ fn asset_response(path: &str, is_index: bool) -> Response {
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, mime)
         .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header("referrer-policy", "strict-origin-when-cross-origin");
+        .header("referrer-policy", "no-referrer");
     if is_index {
         builder = builder
             .header(CACHE_CONTROL, "no-cache")

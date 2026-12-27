@@ -149,7 +149,9 @@ export function QuickClipboardDialog({
                 debouncedQ
                   ? '换一个关键词再试。'
                   : localAccess
-                    ? '复制文本或链接后会自动记录在本机剪贴板历史中。'
+                    ? listQ.data?.settings.autoCapture
+                      ? '复制文本或链接后会自动记录在本机剪贴板历史中。'
+                      : '可手动新增记录，或在设置中开启自动记录。'
                     : '主机尚未共享任何剪贴板内容。'
               }
             />

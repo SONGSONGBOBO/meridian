@@ -114,3 +114,26 @@
     scroll-behavior: auto !important;
   }
 }
+
+.app-shell, .reader {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+.app-shell { padding-top: env(safe-area-inset-top); }
+[role=menu] { max-height: var(--radix-dropdown-menu-content-available-height, 80dvh); overflow-y: auto; }
+@media (pointer: coarse), (max-width: 767px) {
+  :is(input, textarea, select):not([type=checkbox],[type=range]) { font-size: 16px; }
+  [role=menuitem], [role=option] { min-height: 44px; }
+  .app-topbar > div:last-child { gap: 0; }
+  .app-topbar > div:last-child > button { min-width: 42px; min-height: 42px; }
+  .app-topbar [aria-label^="打开命令"] { border-color: transparent; background: transparent; justify-content: center; }
+  [role=dialog]:not(.file-preview) { padding-bottom: env(safe-area-inset-bottom); }
+}
+@media (max-width: 767px), (max-height: 500px) {
+  .app-shell main > div { padding: 8px 10px calc(72px + env(safe-area-inset-bottom)); }
+  .app-shell > aside, .app-topbar > button:first-child { display: none; }
+  .app-shell > nav { display: grid; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .app-shell > nav > * { flex-direction: row; justify-content: center; min-height: 44px; gap: 6px; }
+  .app-shell main > div { padding-top: 0; }
+}

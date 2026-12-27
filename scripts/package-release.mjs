@@ -101,6 +101,9 @@ function collect(plan, name, installer) {
     const { features, targets, bundled } = plan;
     fs.writeFileSync(path.join(stage, 'release.json'), JSON.stringify({ name, features, targets, bundledYtDlp: bundled }, null, 2) + '\n');
     writeHashes(stage);
+    if (!windows && plan.targets.includes('portable')) {
+      run('codesign', ['--verify', '--deep', '--strict', path.join(stage, 'Meridian.app')]);
+    }
     archive(stage, stage + '.zip');
     // Finish all fallible build and compression work before replacing this variant.
     if (fs.existsSync(output)) {
@@ -149,11 +152,12 @@ function main(plan) {
     '\n内置 yt-dlp', plan.bundled ? '是' : '否', '\n输出', path.join(dist, name + '.zip'));
   if (plan.dryRun) return;
 
+  fs.mkdirSync(target, { recursive: true });
   const env = { ...process.env, CARGO_TARGET_DIR: target, MERIDIAN_PACKAGE_FEATURES: plan.features.join(',') };
   const flags = cargoFeatures(plan.features);
   const desktop = plan.targets.some(t => t !== 'server');
   if (!plan.skipInstall) run('pnpm', ['install', '--frozen-lockfile'], env);
-  if (plan.bundled && !fs.existsSync(path.join(root, 'resources/bin', tool))) run('pnpm', ['setup:tools'], env);
+  if (plan.bundled) run(process.execPath, ['scripts/setup-tools.mjs', '--verify-only'], env);
   if (!windows && plan.bundled) fs.chmodSync(path.join(root, 'resources/bin', tool), 0o755);
   run('pnpm', ['build:web'], env);
   if (plan.runTests) {
@@ -169,10 +173,19 @@ function main(plan) {
   if (desktop) {
     const { config, bundles } = desktopPlan(plan, windows);
     const configPath = '.scratch/tauri-' + plan.features.join('-') + (plan.bundled ? '-bundled' : '') + '.json';
+    if (!windows && !env.APPLE_SIGNING_IDENTITY) {
+      config.bundle.macOS = { signingIdentity: '-' };
+      console.log('未指定 Developer ID，将生成本机临时签名测试包。');
+    }
     fs.writeFileSync(path.join(root, configPath), JSON.stringify(config));
     const start = Date.now();
     run('pnpm', ['--dir', 'apps/desktop', 'tauri', 'build', '--config', '../../' + configPath,
       ...bundles, '--', '--locked', ...flags], env);
+    if (!windows) {
+      const app = path.join(release, 'bundle/macos/Meridian.app');
+      run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], env);
+      run('lipo', [path.join(app, 'Contents/MacOS/meridian-desktop'), '-verify_arch', arch === 'x64' ? 'x86_64' : arch], env);
+    }
     if (plan.targets.includes('installer')) {
       const dir = path.join(release, 'bundle', windows ? 'nsis' : 'dmg');
       const candidates = fs.readdirSync(dir)
@@ -180,6 +193,7 @@ function main(plan) {
         .map(file => path.join(dir, file)).filter(file => fs.statSync(file).mtimeMs >= start - 1000);
       if (candidates.length !== 1) throw new Error('无法确认本次构建的安装包 ' + dir);
       [installer] = candidates;
+      if (!windows) run('hdiutil', ['verify', installer], env);
     }
   }
   collect(plan, name, installer);

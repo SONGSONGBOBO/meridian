@@ -142,7 +142,19 @@ export async function initRuntime(): Promise<RuntimeBoot> {
   }
   if (!desktop) {
     apiBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
-    const fromQuery = consumeQueryToken();
+    const pair = /^#meridian-pair=([a-f0-9]{64})$/.exec(location.hash);
+    let fromQuery = consumeQueryToken();
+    if (pair) {
+      history.replaceState(null, '', location.pathname);
+      const response = await fetch('/api/pair', {
+        method: 'POST', cache: 'no-store', redirect: 'error',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pair[1] }),
+      });
+      if (!response.ok) throw new Error('pairing_expired');
+      const result = await response.json();
+      if (!/^[a-f0-9]{64}$/.test(result.token)) throw new Error('pairing_expired');
+      fromQuery = { token: result.token, remember: true };
+    }
     if (fromQuery) {
       clearGroupToken();
       token = fromQuery.token;

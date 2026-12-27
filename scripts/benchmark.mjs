@@ -1,5 +1,5 @@
 // Run from the project root with Node 24 after cargo build --release -p meridian-server.
-// Windows. Each run uses new empty folders and a random loopback port. No legacy import.
+// Each run uses new empty folders and a random loopback port. No legacy import.
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -67,9 +67,9 @@ async function scale(){
       const scan=await raw('library/scan','POST')
       assert.equal(scan.data().files,Math.min(n,5000))
       record('manual'+n,{ms:scan.ms,...scan.data()})
-      for(const [key,url] of Object.entries({health:'health',files:'files',page:'files?limit=100',miss:'files/search?q=xxnomatchxx',overview:'library?limit=1',list:'library?limit=24'})){
+      for(const [key,url] of Object.entries({health:'health',files:'files',page:'files?limit=100',bySize:'files?limit=100&sort=size-desc',byType:'files?limit=100&sort=type-desc',miss:'files/search?q=xxnomatchxx',overview:'library?limit=1',list:'library?limit=24'})){
         const pre=await req(url)
-        if(['files','page','overview','list'].includes(key))assert.equal(pre.total,['overview','list'].includes(key)?Math.min(n,5000):n)
+        if(['files','page','bySize','byType','overview','list'].includes(key))assert.equal(pre.total,['overview','list'].includes(key)?Math.min(n,5000):n)
         const samples=[]
         let bytes
         for(let i=0;i<25;i++){
@@ -100,12 +100,22 @@ async function upload(){
   for (const mib of [16,64]){
     await run(make('root'+mib),make('db'+mib),async({raw,pid})=>{
       await delay(1200)
-      const readMemory=()=>JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command','Get-Process -Id '+pid+' | Select-Object WorkingSet64,PeakWorkingSet64 | ConvertTo-Json -Compress'],{windowsHide:true,encoding:'utf8'}))
+      const readMemory=()=>process.platform === 'win32' ? JSON.parse(execFileSync('powershell.exe',['-NoProfile','-Command','Get-Process -Id '+pid+' | Select-Object WorkingSet64,PeakWorkingSet64 | ConvertTo-Json -Compress'],{windowsHide:true,encoding:'utf8'}))
+        : { WorkingSet64: Number(execFileSync('ps',['-o','rss=','-p',String(pid)],{encoding:'utf8'}).trim()) * 1024 }
       const before=readMemory()
-      const r=await raw('files/upload?name=test.bin','POST',Buffer.alloc(mib*1048576,97))
+      // ps only supplies current RSS. Report a sampled maximum and do not
+      // label it as the kernel high water mark used on Windows.
+      let highest = before.WorkingSet64
+      const timer = process.platform === 'win32' ? undefined : setInterval(() => {
+        try { highest = Math.max(highest, readMemory().WorkingSet64) } catch { /* child exited */ }
+      }, 50)
+      const r=await raw('files/upload?name=test.bin','POST',Buffer.alloc(mib*1048576,97)).finally(() => clearInterval(timer))
       assert.equal(r.code,200)
       const after=readMemory()
-      record('upload'+mib,{before,after,ms:r.ms,peakIncreaseMiB:+((after.PeakWorkingSet64-before.PeakWorkingSet64)/1048576).toFixed(2)})
+      const delta = process.platform === 'win32'
+        ? { peakIncreaseMiB: +((after.PeakWorkingSet64-before.PeakWorkingSet64)/1048576).toFixed(2) }
+        : { sampledRssIncreaseMiB: +((Math.max(highest,after.WorkingSet64)-before.WorkingSet64)/1048576).toFixed(2) }
+      record('upload'+mib,{before,after,ms:r.ms,...delta})
     })
   }
 }

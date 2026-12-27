@@ -6,6 +6,8 @@ import {
   RefreshCw,
   Link2,
 } from 'lucide-react';
+import { useOutletContext } from 'react-router-dom';
+import type { SystemInfo } from '../../../lib/types';
 import { toast } from 'sonner';
 import { api } from '../../../lib/api';
 import type { LibraryItem, LibraryLocalFile } from '../../../lib/types';
@@ -60,6 +62,7 @@ export function LibraryDetailSheet({
   onPlayLocalFile,
   onOpenLocalDir,
 }: LibraryDetailSheetProps) {
+  const system = useOutletContext<SystemInfo>();
   if (!item) {
     return (
       <Sheet open={false} onOpenChange={onOpenChange}>
@@ -91,7 +94,7 @@ export function LibraryDetailSheet({
     ? localVideo
       ? api.files.thumbUrl(localVideo.fileRel)
       : item.category === 'image' && fileRel
-        ? api.files.rawUrl(fileRel)
+        ? api.files.imageUrl(fileRel, 480)
         : null
     : localVideo
       ? api.files.thumbUrl(localVideo.fileRel)
@@ -398,7 +401,7 @@ export function LibraryDetailSheet({
                   直接播放
                 </Button>
               ) : null}
-              {__DOWNLOADS__ && (
+              {__DOWNLOADS__ && system.permissions?.downloads !== false && (
                 <>
                   <Button
                     variant={playableFile ? 'secondary' : 'primary'}

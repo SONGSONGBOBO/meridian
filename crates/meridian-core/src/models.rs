@@ -160,6 +160,8 @@ pub fn now_ms() -> Millis {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInfo {
+    #[serde(default)]
+    pub probe: String,
     pub name: String,
     pub available: bool,
     pub path: Option<String>,
@@ -205,6 +207,8 @@ pub struct ServerMeta {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
+    pub max_upload_bytes: usize,
+    pub image_thumbnails: bool,
     pub workspace_id: String,
     #[serde(default)]
     pub permissions: Option<crate::platform::share::DevicePermissions>,

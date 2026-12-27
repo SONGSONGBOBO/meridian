@@ -1,0 +1,87 @@
+.file-workspace { container: files / inline-size; }
+.file-open { display: flex; width: 100%; }
+.file-open > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.file-filters { display: contents; }
+.compact-only { display: none; }
+.file-toolbar nav { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.file-toolbar nav > span { flex-shrink: 0; }
+.file-toolbar nav button { white-space: nowrap; }
+.file-actions > button[aria-haspopup] { color: var(--foreground); }
+.file-preview { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.file-tabs { position: sticky; }
+
+/* Break on available panel space so a Mac split window behaves like a phone. */
+@container files (max-width: 930px) {
+  .file-workspace > header { display: none; }
+  .compact-only { display: inline-flex; }
+  .file-controls { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; padding-inline: 4px; }
+  .file-controls button, .file-toolbar > div > button, .file-toolbar [role=group] button,
+  .file-tabs > button, .file-actions > button { min-width: 44px; min-height: 44px; }
+  .file-toolbar { padding: 6px 10px 9px; }
+  .file-toolbar > div { margin-bottom: 0; column-gap: 5px; }
+  .file-toolbar > div + div { margin-top: 6px; }
+  .file-toolbar nav button { min-height: 44px; }
+  .file-toolbar [role=group] { padding: 0; gap: 0; }
+  .file-toolbar form { flex: 1 1 0%; max-width: none; }
+  .file-toolbar form input { height: 42px; font-size: 16px; padding-right: 36px; }
+  .file-toolbar form button { width: 40px; height: 40px; right: 1px; }
+  .file-filters { display: none; }
+  .file-filters.is-open { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; width: 100%; }
+  .file-filters.is-open button { width: 100%; max-width: none; min-height: 44px; }
+  .file-tabs { padding: 0 4px; align-items: center; }
+  .file-tabs > button { margin-bottom: 0; }
+  .file-tabs [role=tablist] > div { height: 44px; }
+  .file-tabs [role=tablist] button:not([role=tab]) { width: 36px; height: 40px; }
+  .file-actions > button:not([aria-haspopup]) { display: none; }
+  .file-actions > button[aria-haspopup] { border-radius: 50%; }
+  .file-workspace [role=table] > [role=row]:first-child { display: none; }
+  .file-entry {
+    position: relative;
+    grid-template-columns: minmax(0,1fr) 44px;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 5px 8px 12px;
+  }
+  .file-entry > [role=cell]:nth-child(2), .file-entry > [role=cell]:nth-child(3), .file-subline.simple { display: none; }
+  .file-meta { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin-top: 2px; font-size: 12px; }
+  .file-entry img { width: 48px; height: 40px; margin: 0; }
+  .file-open { font-size: 15px; }
+  .file-open::after { position: absolute; content: ""; inset: 0 52px 0 0; }
+  .file-subline button { position: relative; z-index: 1; }
+  .file-workspace [role=listitem] .file-actions { margin: -10px -8px -10px -6px; }
+  .file-workspace [role=listitem] .file-actions > button { min-height: 40px; }
+  .file-workspace [aria-label="文件分页"] button { min-height: 44px; }
+}
+
+@media (max-width: 760px), (max-height: 500px) {
+  .preview-toolbar { position: relative; padding: 6px 8px; gap: 4px; }
+  .preview-toolbar > div:first-child { min-height: 36px; margin-right: 44px; }
+  .preview-toolbar button[aria-label^="关闭预览"] { position: absolute; right: 6px; top: 2px; }
+  .preview-toolbar button[aria-label^="关闭预览"] svg { width: 21px; height: 21px; }
+  .preview-toolbar > div:first-child { padding: 2px 6px; }
+  .preview-toolbar > div:first-child > div { flex: 1; }
+  .preview-toolbar > div:first-child p, .preview-direction, .preview-toolbar [role=separator] { display: none; }
+  .preview-toolbar > div:last-child, .preview-toolbar [role=group] { gap: 0; margin-right: 0; }
+  .preview-toolbar > div:last-child { justify-content: space-between; }
+  .preview-toolbar [role=group] span { min-width: 0; padding: 0; white-space: nowrap; }
+  .preview-toolbar [role=group] > span { padding: 0 5px; }
+  .preview-toolbar button { height: 44px; min-width: 44px; padding-inline: 6px; }
+  .preview-toolbar button svg { width: 18px; height: 18px; }
+  .preview-toolbar button[aria-label="下载文件"] span { display: none; }
+  .file-preview > div:last-child { padding: 6px; }
+}
+@media (max-width: 359px) {
+  .preview-toolbar [role=group] span { display: none; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .file-workspace .file-controls { position: absolute; right: 0; top: 0; margin: 0; width: 100px; z-index: 21; }
+  .file-workspace .file-controls > span { display: none; }
+  .file-tabs { padding-right: 102px; }
+  .preview-toolbar > div:last-child { margin-right: 45px; }
+  .preview-toolbar button[aria-label^="关闭预览"] { top: 6px; }
+  .preview-toolbar > div:first-child { margin-right: 0; }
+  .file-toolbar { display: flex; align-items: center; gap: 6px; }
+  .file-toolbar > div { flex: 1; min-width: 0; }
+  .file-toolbar > div + div { margin-top: 0; }
+  .file-tabs { position: static; }
+}

@@ -141,9 +141,8 @@ pub fn file_kind_from_name(name: &str) -> String {
         .unwrap_or("")
         .to_ascii_lowercase();
     let kind = match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "avif" | "ico" | "tif" | "tiff" => {
-            "image"
-        }
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "avif" | "heic" | "heif" | "ico"
+        | "tif" | "tiff" => "image",
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "flv" | "wmv" | "ts" | "m2ts" | "mpg"
         | "mpeg" | "3gp" | "ogv" => "video",
         "mp3" | "m4a" | "aac" | "flac" | "wav" | "ogg" | "opus" | "wma" | "aiff" | "aif" => "audio",
@@ -196,6 +195,8 @@ pub fn content_type_for(kind: &str, name: &str) -> &'static str {
             "webp" => "image/webp",
             "bmp" => "image/bmp",
             "avif" => "image/avif",
+            "heic" => "image/heic",
+            "heif" => "image/heif",
             "ico" => "image/x-icon",
             "tif" | "tiff" => "image/tiff",
             _ => "application/octet-stream",
@@ -447,5 +448,18 @@ mod tests {
         let outside = outside_dir.path().join("out.txt");
         std::fs::write(&outside, b"x").unwrap();
         assert!(rel_from_final_path(&root, &outside).is_none());
+    }
+
+    #[test]
+    fn apple_photo_kinds_preserve_the_correct_mime_type() {
+        for (name, mime) in [
+            ("IMG.HEIC", "image/heic"),
+            ("IMG.heif", "image/heif"),
+            ("IMG.MOV", "video/quicktime"),
+        ] {
+            let kind = file_kind_from_name(name);
+            assert!(is_previewable(&kind));
+            assert_eq!(content_type_for(&kind, name), mime);
+        }
     }
 }

@@ -30,7 +30,8 @@ import type {
   LibraryItem,
   LibraryLocalFile,
 } from '../../../lib/types';
-import { cn, copyText, formatRelative } from '../../../lib/utils';
+import { useFileShare } from '../files/ShareFile';
+import { cn, formatRelative } from '../../../lib/utils';
 import { useDebouncedValue } from '../../../hooks/useNow';
 import { PageHeader } from '../../../components/ui/page-header';
 import { Button } from '../../../components/ui/button';
@@ -438,13 +439,7 @@ export default function LibraryPage() {
     link.remove();
   };
 
-  const copyPreviewLink = (entry: FileEntry) => {
-    const url = api.files.absoluteRawUrl(entry.path);
-    void copyText(url).then((ok) => {
-      if (ok) toast.success('已复制文件链接', { description: url });
-      else toast.error('复制失败，请检查浏览器剪贴板权限');
-    });
-  };
+  const { share: copyPreviewLink, dialog: shareDialog } = useFileShare(system);
 
   const openLocalDir = (file: LibraryLocalFile) => {
     setSelected(null);
@@ -604,7 +599,7 @@ export default function LibraryPage() {
                         {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
                         扫描目录
                       </Button>
-                      {__DOWNLOADS__ && (
+                      {__DOWNLOADS__ && system.permissions?.downloads !== false && (
                         <Button variant="secondary" size="sm" onClick={() => navigate('/downloads')}>
                           去解析链接
                         </Button>
@@ -750,7 +745,7 @@ export default function LibraryPage() {
                       <Button variant="secondary" size="sm" onClick={backToCategories}>
                         返回分类
                       </Button>
-                      {__DOWNLOADS__ && (activeCategory === 'video' || isAllView) && (
+                      {__DOWNLOADS__ && system.permissions?.downloads !== false && (activeCategory === 'video' || isAllView) && (
                         <Button
                           variant="primary"
                           size="sm"
@@ -837,13 +832,14 @@ export default function LibraryPage() {
         onNext={() => switchPreviewPair(nextPair)}
         onClose={closePreview}
         onDownload={downloadPreview}
-        onEditTags={(entry) => setTagEntry(entry)}
+        onEditTags={system.permissions?.write === false ? undefined : setTagEntry}
         onCopyLink={copyPreviewLink}
         onOpenDetails={openDetailsFromPreview}
       />
+      {shareDialog}
       <TagDialog
         entry={tagEntry}
-        open={Boolean(tagEntry)}
+        open={Boolean(tagEntry) && system.permissions?.write !== false}
         onOpenChange={(open) => {
           if (!open) setTagEntry(null);
         }}

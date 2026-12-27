@@ -200,7 +200,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
   useEffect(() => {
     if (!desktop) return;
     let alive = true;
-    void import('@tauri-apps/api/core')
+    const refreshAddresses = () => void import('@tauri-apps/api/core')
       .then(({ invoke }) => invoke<NetworkShareState>('get_network_share_state'))
       .then((next) => {
         if (alive) setShareState(next);
@@ -210,8 +210,13 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
         const message = typeof error === 'string' ? error : '无法读取状态';
         toast.error('读取网络共享状态失败', { description: message });
       });
+    refreshAddresses();
+    window.addEventListener('online', refreshAddresses);
+    window.addEventListener('focus', refreshAddresses);
     return () => {
       alive = false;
+      window.removeEventListener('online', refreshAddresses);
+      window.removeEventListener('focus', refreshAddresses);
     };
   }, [desktop]);
 
@@ -540,8 +545,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
-                            同一局域网设备需使用「授权设备」中为它单独生成的令牌（或扫描该设备的二维码）才能访问；支持刷新令牌和单独吊销。请只在可信网络中使用，首次开启时
-                            Windows 防火墙可能询问，请允许专用网络访问。
+                            同一局域网设备需使用「授权设备」中为它单独生成的令牌（或扫描该设备的二维码）才能访问；支持刷新令牌和单独吊销。只在可信网络中使用。Mac 和手机需要互相可达，若系统询问，请确认局域网访问权限。
                           </p>
                         </div>
                       ) : (
@@ -558,8 +562,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                           </Button>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
                             开启后监听 <code className="font-mono">0.0.0.0:{shareState.port}</code>
-                            ，同一局域网设备可通过上方端口访问（需要访问令牌）。首次开启时 Windows
-                            防火墙可能询问，请允许专用网络访问；切换共享目录时会自动保持开启。
+                            ，同一局域网设备可通过上方端口访问（需要访问令牌）。请只在可信网络中使用。切换共享目录时会保持开启。
                           </p>
                         </div>
                       )}

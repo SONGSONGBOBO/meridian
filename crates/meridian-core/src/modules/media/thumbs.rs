@@ -65,7 +65,10 @@ async fn write_cache_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(),
     ));
     tokio::fs::write(&temp, bytes).await?;
     match tokio::fs::rename(&temp, path).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            schedule_trim(dir);
+            Ok(())
+        }
         Err(error) => {
             let _ = tokio::fs::remove_file(&temp).await;
             Err(error)
@@ -97,6 +100,75 @@ fn referer_candidates(webpage_url: &str, thumbnail_url: &str) -> Vec<String> {
     out
 }
 
+// Fixed stripes bound memory even if clients request many different files.
+// Identical misses serialize before taking a decode slot.
+fn cache_lock(key: &str) -> &'static tokio::sync::Mutex<()> {
+    static LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
+    &LOCKS[usize::from_str_radix(&key[..2], 16).unwrap_or_default() % LOCKS.len()]
+}
+
+#[cfg(target_os = "macos")]
+fn image_thumbnail(path: &Path, edge: u32) -> Result<Vec<u8>, CoreError> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    extern "C" {
+        fn meridian_thumbnail(
+            path: *const std::ffi::c_char,
+            edge: u32,
+            out: *mut u8,
+            capacity: usize,
+        ) -> usize;
+    }
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| CoreError::bad_request("无效图片路径"))?;
+    let mut bytes = vec![0; (edge as usize).pow(2) * 4 + 65536];
+    // SAFETY: path is a live NUL-terminated string, out is writable for
+    // capacity bytes and the synchronous bridge retains neither pointer.
+    let len = unsafe { meridian_thumbnail(path.as_ptr(), edge, bytes.as_mut_ptr(), bytes.len()) };
+    if len == 0 || len > bytes.len() {
+        return Err(CoreError::bad_request("无法解码图片或图片尺寸过大"));
+    }
+    bytes.truncate(len);
+    Ok(bytes)
+}
+
+fn schedule_trim(dir: &Path) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WRITES: AtomicUsize = AtomicUsize::new(0);
+    if !WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
+        return;
+    }
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut items = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                if !(name.starts_with("file-") || name.starts_with("media-")) {
+                    return None;
+                }
+                let meta = entry.metadata().ok()?;
+                Some((meta.modified().ok()?, meta.len(), entry.path()))
+            })
+            .collect::<Vec<_>>();
+        let mut total: u64 = items.iter().map(|x| x.1).sum();
+        if total > 512 * 1024 * 1024 {
+            items.sort_unstable_by_key(|x| x.0);
+            for (_, size, path) in items {
+                if total <= 448 * 1024 * 1024 {
+                    break;
+                }
+                if std::fs::remove_file(path).is_ok() {
+                    total -= size;
+                }
+            }
+        }
+    });
+}
+
 impl AppService {
     fn thumb_cache_dir(&self) -> PathBuf {
         self.inner.config.data_dir.join("thumb-cache")
@@ -113,25 +185,39 @@ impl AppService {
         scope: AccessScope,
         rel: &str,
     ) -> Result<(Vec<u8>, String), CoreError> {
-        let (norm, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
-        let _ = norm;
+        self.thumbnail_for_size(scope, rel, 480).await
+    }
+
+    pub async fn thumbnail_for_size(
+        &self,
+        scope: AccessScope,
+        rel: &str,
+        requested: u32,
+    ) -> Result<(Vec<u8>, String), CoreError> {
+        let (_, canonical) = self.resolve_file_for_read_scoped(scope, rel).await?;
         let name = canonical
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("");
-        if file_kind_from_name(name) != "video" {
-            return Err(CoreError::bad_request("只能为视频文件生成预览图"));
-        }
+        let edge = match file_kind_from_name(name).as_str() {
+            "video" => 0,
+            "image" if cfg!(target_os = "macos") => match requested {
+                0..=192 => 192,
+                193..=480 => 480,
+                _ => 1600,
+            },
+            _ => return Err(CoreError::bad_request("此文件不支持缩略图")),
+        };
         let metadata = tokio::fs::metadata(&canonical).await?;
         let modified = metadata
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as i64)
+            .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let canonical_key = crate::platform::settings::display_path(&canonical).to_lowercase();
+        let canonical_key = crate::platform::settings::display_path(&canonical);
         let key = sha256_hex(&format!(
-            "file\u{1f}{}\u{1f}{}\u{1f}{}",
+            "file-v2-{edge}\u{1f}{}\u{1f}{}\u{1f}{}",
             canonical_key,
             metadata.len(),
             modified
@@ -141,10 +227,7 @@ impl AppService {
         if let Some(bytes) = read_cached(&cache_path).await {
             return Ok((bytes, "image/jpeg".to_string()));
         }
-        let ffmpeg = self.ffmpeg().ok_or_else(|| {
-            CoreError::ToolUnavailable("未找到 ffmpeg，无法生成视频预览图".to_string())
-        })?;
-
+        let _lock = cache_lock(&key).lock().await;
         let _permit = thumb_semaphore()
             .acquire()
             .await
@@ -152,6 +235,21 @@ impl AppService {
         if let Some(bytes) = read_cached(&cache_path).await {
             return Ok((bytes, "image/jpeg".to_string()));
         }
+        #[cfg(target_os = "macos")]
+        if edge != 0 {
+            let bytes = tokio::task::spawn_blocking(move || {
+                // Hold the permit through decode even when the browser cancels.
+                let _permit = _permit;
+                image_thumbnail(&canonical, edge)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+            let _ = write_cache_atomic(&cache_dir, &cache_path, &bytes).await;
+            return Ok((bytes, "image/jpeg".into()));
+        }
+        let ffmpeg = self.ffmpeg().ok_or_else(|| {
+            CoreError::ToolUnavailable("未找到 ffmpeg，无法生成视频预览图".to_string())
+        })?;
         let bytes = extract_video_frame(&canonical, &ffmpeg, Duration::from_secs(20))
             .await
             .map_err(|error| match error {

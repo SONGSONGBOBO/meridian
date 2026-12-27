@@ -21,6 +21,13 @@ import { Card } from '../../components/ui/card';
 import { IconButton } from '../../components/ui/icon-button';
 import { StatusPill } from '../../components/ui/status-pill';
 
+function probeLabel(tool: ToolInfo) {
+  if (tool.probe === 'timeout') return '检测超时，可重试';
+  if (tool.probe === 'failed') return '执行失败，请检查权限';
+  if (tool.probe === 'checking') return '后台检测中';
+  return tool.available ? tool.version || '已就绪' : '未找到';
+}
+
 type ToolKey = 'ytDlp' | 'ffmpeg' | 'ffprobe' | 'lux' | 'youGet';
 type InstallTarget = 'yt-dlp' | 'ffmpeg';
 
@@ -94,7 +101,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
       ).map((row) => row.label);
       const versionSummary = TOOL_ROWS.map((row) => {
         const tool = info[row.key] as ToolInfo;
-        return `${row.label} ${tool.available ? tool.version || '版本未知' : '未找到'}`;
+        return `${row.label} ${probeLabel(tool)}`;
       }).join(' · ');
       if (missing.length === 0) {
         toast.success('三方工具版本检测完成', { description: versionSummary });
@@ -154,9 +161,10 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
   const missing = rows
     .filter((item) => !item.optional && !item.tool.available)
     .map((item) => item.label);
+  const windows = system.os === 'windows';
   const missingTargets: InstallTarget[] = [];
   if (!tools.ytDlp.available) missingTargets.push('yt-dlp');
-  if (!tools.ffmpeg.available || !tools.ffprobe.available) missingTargets.push('ffmpeg');
+  if (windows && (!tools.ffmpeg.available || !tools.ffprobe.available)) missingTargets.push('ffmpeg');
 
   const installMissing = async () => {
     if (installing || detecting || missingTargets.length === 0) return;
@@ -239,7 +247,8 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
           {rows.map((item) => {
             const rowInstalling =
               item.installTarget !== undefined && installing === item.installTarget;
-            const showInstall = !item.tool.available && item.installTarget !== undefined;
+            const showInstall = system.localAccess && !item.tool.available && item.installTarget !== undefined &&
+              (windows || item.installTarget !== 'ffmpeg');
             const ffmpegAlsoMissing = !tools.ffmpeg.available;
             const ffprobeAlsoMissing = !tools.ffprobe.available;
             const installLabel =
@@ -267,7 +276,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                     tone={item.tool.available ? 'success' : item.optional ? 'neutral' : 'warning'}
                     dot
                   >
-                    {item.tool.available ? '就绪' : item.optional ? '可选' : '未找到'}
+                    {item.tool.probe === 'ready' ? '就绪' : item.tool.available ? '已发现' : item.tool.probe === 'failed' ? '执行失败' : item.optional ? '可选' : '未找到'}
                   </StatusPill>
                 </div>
                 <div className="min-w-0 flex-1 space-y-1">
@@ -279,7 +288,7 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                       </span>
                     ) : item.tool.available ? (
                       <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
-                        版本未知
+                        {probeLabel(item.tool)}
                       </span>
                     ) : null}
                   </div>
@@ -296,6 +305,10 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
                         <Copy size={13} aria-hidden="true" />
                       </IconButton>
                     </div>
+                  ) : !system.localAccess ? (
+                    <p className="text-[11px] text-muted-foreground">在主机上管理工具与路径。</p>
+                  ) : !windows && item.installTarget === 'ffmpeg' ? (
+                    <p className="text-[11px] text-muted-foreground">请在主机安装 ffmpeg 和 ffprobe 后重新检测。</p>
                   ) : duplicateBundleAction ? (
                     <p className="text-[11px] text-muted-foreground">
                       未找到可执行文件；将与 ffmpeg 一起从同一个压缩包下载并安装。
@@ -405,6 +418,10 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
             <TriangleAlert size={15} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
             <div>
               <strong className="font-medium text-foreground">缺少：{missing.join('、')}。</strong>{' '}
+              {!system.localAccess ? '请在主机上检查或安装所需的媒体工具。' :
+                system.os === 'macos' ? (
+                  <>可在上方下载 yt-dlp。安装 ffmpeg 和 ffprobe 可在终端运行 <code>brew install ffmpeg</code>，完成后点击检测。</>
+                ) : <>
               点击「下载缺失工具」或对应行的下载按钮会自动安装到{' '}
               <code className="rounded-sm bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
                 &lt;data-dir&gt;/tools/bin
@@ -416,14 +433,14 @@ export function ToolsSection({ system }: { system: SystemInfo }) {
               指定下载地址）。也可通过启动参数{' '}
               <code className="font-mono">--yt-dlp / --ffmpeg / --ffprobe</code>{' '}
               或环境变量指定已有路径后点击「检测三方工具版本」。其中 ffprobe 随 ffmpeg 一起安装；
-              非 Windows 平台的 ffmpeg 请使用系统包管理器安装。
+              非 Windows 平台的 ffmpeg 请使用系统包管理器安装。</>}
             </div>
           </div>
         ) : (
           <div className="mx-4 mb-4 flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-[11px] leading-relaxed text-muted-foreground">
             <Wrench size={14} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <div>
-              三项必需第三方工具均已就绪并可执行；若安装了 lux / you-get，会自动作为解析回退引擎。若更换了工具路径，可点击「检测三方工具版本」立即刷新状态。
+              已发现所需工具，请查看上方版本和检测结果。若更换了工具路径，可重新检测。
             </div>
           </div>
         )}

@@ -43,7 +43,7 @@ export function Topbar({
   const downloading = (counts?.activeDownloads ?? 0) + (counts?.queuedDownloads ?? 0);
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-4">
+    <header className="app-topbar flex h-12 shrink-0 items-center gap-2 border-b border-border bg-card px-3 sm:px-4">
       <IconButton
         label={collapsed ? '展开侧边栏' : '折叠侧边栏'}
         size="sm"

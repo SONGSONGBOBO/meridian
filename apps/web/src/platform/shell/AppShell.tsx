@@ -5,7 +5,7 @@ import { api, request } from '../../lib/api';
 import { isDesktop, rememberGroupHome } from '../../lib/runtime';
 import type { SystemInfo } from '../../lib/types';
 import { usePreferences } from '../../lib/store';
-import { useServerEvents } from '../../hooks/useServerEvents';
+import { ServerEventsContext, useServerEvents } from '../../hooks/useServerEvents';
 import { useDownloadDefaultsSync } from '../../modules/media-vault/hooks';
 import { findNavItem } from '../registry';
 import { Sidebar } from './Sidebar';
@@ -43,12 +43,12 @@ export function AppShell({ system }: { system: SystemInfo }) {
 
   const overviewQ = useQuery({
     queryKey: ['overview'],
-    enabled: __DOWNLOADS__,
+    enabled: __DOWNLOADS__ && system.permissions?.downloads !== false,
     queryFn: api.overview,
-    refetchInterval: 8000,
+    refetchInterval: sseStatus === 'online' ? 60_000 : 10_000,
     staleTime: 1500,
   });
-  const counts = overviewQ.data?.counts;
+  const counts = system.permissions?.downloads === false ? undefined : overviewQ.data?.counts;
   const pendingCount =
     (counts?.parsing ?? 0) +
     (counts?.queuedParse ?? 0) +
@@ -78,38 +78,41 @@ export function AppShell({ system }: { system: SystemInfo }) {
   }, [location.pathname]);
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-background text-foreground">
-      <Sidebar
-        collapsed={collapsed}
-        sseStatus={sseStatus}
-        pendingBadge={badge}
-        runningCount={runningCount}
-      />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar
+    <ServerEventsContext.Provider value={sseStatus}>
+      <div className="app-shell flex h-dvh overflow-hidden bg-background text-foreground">
+        <Sidebar
+          permissions={system.permissions}
           collapsed={collapsed}
-          onToggleSidebar={toggleSidebar}
-          onOpenCommand={() => setCommandOpen(true)}
-          onOpenClipboard={system.permissions?.clipboard === false ? undefined : () => setClipboardOpen(true)}
-          groupServer={membership}
-          activeItem={activeItem}
-          counts={counts}
-          activeTaskCount={runningCount}
+          sseStatus={sseStatus}
+          pendingBadge={badge}
+          runningCount={runningCount}
         />
-        <main className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 sm:pb-6 lg:p-6">
-            {system.permissions && ((location.pathname === '/clipboard' && !system.permissions.clipboard) ||
-              (location.pathname === '/downloads' && !system.permissions.downloads)) ? (
-              <p role="status" className="py-8 text-sm text-muted-foreground">当前设备没有此项权限。请在主机的授权设备设置中开启。</p>
-            ) : <Outlet context={system} />}
-          </div>
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <Topbar
+            collapsed={collapsed}
+            onToggleSidebar={toggleSidebar}
+            onOpenCommand={() => setCommandOpen(true)}
+            onOpenClipboard={system.permissions?.clipboard === false ? undefined : () => setClipboardOpen(true)}
+            groupServer={membership}
+            activeItem={activeItem}
+            counts={counts}
+            activeTaskCount={runningCount}
+          />
+          <main className="min-h-0 flex-1 overflow-y-auto">
+            <div className="mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 sm:pb-6 lg:p-6">
+              {system.permissions && ((location.pathname === '/clipboard' && !system.permissions.clipboard) ||
+                (location.pathname === '/downloads' && !system.permissions.downloads)) ? (
+                <p role="status" className="py-8 text-sm text-muted-foreground">当前设备没有此项权限。请在主机的授权设备设置中开启。</p>
+              ) : <Outlet context={system} />}
+            </div>
+          </main>
+        </div>
+        <MobileNav badge={badge} permissions={system.permissions} />
+        <Suspense fallback={null}>
+          {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
+          {QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
+        </Suspense>
       </div>
-      <MobileNav badge={badge} permissions={system.permissions} />
-      <Suspense fallback={null}>
-        {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
-        {QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
-      </Suspense>
-    </div>
+    </ServerEventsContext.Provider>
   );
 }

@@ -12,6 +12,9 @@ library = ["dep:reqwest"]
 clipboard = []
 books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

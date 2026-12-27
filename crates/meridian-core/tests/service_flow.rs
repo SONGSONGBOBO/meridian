@@ -1837,6 +1837,12 @@ async fn file_management_crud_and_library_directory_scan_are_scoped_and_safe() {
         )
         .await
         .unwrap();
+    // The default macOS temporary directory uses /var, an alias of /private/var.
+    #[cfg(unix)]
+    let abs_path = std::fs::canonicalize(&abs_path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(abs_written.path, abs_path.replace('\\', "/"));
     assert!(root.join("Media/abs.txt").is_file());
 
@@ -2472,4 +2478,42 @@ async fn clipboard_network_default_preserves_private_captures_and_explicit_opt_o
     assert_eq!(visible.total, 1);
     assert_eq!(visible.items[0].text, "shared");
     next.shutdown().await;
+}
+
+#[tokio::test]
+async fn mac_capture_is_opt_in_and_skips_meridian_credentials() {
+    let temp = TempDir::new().unwrap();
+    let mut config = base_config(&temp, 0, 0);
+    config.capture_by_default = false;
+    let service = AppService::new(config).await.unwrap();
+    assert!(!service.clipboard_auto_capture_enabled().await);
+    service
+        .update_clipboard_settings(
+            AccessScope::Local,
+            ClipboardSettingsPatch {
+                auto_capture: Some(true),
+                share_captures: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    for s in [
+        "https://example.invalid/#meridian-pair=code",
+        "http://example.invalid/s/mf1.code",
+        "mg1.peer.grant",
+        "http://example.invalid/?token=abc",
+        &"a".repeat(64),
+    ] {
+        assert!(service.capture_clipboard_local(s).await.unwrap().is_none());
+    }
+    assert!(
+        service
+            .capture_clipboard_local("hello")
+            .await
+            .unwrap()
+            .unwrap()
+            .shared
+    );
+    service.shutdown().await;
 }

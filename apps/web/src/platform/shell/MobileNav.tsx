@@ -27,7 +27,7 @@ export function MobileNav({
   const moreActive = more.some((item) => isNavActive(item, location.pathname));
   useEffect(() => setOpen(false), [location.pathname]);
   useEffect(() => {
-    const desktop = window.matchMedia('(min-width: 768px)');
+    const desktop = window.matchMedia('(min-width: 768px) and (min-height: 501px)');
     const close = () => {
       if (desktop.matches) setOpen(false);
     };

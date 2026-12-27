@@ -1,0 +1,70 @@
+--- a/scripts/package-release-macos.sh
++++ b/scripts/package-release-macos.sh
+@@ -69,13 +69,6 @@
+
+ cd "$REPO_ROOT"
+
+-if [ "$RUN_TESTS" -eq 1 ]; then
+-  echo ""
+-  echo "==> 运行 Rust 测试"
+-  cargo test --workspace --exclude meridian-desktop
+-  cargo test -p meridian-desktop
+-fi
+-
+ if [ "$SKIP_INSTALL" -eq 0 ]; then
+   echo ""
+   echo "==> 安装前端依赖（pnpm install --frozen-lockfile）"
+@@ -86,7 +79,8 @@
+ echo "==> 构建前端（typecheck + vite build）"
+ pnpm build:web
+
+-if [ "$SKIP_DESKTOP" -eq 0 ]; then
++# Tauri validates the resource even when compiling the desktop test binary.
++if [ "$SKIP_DESKTOP" -eq 0 ] || [ "$RUN_TESTS" -eq 1 ]; then
+   YTDLP="$REPO_ROOT/resources/bin/yt-dlp"
+   if [ ! -f "$YTDLP" ]; then
+     echo ""
+@@ -96,11 +90,18 @@
+   chmod +x "$YTDLP" 2>/dev/null || true
+ fi
+
++if [ "$RUN_TESTS" -eq 1 ]; then
++  echo ""
++  echo "==> 运行 Rust 测试"
++  cargo test --locked --workspace --exclude meridian-desktop
++  cargo test --locked -p meridian-desktop
++fi
++
+ SERVER_BIN="$REPO_ROOT/target/release/meridian-server"
+ if [ "$SKIP_SERVER" -eq 0 ]; then
+   echo ""
+   echo "==> 构建服务端 release（meridian-server）"
+-  cargo build --release -p meridian-server
++  cargo build --locked --release -p meridian-server
+   if [ ! -f "$SERVER_BIN" ]; then
+     echo "找不到服务端 release 产物：$SERVER_BIN" >&2
+     exit 1
+@@ -207,7 +208,7 @@
+ echo ""
+ echo "打包完成："
+ echo "  目录：$STAGE_DIR"
+-echo "  压缩包：$ZIP_PATH（${SIZE_MB} MiB）"
++echo "  压缩包：${ZIP_PATH}（${SIZE_MB} MiB）"
+ if [ -d "$STAGE_DIR/Meridian.app" ]; then
+   echo "  - Meridian.app"
+ fi
+--- a/crates/meridian-core/tests/service_flow.rs
++++ b/crates/meridian-core/tests/service_flow.rs
+@@ -1828,5 +1828,12 @@
+         )
+         .await
+         .unwrap();
++    // macOS can expose a symlinked temporary directory (/var -> /private/var).
++    // Absolute paths in the response use the resolved parent directory.
++    #[cfg(unix)]
++    let abs_path = std::fs::canonicalize(&abs_path)
++        .unwrap()
++        .to_string_lossy()
++        .into_owned();
+     assert_eq!(abs_written.path, abs_path.replace('\\', "/"));
+     assert!(root.join("Media/abs.txt").is_file());

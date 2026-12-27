@@ -187,6 +187,20 @@ impl AppService {
         Ok(result)
     }
 
+    /// Translate a desktop alias, then confirm that the LAN scope resolves the same file.
+    pub async fn resolve_share_file(&self, path: &str) -> Result<(String, PathBuf), CoreError> {
+        let (_, canonical) = self
+            .resolve_file_for_read_scoped(AccessScope::Local, path)
+            .await?;
+        let logical = access::managed_path(&self.access_context(AccessScope::Remote), &canonical)
+            .ok_or_else(|| CoreError::forbidden("文件不在共享目录内"))?;
+        let remote = self.resolve_file_for_read(&logical).await?;
+        if remote.1 != canonical {
+            return Err(CoreError::forbidden("共享路径不一致"));
+        }
+        Ok(remote)
+    }
+
     /// Resolve a downloadable/previewable regular file inside root.
     pub async fn resolve_file_for_read(&self, rel: &str) -> Result<(String, PathBuf), CoreError> {
         self.resolve_file_for_read_scoped(AccessScope::Remote, rel)

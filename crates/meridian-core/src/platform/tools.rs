@@ -403,7 +403,23 @@ pub fn yt_dlp_download_url() -> String {
     if let Some(url) = env_override_url("MERIDIAN_YTDLP_DOWNLOAD_URL") {
         return url;
     }
-    let asset = if cfg!(windows) {
+    let asset = yt_dlp_asset();
+    format!(
+        "https://github.com/yt-dlp/yt-dlp/releases/download/{}/{asset}",
+        release_info()["version"].as_str().expect("pinned release")
+    )
+}
+
+fn release_info() -> &'static Value {
+    static RELEASE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    RELEASE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../../scripts/yt-dlp.json"))
+            .expect("valid release manifest")
+    })
+}
+
+fn yt_dlp_asset() -> &'static str {
+    if cfg!(windows) {
         "yt-dlp.exe"
     } else if cfg!(target_os = "macos") {
         "yt-dlp_macos"
@@ -411,8 +427,7 @@ pub fn yt_dlp_download_url() -> String {
         "yt-dlp_linux_aarch64"
     } else {
         "yt-dlp_linux"
-    };
-    format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{asset}")
+    }
 }
 
 pub fn ffmpeg_download_url() -> Result<String, String> {
@@ -568,6 +583,12 @@ pub async fn install_managed_tool(data_dir: &Path, tool: &str) -> Result<Vec<Pat
             let url = yt_dlp_download_url();
             let bytes = download_http_bytes(&url, "yt-dlp").await?;
             ensure_not_html(&bytes, "yt-dlp")?;
+            if env_override_url("MERIDIAN_YTDLP_DOWNLOAD_URL").is_none() {
+                use sha2::{Digest, Sha256};
+                if release_info()["assets"][yt_dlp_asset()] != hex::encode(Sha256::digest(&bytes)) {
+                    return Err("yt-dlp 版本校验失败，已保留原有工具".into());
+                }
+            }
             if bytes.len() < 1024 {
                 return Err("下载到的 yt-dlp 文件过小".to_string());
             }
@@ -590,24 +611,101 @@ pub async fn install_managed_tool(data_dir: &Path, tool: &str) -> Result<Vec<Pat
     }
 }
 
-async fn command_version(path: &Path, args: &[&str]) -> Option<String> {
+#[derive(Clone)]
+struct Probe {
+    state: &'static str,
+    version: Option<String>,
+}
+
+async fn command_version(
+    name: &'static str,
+    path: &Option<PathBuf>,
+    arg: &'static str,
+) -> ToolInfo {
+    type Fingerprint = (PathBuf, u64, std::time::SystemTime);
+    type Cache = tokio::sync::Mutex<HashMap<&'static str, (Fingerprint, Probe)>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let Some(file) = path else {
+        return ToolInfo {
+            name: name.into(),
+            probe: "missing".into(),
+            ..Default::default()
+        };
+    };
+    let stamp = tokio::fs::metadata(file)
+        .await
+        .ok()
+        .and_then(|m| Some((file.clone(), m.len(), m.modified().ok()?)));
+    // A manual refresh during the launch probe must not start a second
+    // copy of the same external tool. Different tools still run concurrently.
+    type Gates = std::sync::Mutex<HashMap<&'static str, std::sync::Arc<tokio::sync::Mutex<()>>>>;
+    static GATES: std::sync::OnceLock<Gates> = std::sync::OnceLock::new();
+    let gate = GATES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(name)
+        .or_default()
+        .clone();
+    let _permit = gate.lock().await;
+    let cache = CACHE.get_or_init(Default::default);
+    let previous = cache
+        .lock()
+        .await
+        .get(name)
+        .filter(|(key, _)| Some(key) == stamp.as_ref())
+        .map(|(_, hit)| hit.clone());
+    let result = if let Some(hit) = previous {
+        hit
+    } else {
+        let result = probe_version(file, arg, if name == "yt-dlp" { 30 } else { 8 }).await;
+        if let Some(key) = stamp.filter(|_| result.version.is_some()) {
+            cache.lock().await.insert(name, (key, result.clone()));
+        }
+        result
+    };
+    ToolInfo {
+        name: name.into(),
+        available: result.state != "failed",
+        path: Some(file.to_string_lossy().into_owned()),
+        probe: result.state.into(),
+        version: result.version,
+    }
+}
+
+async fn probe_version(path: &Path, arg: &str, seconds: u64) -> Probe {
     let mut cmd = Command::new(path);
-    cmd.args(args)
+    cmd.arg(arg)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     isolate_process_group(&mut cmd);
-    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
-        .await
-        .ok()?
-        .ok()?;
+    let output = match tokio::time::timeout(Duration::from_secs(seconds), cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Err(_) => {
+            return Probe {
+                state: "timeout",
+                version: None,
+            }
+        }
+        _ => {
+            return Probe {
+                state: "failed",
+                version: None,
+            }
+        }
+    };
     let text = if output.stdout.is_empty() {
         String::from_utf8_lossy(&output.stderr).to_string()
     } else {
         String::from_utf8_lossy(&output.stdout).to_string()
     };
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
     let version = if first.starts_with("ffmpeg version ") || first.starts_with("ffprobe version ") {
         let token = first.split_whitespace().nth(2).unwrap_or(first);
         token.split('-').next().unwrap_or(token).to_string()
@@ -620,66 +718,28 @@ async fn command_version(path: &Path, args: &[&str]) -> Option<String> {
     } else {
         first.to_string()
     };
-    Some(version.chars().take(80).collect())
+    Probe {
+        state: "ready",
+        version: (!version.is_empty()).then(|| version.chars().take(80).collect()),
+    }
 }
 
 pub async fn tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo {
-    let yt = tools.yt_dlp.clone();
-    let ff = tools.ffmpeg.clone();
-    let fp = tools.ffprobe.clone();
-    let lux = tools.lux.clone();
-    let you_get = tools.you_get.clone();
-    let (yt_ver, ff_ver, fp_ver, lux_ver, yg_ver, phantom_ver) = tokio::join!(
-        async {
-            match &yt {
-                Some(p) => command_version(p, &["--version"]).await,
-                None => None,
-            }
-        },
-        async {
-            match &ff {
-                Some(p) => command_version(p, &["-version"]).await,
-                None => None,
-            }
-        },
-        async {
-            match &fp {
-                Some(p) => command_version(p, &["-version"]).await,
-                None => None,
-            }
-        },
-        async {
-            match &lux {
-                Some(p) => command_version(p, &["-v"]).await,
-                None => None,
-            }
-        },
-        async {
-            match &you_get {
-                Some(p) => command_version(p, &["--version"]).await,
-                None => None,
-            }
-        },
-        async {
-            match &tools.phantom_js {
-                Some(p) => command_version(p, &["--version"]).await,
-                None => None,
-            }
-        }
+    let (yt_dlp, ffmpeg, ffprobe, lux, you_get, phantom_js) = tokio::join!(
+        command_version("yt-dlp", &tools.yt_dlp, "--version"),
+        command_version("ffmpeg", &tools.ffmpeg, "-version"),
+        command_version("ffprobe", &tools.ffprobe, "-version"),
+        command_version("lux", &tools.lux, "-v"),
+        command_version("you-get", &tools.you_get, "--version"),
+        command_version("phantomjs", &tools.phantom_js, "--version"),
     );
-    let info = |name: &str, path: &Option<PathBuf>, version: Option<String>| ToolInfo {
-        name: name.to_string(),
-        available: path.is_some(),
-        path: path.as_ref().map(|p| p.to_string_lossy().to_string()),
-        version,
-    };
     ToolsInfo {
-        yt_dlp: info("yt-dlp", &tools.yt_dlp, yt_ver),
-        ffmpeg: info("ffmpeg", &tools.ffmpeg, ff_ver),
-        ffprobe: info("ffprobe", &tools.ffprobe, fp_ver),
-        lux: info("lux", &tools.lux, lux_ver),
-        you_get: info("you-get", &tools.you_get, yg_ver),
-        phantom_js: info("phantomjs", &tools.phantom_js, phantom_ver),
+        yt_dlp,
+        ffmpeg,
+        ffprobe,
+        lux,
+        you_get,
+        phantom_js,
         plugins: plugin_info(config),
     }
 }
@@ -690,6 +750,12 @@ pub fn quick_tool_infos(tools: &ResolvedTools, config: &CoreConfig) -> ToolsInfo
     let info = |name: &str, path: &Option<PathBuf>| ToolInfo {
         name: name.to_string(),
         available: path.is_some(),
+        probe: if path.is_some() {
+            "checking"
+        } else {
+            "missing"
+        }
+        .into(),
         path: path.as_ref().map(|p| p.to_string_lossy().to_string()),
         version: None,
     };

@@ -46,7 +46,7 @@ export interface FileActionHandlers {
   onOpenDir: (path: string) => void;
   onFilterTag: (entry: FileEntry, tagName: string) => void;
   onFilterAuthor: (entry: FileEntry, author: string) => void;
-  onEditTags: (entry: FileEntry) => void;
+  onEditTags?: (entry: FileEntry) => void;
   onDownload: (entry: FileEntry) => void;
   onCopyLink: (entry: FileEntry) => void;
   onCopyPath: (entry: FileEntry) => void;
@@ -108,134 +108,27 @@ export function FileRowActions({
     </DropdownMenuItem>
   );
 
-  const deleteButton = canWrite && onDelete ? (
-    <IconButton label={`删除 ${entry.name}`} size="sm" onClick={() => onDelete(entry)}
-      className="hover:bg-danger-soft hover:text-danger focus-visible:text-danger">
-      <Trash2 size={14} aria-hidden="true" />
-    </IconButton>
-  ) : null;
-
-  if (mode === 'table') {
-    return (
-      <div className="flex items-center justify-end gap-0.5">
-        {!entry.isDir ? (
-          <>
-            <IconButton
-              label={`查看 ${entry.name} 的详情`}
-              size="sm"
-              onClick={() => onShowDetails(entry)}
-            >
-              <Info size={14} aria-hidden="true" />
-            </IconButton>
-            <IconButton
-              label={`管理 ${entry.name} 的标签`}
-              size="sm"
-              onClick={() => onEditTags(entry)}
-            >
-              <Tag size={14} aria-hidden="true" />
-            </IconButton>
-            <IconButton
-              label={`下载 ${entry.name}`}
-              size="sm"
-              onClick={() => onDownload(entry)}
-            >
-              <Download size={15} aria-hidden="true" />
-            </IconButton>
-            <IconButton
-              label={`复制 ${entry.name} 的文件链接`}
-              className={deleteButton ? 'hidden sm:inline-flex' : undefined}
-              size="sm"
-              onClick={() => onCopyLink(entry)}
-            >
-              <Link2 size={14} aria-hidden="true" />
-            </IconButton>
-          </>
-        ) : null}
-        {openTabButton}
-        {deleteButton}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton label={`更多操作：${entry.name}`} size="sm">
-              <MoreHorizontal size={15} aria-hidden="true" />
-            </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {openTabMenu}
-            {addBook}
-            {!entry.isDir ? (
-              <DropdownMenuItem onSelect={() => onShowDetails(entry)}>
-                <Info size={14} aria-hidden="true" />
-                查看详情
-              </DropdownMenuItem>
-            ) : null}
-            {!entry.isDir ? (
-              <DropdownMenuItem onSelect={() => onCopyLink(entry)}>
-                <Link2 size={14} aria-hidden="true" />
-                复制文件链接
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuItem onSelect={() => onCopyPath(entry)}>
-              <Copy size={14} aria-hidden="true" />
-              复制相对路径
-            </DropdownMenuItem>
-            {!entry.isDir ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => onEditTags(entry)}>
-                  <Tag size={14} aria-hidden="true" />
-                  管理标签
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onDownload(entry)}>
-                  <Download size={14} aria-hidden="true" />
-                  下载文件
-                </DropdownMenuItem>
-              </>
-            ) : null}
-            {canWrite && !entry.isDir && entry.kind === 'text' && onEditText ? (
-              <DropdownMenuItem onSelect={() => onEditText(entry)}>
-                <FilePenLine size={14} aria-hidden="true" />
-                编辑文本
-              </DropdownMenuItem>
-            ) : null}
-            {canWrite && (onRename || onDelete) ? (
-              <>
-                <DropdownMenuSeparator />
-                {onRename ? (
-                  <DropdownMenuItem onSelect={() => onRename(entry)}>
-                    <Pencil size={14} aria-hidden="true" />
-                    重命名
-                  </DropdownMenuItem>
-                ) : null}
-                {onDelete ? (
-                  <DropdownMenuItem
-                    onSelect={() => onDelete(entry)}
-                    className="text-danger focus:bg-danger-soft focus:text-danger"
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                    删除
-                  </DropdownMenuItem>
-                ) : null}
-              </>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex items-center gap-0.5">
+    <div className="file-actions flex items-center justify-end gap-0.5">
       {openTabButton}
-      {deleteButton}
-      {!entry.isDir && !deleteButton ? (
-        <IconButton
-          label={`查看 ${entry.name} 的详情`}
-          size="sm"
-          onClick={() => onShowDetails(entry)}
-        >
+      {!entry.isDir && (
+        <IconButton label={`查看 ${entry.name} 的详情`} size="sm" onClick={() => onShowDetails(entry)}>
           <Info size={14} aria-hidden="true" />
         </IconButton>
-      ) : null}
+      )}
+      {mode === 'table' && !entry.isDir && (
+        <>
+          {onEditTags && <IconButton label={`管理 ${entry.name} 的标签`} size="sm" onClick={() => onEditTags(entry)}>
+            <Tag size={14} />
+          </IconButton>}
+          <IconButton label={`下载 ${entry.name}`} size="sm" onClick={() => onDownload(entry)}>
+            <Download size={15} />
+          </IconButton>
+          <IconButton label={`分享 ${entry.name}`} size="sm" onClick={() => onCopyLink(entry)}>
+            <Link2 size={14} />
+          </IconButton>
+        </>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton label={`更多操作：${entry.name}`} size="sm">
@@ -259,18 +152,18 @@ export function FileRowActions({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onCopyLink(entry)}>
                 <Link2 size={14} aria-hidden="true" />
-                复制文件链接
+                分享文件
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onEditTags(entry)}>
+              {onEditTags && <DropdownMenuItem onSelect={() => onEditTags(entry)}>
                 <Tag size={14} aria-hidden="true" />
                 管理标签
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
               <DropdownMenuSeparator />
             </>
           ) : null}
           <DropdownMenuItem onSelect={() => onCopyPath(entry)}>
             <Copy size={14} aria-hidden="true" />
-            复制相对路径
+            复制路径
           </DropdownMenuItem>
           {canWrite && !entry.isDir && entry.kind === 'text' && onEditText ? (
             <DropdownMenuItem onSelect={() => onEditText(entry)}>

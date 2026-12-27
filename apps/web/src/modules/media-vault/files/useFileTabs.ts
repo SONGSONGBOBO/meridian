@@ -136,21 +136,24 @@ export function useFileTabs(system: SystemInfo) {
 // Only the active tab renders a list. Main is the shell's scrolling element,
 // and may be shorter than the saved offset while an uncached page loads.
 export function useFileTabScroll(items: FileTab[], active: FileTab, ready: boolean) {
-  const positions = useRef(new Map<number, { query: string; top: number }>());
+  const positions = useRef(new Map<string, number>());
   useLayoutEffect(() => {
     const open = new Set(items.map((tab) => tab.id));
-    for (const id of positions.current.keys()) if (!open.has(id)) positions.current.delete(id);
+    for (const key of positions.current.keys()) if (!open.has(Number(key.split(':', 1)[0]))) positions.current.delete(key);
   }, [items]);
   useLayoutEffect(() => {
+    const key = active.id + ':' + active.view + ':' + active.query;
     const main = document.querySelector('main');
     if (!main) return;
-    const saved = positions.current.get(active.id);
-    main.scrollTop = ready && saved?.query === active.query ? saved.top : 0;
+    main.scrollTop = ready ? positions.current.get(key) ?? 0 : 0;
     if (!ready) return;
     const record = () => {
-      positions.current.set(active.id, { query: active.query, top: main.scrollTop });
+      const saved = positions.current;
+      saved.delete(key);
+      saved.set(key, main.scrollTop);
+      if (saved.size > 100) saved.delete(saved.keys().next().value!);
     };
     main.addEventListener('scroll', record, { passive: true });
     return () => main.removeEventListener('scroll', record);
-  }, [active.id, active.query, ready]);
+  }, [active.id, active.view, active.query, ready]);
 }

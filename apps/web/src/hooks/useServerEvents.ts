@@ -1,7 +1,12 @@
-import { useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { invalidation } from './eventPolicy';
+
+export const ServerEventsContext = createContext<ServerEventsStatus>('offline');
+export function useEventsOnline() {
+  return useContext(ServerEventsContext) === 'online';
+}
 
 export type ServerEventsStatus = 'connecting' | 'online' | 'offline';
 
@@ -28,8 +33,8 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
     const timers = new Map<string, number>();
 
     const schedule = (bucket: string, keys: QueryKey[], delay: number) => {
-      const existing = timers.get(bucket);
-      if (existing) window.clearTimeout(existing);
+      // Fixed windows also flush under continuous activity.
+      if (timers.has(bucket) || document.hidden) return;
       timers.set(
         bucket,
         window.setTimeout(() => {
@@ -47,7 +52,8 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           break;
         case 'download':
           // Progress ticks arrive roughly every 450ms; keep this family cheap.
-          schedule('download', [['downloads']], 120);
+          schedule('download', [['downloads']], 400);
+          schedule('counts', [['overview']], 1800);
           break;
         case 'history':
           schedule('history', [['history'], ['overview']], 90);
@@ -58,13 +64,13 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           schedule('dedup', [['downloads', 'check']], 240);
           break;
         case 'library-scan':
-          if (!timers.has('library-scan')) schedule('library-scan', [['library-scan']], 90);
+          schedule('library-scan', [['library-scan']], 90);
           break;
         case 'library':
           schedule('library', [['library'], ['files', 'facets'], ['overview']], 120);
           break;
         case 'settings':
-          schedule('settings', [['settings'], ['system'], ['overview'], ['files', 'list', '@locations']], 90);
+          schedule('settings', [['settings'], ['system'], ['group-shortcut'], ['overview'], ['files', 'list', '@locations']], 90);
           break;
         case 'books':
           schedule('books', [['books']], 300);
@@ -86,6 +92,8 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['library-scan'],
               ['books'],
               ['system'],
+              ['group-shortcut'],
+              ['share-groups'],
               ['clipboard'],
             ],
             120,
@@ -93,38 +101,74 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
       }
     };
 
+    const disconnect = () => {
+      source?.close();
+      source = null;
+      window.clearTimeout(retryTimer);
+    };
+    let failures = 0;
     const connect = () => {
-      if (stopped) return;
+      if (stopped || document.hidden || source) return;
+      window.clearTimeout(retryTimer);
       setStatus('connecting');
-      source = new EventSource(api.eventsUrl());
-      source.onopen = () => {
+      const current = new EventSource(api.eventsUrl());
+      source = current;
+      current.onopen = () => {
+        if (source !== current) return;
         setStatus('online');
+        failures = 0;
         if (connected) handleKind('refresh');
         connected = true;
       };
-      source.addEventListener('change', (event) => {
+      current.addEventListener('change', (event) => {
+        if (source !== current) return;
         try {
           const payload = JSON.parse((event as MessageEvent).data) as { kind?: string };
           handleKind(payload.kind ?? 'refresh');
         } catch {
-          schedule('all', [['parse'], ['downloads'], ['overview'], ['files'], ['library']], 120);
+          handleKind('refresh');
         }
       });
-      source.onerror = () => {
-        source?.close();
-        source = null;
-        if (!stopped) {
+      current.onerror = () => {
+        if (source !== current) return;
+        disconnect();
+        if (!stopped && !document.hidden) {
           setStatus('offline');
-          retryTimer = window.setTimeout(connect, 4000);
+          // A closed lease or revoked device must not leave a stale session active.
+          void queryClient.invalidateQueries({ queryKey: ['system'] });
+          retryTimer = window.setTimeout(connect, Math.min(30_000, 2000 * 2 ** failures++));
         }
       };
     };
-
+    const visibility = () => {
+      if (document.hidden) {
+        disconnect();
+        for (const timer of timers.values()) window.clearTimeout(timer);
+        timers.clear();
+      } else {
+        connected = true;
+        connect();
+      }
+    };
+    // Handle a silent, stalled EventSource after sleep or a Wi-Fi handoff.
+    const recover = () => {
+      if (document.hidden) return;
+      disconnect();
+      connected = true;
+      connect();
+    };
     connect();
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('online', recover);
+    window.addEventListener('pagehide', disconnect);
+    window.addEventListener('pageshow', connect);
     return () => {
       stopped = true;
-      source?.close();
-      if (retryTimer) window.clearTimeout(retryTimer);
+      disconnect();
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('online', recover);
+      window.removeEventListener('pagehide', disconnect);
+      window.removeEventListener('pageshow', connect);
       for (const timer of timers.values()) window.clearTimeout(timer);
     };
   }, [enabled, queryClient]);

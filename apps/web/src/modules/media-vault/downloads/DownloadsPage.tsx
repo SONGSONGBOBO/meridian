@@ -1,3 +1,4 @@
+import { useEventsOnline } from '../../../hooks/useServerEvents';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import {
@@ -122,7 +123,7 @@ export default function DownloadsPage() {
   const [pendingCancelId, setPendingCancelId] = useState<string | null>(null);
   const [parseOffset, setParseOffset] = useState(0);
   const [downloadOffset, setDownloadOffset] = useState(0);
-  const now = useNow(1000);
+  const online = useEventsOnline();
 
   // A prefilled URL (from the library detail sheet) is consumed once.
   useEffect(() => {
@@ -136,26 +137,28 @@ export default function DownloadsPage() {
   const parseQ = useQuery({
     queryKey: ['parse'],
     queryFn: api.parse.list,
-    refetchInterval: 2500,
+    refetchInterval: online ? false : 5_000,
     staleTime: 1000,
   });
   const downloadsQ = useQuery({
     queryKey: ['downloads'],
     queryFn: api.downloads.list,
-    refetchInterval: 1000,
+    refetchInterval: online ? false : 4_000,
     staleTime: 500,
   });
   const parseHistoryQ = useQuery({
     queryKey: ['history', 'parse', parseOffset],
     queryFn: () => api.history.parse({ limit: HISTORY_PAGE_SIZE, offset: parseOffset }),
-    refetchInterval: 10_000,
+    enabled: tab === 'history',
+    refetchInterval: online ? false : 15_000,
     staleTime: 3000,
     placeholderData: keepPreviousData,
   });
   const historyQ = useQuery({
     queryKey: ['history', 'downloads', downloadOffset],
     queryFn: () => api.history.downloads({ limit: HISTORY_PAGE_SIZE, offset: downloadOffset }),
-    refetchInterval: 10_000,
+    enabled: tab === 'history',
+    refetchInterval: online ? false : 15_000,
     staleTime: 3000,
     placeholderData: keepPreviousData,
   });
@@ -207,6 +210,7 @@ export default function DownloadsPage() {
     (parseQ.data?.counts.queued ?? 0) +
     (parseQ.data?.counts.retryWait ?? 0) +
     jobs.filter(isRunning).length;
+  const now = useNow(activeCount > 0 ? 1000 : 0);
   const canClearList = parseItems.some((item) =>
     ['ready', 'error', 'canceled'].includes(item.status),
   );
@@ -616,7 +620,7 @@ export default function DownloadsPage() {
           <>
             <div className="hidden items-center gap-1.5 sm:flex">
               <StatusPill tone={system.tools.ytDlp.available ? 'success' : 'warning'} dot>
-                yt-dlp {system.tools.ytDlp.available ? system.tools.ytDlp.version ?? '就绪' : '未找到'}
+                yt-dlp {system.tools.ytDlp.available ? system.tools.ytDlp.version ?? (system.tools.ytDlp.probe === 'timeout' ? '检测超时' : '已发现') : '未找到'}
               </StatusPill>
               <StatusPill tone={system.tools.ffmpeg.available ? 'success' : 'warning'} dot>
                 ffmpeg {system.tools.ffmpeg.available ? '就绪' : '未找到'}
@@ -637,18 +641,18 @@ export default function DownloadsPage() {
             <strong className="font-medium text-foreground">
               部分媒体工具尚未就绪：{missingTools.join('、')}
             </strong>
-            <span>
+            <span className="hidden sm:inline">
               {' '}
               缺少 yt-dlp 时无法解析或下载；缺少 ffmpeg 时无法合并音视频和执行完整性校验。请在{' '}
             </span>
             <button
               type="button"
-              className="font-medium text-accent underline-offset-2 hover:underline"
+              className="ml-1 font-medium text-accent underline-offset-2 hover:underline"
               onClick={() => navigate('/settings#tools')}
             >
               设置 · 媒体工具
             </button>
-            <span> 查看工具路径与状态。</span>
+            <span className="hidden sm:inline"> 查看工具路径与状态。</span>
           </div>
         </div>
       ) : null}
@@ -671,9 +675,9 @@ export default function DownloadsPage() {
             </TabsTrigger>
             <TabsTrigger value="history">
               历史队列
-              <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] leading-none tabular-nums">
-                {historyCount}
-              </span>
+              {historyQ.data && parseHistoryQ.data && (
+                <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] leading-none tabular-nums">{historyCount}</span>
+              )}
             </TabsTrigger>
           </TabsList>
           <div className="text-[11px] text-muted-foreground">

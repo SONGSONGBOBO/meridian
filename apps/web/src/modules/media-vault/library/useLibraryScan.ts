@@ -1,3 +1,4 @@
+import { useEventsOnline } from '../../../hooks/useServerEvents';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -10,6 +11,7 @@ export function useLibraryScan(
   snapshot: LibraryScanProgress | undefined,
   fetching: boolean,
 ) {
+  const online = useEventsOnline();
   const client = useQueryClient();
   const [starting, setStarting] = useState(false);
   const [showCompletion, setShowCompletion] = useState(false);
@@ -18,7 +20,7 @@ export function useLibraryScan(
     queryKey: key,
     queryFn: api.library.scanStatus,
     // SSE normally drives progress. Poll as a fallback for a lost connection.
-    refetchInterval: query => latestScan(snapshot, query.state.data)?.running ? 800 : 15_000,
+    refetchInterval: query => latestScan(snapshot, query.state.data)?.running ? (online ? 4_000 : 1_500) : (online ? false : 30_000),
     structuralSharing: (old, next) =>
       latestScan(old as LibraryScanProgress | undefined, next as LibraryScanProgress),
   });

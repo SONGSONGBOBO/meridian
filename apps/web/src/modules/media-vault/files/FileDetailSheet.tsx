@@ -36,7 +36,7 @@ interface FileDetailSheetProps {
   onDownload: (entry: FileEntry) => void;
   onCopyLink: (entry: FileEntry) => void;
   onCopyPath: (entry: FileEntry) => void;
-  onEditTags: (entry: FileEntry) => void;
+  onEditTags?: (entry: FileEntry) => void;
 }
 
 export function FileDetailSheet({
@@ -150,10 +150,10 @@ export function FileDetailSheet({
             <section className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-medium text-foreground">标签</h3>
-                <Button variant="ghost" size="sm" onClick={() => onEditTags(entry)}>
+                {onEditTags && <Button variant="ghost" size="sm" onClick={() => onEditTags(entry)}>
                   <Tag size={12} aria-hidden="true" />
                   管理标签
-                </Button>
+                </Button>}
               </div>
               {entry.tags.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border px-3 py-3 text-xs text-muted-foreground">
@@ -197,7 +197,7 @@ export function FileDetailSheet({
           </Button>
           <Button variant="ghost" size="sm" onClick={() => onCopyLink(entry)}>
             <Link2 size={13} aria-hidden="true" />
-            复制链接
+            分享文件
           </Button>
         </div>
       </SheetContent>

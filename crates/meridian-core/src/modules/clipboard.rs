@@ -91,7 +91,10 @@ impl AppService {
                 |stored| parse_bool_setting(Some(stored), false),
             ),
             share_captures: parse_bool_setting(values.remove(SETTING_SHARE_CAPTURES), false),
-            auto_capture: parse_bool_setting(values.remove(SETTING_AUTO_CAPTURE), true),
+            auto_capture: parse_bool_setting(
+                values.remove(SETTING_AUTO_CAPTURE),
+                self.inner.config.capture_by_default,
+            ),
             max_items: values
                 .remove(SETTING_MAX_ITEMS)
                 .and_then(|v| v.parse().ok())
@@ -480,7 +483,14 @@ impl AppService {
         if !settings.auto_capture {
             return Ok(None);
         }
-        if normalize_clipboard_text(text).is_err() {
+        // Do not persist (or automatically broadcast) credentials copied from this app.
+        let value = text.trim();
+        if (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+            || ["#meridian-", "/s/mf1.", "?token=", "&token=", "mg1."]
+                .iter()
+                .any(|part| value.contains(part))
+            || normalize_clipboard_text(text).is_err()
+        {
             return Ok(None);
         }
         let identity = ClientIdentity {

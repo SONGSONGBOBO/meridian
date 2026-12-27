@@ -127,6 +127,7 @@ pub(crate) async fn install_tool(
 pub(crate) async fn events(
     State(state): State<AppState>,
     lease: Option<Extension<crate::groups::Watch>>,
+    initial: Option<Extension<DevicePermissions>>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let receiver = state.service.subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
@@ -151,12 +152,16 @@ pub(crate) async fn events(
         };
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            if crate::groups::resolve(&store, &watch.0).await.is_none() {
+            let verified = crate::groups::resolve(&store, &watch.0).await;
+            if verified.map(|v| v.user.permissions) != initial.as_ref().map(|p| p.0) {
                 return;
             }
         }
     };
-    Sse::new(stream.take_until(stop)).keep_alive(
+    // Send a first frame immediately so WebKit and buffering HTTP intermediaries
+    // see the stream before the first change or the 15-second keepalive.
+    let ready = futures_util::stream::once(async { Ok(Event::default().comment("connected")) });
+    Sse::new(ready.chain(stream).take_until(stop)).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .text("keepalive"),

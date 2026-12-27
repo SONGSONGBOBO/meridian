@@ -75,6 +75,7 @@ interface RequestOptions {
 }
 
 // Never silently rebind pending callbacks or a multi-file upload to a new root.
+let imageThumbnails = false;
 let pinnedWorkspace: string | undefined;
 function workspaceChanged(): never {
   window.dispatchEvent(new Event('meridian:workspace-changed'));
@@ -108,6 +109,10 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiError('无法连接 Meridian Core，请确认服务正在运行', 0, 'network_error');
   }
+  return readResponse<T>(response);
+}
+
+async function readResponse<T>(response: Response): Promise<T> {
   if (response.status === 401) {
     window.dispatchEvent(new CustomEvent('meridian:unauthorized'));
   }
@@ -284,6 +289,7 @@ export const api = {
   system: async () => {
     const system = await request<SystemInfo>('/api/system');
     if (pinnedWorkspace && pinnedWorkspace !== system.workspaceId) workspaceChanged();
+    imageThumbnails = system.imageThumbnails === true;
     pinnedWorkspace = system.workspaceId;
     return system;
   },
@@ -318,14 +324,10 @@ export const api = {
       if (token) query.set('token', token);
       return `${getRuntime().apiBase}/api/files/thumb?${query.toString()}`;
     },
-    /** Absolute URL usable from other devices on the same network / copied to clipboard. */
-    absoluteRawUrl(path: string, options: { download?: boolean } = {}): string {
-      const raw = api.files.rawUrl(path, options);
-      try {
-        return new URL(raw, window.location.origin).toString();
-      } catch {
-        return raw;
-      }
+    imageUrl(path: string, size: 192 | 480 | 1600, version?: number) {
+      if (!imageThumbnails) return api.files.rawUrl(path);
+      const url = api.files.thumbUrl(path);
+      return url + '&size=' + size + (version ? '&v=' + version : '');
     },
     addTag(path: string, name: string) {
       return request<FileTagsResponse>('/api/files/tags/add', {
@@ -345,11 +347,32 @@ export const api = {
         body: { path, name },
       });
     },
-    upload(path: string, name: string, file: Blob, overwrite = false) {
-      return request<FileWriteResponse>(
-        `/api/files/upload${toQuery({ path, name, overwrite: overwrite ? '1' : undefined })}`,
-        { method: 'POST', rawBody: file },
-      );
+    upload(path: string, file: File, signal: AbortSignal, report: (percent: number) => void) {
+      const { apiBase, token } = getRuntime();
+      return new Promise<FileWriteResponse>((resolve, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', apiBase + '/api/files/upload' + toQuery({path, name: file.name}));
+        if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+        if (pinnedWorkspace) xhr.setRequestHeader('X-Meridian-Workspace', pinnedWorkspace);
+        const abort = () => xhr.abort();
+        let previous = -1;
+        xhr.upload.onprogress = e => {
+          const percent = e.lengthComputable && e.total ? Math.floor(e.loaded * 100 / e.total) : 0;
+          if (percent !== previous) report(previous = percent);
+        };
+        xhr.onload = () => {
+          const response = new Response(xhr.responseText, {
+            status: xhr.status, headers: { 'content-type': xhr.getResponseHeader('content-type') || '' },
+          });
+          resolve(readResponse<FileWriteResponse>(response));
+        };
+        xhr.onerror = () => reject(new ApiError('连接已断开，请检查网络', 0, 'network_error'));
+        xhr.onabort = () => reject(new DOMException('已取消', 'AbortError'));
+        xhr.onloadend = () => signal.removeEventListener('abort', abort);
+        signal.addEventListener('abort', abort, { once: true });
+        xhr.send(file);
+      });
     },
     rename(path: string, newName: string) {
       return request<FileWriteResponse>('/api/files/rename', {

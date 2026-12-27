@@ -231,6 +231,15 @@ impl DesktopState {
         }
     }
 
+    fn lan_access(&self) -> Result<meridian_server::LanAccess, String> {
+        self.lan_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.lan.clone())
+            .ok_or_else(|| "请先在设置中开启局域网共享".to_owned())
+    }
+
     fn network_share_state(&self) -> NetworkShareState {
         let guard = self
             .lan_server
@@ -241,7 +250,7 @@ impl DesktopState {
                 enabled: true,
                 error: None,
                 port: handle.meta.port,
-                urls: handle.meta.lan_urls.clone(),
+                urls: meridian_server::lan_urls(handle.meta.port),
                 local_url: Some(handle.base_url.clone()),
             },
             None => NetworkShareState {
@@ -354,6 +363,7 @@ fn config_for_root(
 ) -> CoreConfig {
     let mut config = CoreConfig::new(root_dir, data_dir);
     config.discover_tools = discover_tools;
+    config.capture_by_default = !cfg!(target_os = "macos");
     config.auto_import_legacy = auto_import_legacy;
     config
 }
@@ -518,6 +528,27 @@ fn get_network_share_state(state: State<'_, DesktopState>) -> NetworkShareState 
 }
 
 #[tauri::command]
+fn pairing_code(state: State<'_, DesktopState>, id: String) -> Result<String, String> {
+    state.lan_access()?.pairing_code(&id)
+}
+
+#[tauri::command]
+async fn share_file(
+    state: State<'_, DesktopState>,
+    workspace: String,
+    path: String,
+) -> Result<String, String> {
+    let _guard = state.switch_lock.lock().await;
+    state.lan_access()?.share(&workspace, &path).await
+}
+
+#[tauri::command]
+fn revoke_file_link(state: State<'_, DesktopState>, code: String) -> Result<(), String> {
+    state.lan_access()?.revoke(&code);
+    Ok(())
+}
+
+#[tauri::command]
 fn list_share_devices(state: State<'_, DesktopState>) -> Vec<ShareDevice> {
     state.share_devices.list()
 }
@@ -562,12 +593,30 @@ fn rotate_share_device_token(
     state: State<'_, DesktopState>,
     id: String,
 ) -> Result<ShareDevice, String> {
-    state.share_devices.rotate_token(&id)
+    let device = state.share_devices.rotate_token(&id)?;
+    if let Some(service) = state
+        .service
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        service.publish("settings");
+    }
+    Ok(device)
 }
 
 #[tauri::command]
 fn revoke_share_device(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
-    state.share_devices.revoke(&id)
+    state.share_devices.revoke(&id)?;
+    if let Some(service) = state
+        .service
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        service.publish("settings");
+    }
+    Ok(())
 }
 
 #[cfg(any(feature = "downloads", feature = "clipboard"))]
@@ -890,6 +939,8 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 use std::hash::{Hash, Hasher};
                 let mut last_hash: Option<u64> = None;
+                #[cfg(target_os = "macos")]
+                let mut last_change = None;
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(900)).await;
                     let service = {
@@ -905,6 +956,15 @@ fn main() {
                     };
                     if !service.clipboard_auto_capture_enabled().await {
                         continue;
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let current =
+                            objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
+                        if last_change == Some(current) {
+                            continue;
+                        }
+                        last_change = Some(current);
                     }
                     let text = tauri::async_runtime::spawn_blocking(|| read_clipboard_text().ok())
                         .await
@@ -946,6 +1006,9 @@ fn main() {
             open_plugin_dir,
             get_network_share_state,
             groups::share_groups,
+            pairing_code,
+            share_file,
+            revoke_file_link,
             list_share_devices,
             create_share_device,
             rename_share_device,

@@ -22,6 +22,8 @@ pub struct CoreConfig {
     pub default_download_dir: String,
     /// When false, binaries are only taken from explicit paths / env vars. Used by tests.
     pub discover_tools: bool,
+    /// Used only until the host explicitly saves a capture preference.
+    pub capture_by_default: bool,
     /// Extra environment variables passed to spawned media tools. Useful for deterministic tests.
     pub tool_env: HashMap<String, String>,
     pub yt_dlp_path: Option<PathBuf>,
@@ -54,6 +56,7 @@ impl CoreConfig {
             initial_max_downloads: 3,
             default_download_dir: "Downloads".to_string(),
             discover_tools: true,
+            capture_by_default: true,
             tool_env: HashMap::new(),
             yt_dlp_path: None,
             ffmpeg_path: None,

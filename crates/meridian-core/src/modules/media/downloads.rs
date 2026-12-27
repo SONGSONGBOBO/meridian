@@ -777,7 +777,7 @@ impl AppService {
             ));
         }
         tx.commit().await?;
-        self.inner.download_notify.notify_waiters();
+        self.inner.download_notify.notify_one();
         self.publish("parse");
         self.publish("download");
         self.publish("history");
@@ -882,7 +882,7 @@ impl AppService {
         let mut tx = self.inner.pool.begin_with("BEGIN IMMEDIATE").await?;
         insert_job_tx(&mut tx, &new_job, queue_seq).await?;
         tx.commit().await?;
-        self.inner.download_notify.notify_waiters();
+        self.inner.download_notify.notify_one();
         self.publish("download");
         Ok(new_job)
     }

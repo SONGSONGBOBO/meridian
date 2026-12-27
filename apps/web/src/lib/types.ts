@@ -10,6 +10,7 @@ export type FileSort =
   | 'type-desc';
 
 export interface ToolInfo {
+  probe?: string;
   name: string;
   available: boolean;
   path: string | null;
@@ -50,6 +51,8 @@ export interface ParseSettings {
 }
 
 export interface SystemInfo extends ParseSettings {
+  maxUploadBytes?: number;
+  imageThumbnails?: boolean;
   workspaceId: string;
   permissions?: DevicePermissions | null;
   version: string;

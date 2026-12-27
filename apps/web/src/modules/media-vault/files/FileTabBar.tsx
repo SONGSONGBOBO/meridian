@@ -115,7 +115,7 @@ function FileTabBar({ tabs, system }: FileTabBarProps) {
   };
 
   return (
-    <div className="sticky top-0 z-20 flex min-w-0 items-center rounded-t-lg border border-b-0 border-border bg-muted px-1.5 pt-1.5">
+    <div className="file-tabs sticky top-0 z-20 flex min-w-0 items-center rounded-t-lg border border-b-0 border-border bg-muted px-1.5 pt-1.5">
       <div
         ref={strip}
         role="tablist"

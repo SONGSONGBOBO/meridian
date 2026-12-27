@@ -172,6 +172,7 @@ impl AppService {
             || tools_snapshot.ffprobe.is_some()
             || tools_snapshot.lux.is_some()
             || tools_snapshot.you_get.is_some()
+            || tools_snapshot.phantom_js.is_some()
         {
             let weak = Arc::downgrade(&service.inner);
             tokio::spawn(async move {

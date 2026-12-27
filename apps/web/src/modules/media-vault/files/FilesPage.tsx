@@ -1,3 +1,4 @@
+import './files.css';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   useNavigate,
@@ -7,6 +8,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
+  Plus,
+  SlidersHorizontal,
   ChevronRight,
   FilePlus,
   FolderOpen,
@@ -56,6 +59,9 @@ import { FileDetailDrawer } from './FileDetailDrawer';
 import { TagDialog } from './TagDialog';
 import { FileTabPanel } from './FileTabBar';
 import { useFileTabs, useFileTabScroll } from './useFileTabs';
+import { useUploads } from './useUploads';
+import { useFileShare } from './ShareFile';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../../components/ui/dropdown-menu';
 import { folderClickProps } from './FileActions';
 import { FileManageDialogs, type FileManageAction } from './FileManageDialogs';
 
@@ -99,11 +105,18 @@ export default function FilesPage() {
   const [detailEntry, setDetailEntry] = useState<FileEntry | null>(null);
   const [detailReparsing, setDetailReparsing] = useState<number | null>(null);
   const [manageAction, setManageAction] = useState<FileManageAction | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const mayTag = system.permissions?.write !== false;
+  useEffect(() => {
+    if (!mayTag) { setTagEntry(null); setManageAction(null); }
+    else if (system.permissions?.delete === false) setManageAction(a => a?.type === 'delete' ? null : a);
+  }, [mayTag, system.permissions?.delete]);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     rememberPath(path);
+    const nav = document.querySelector<HTMLElement>('.file-toolbar nav');
+    if (nav) nav.scrollLeft = nav.scrollWidth;
     setStoredPath(path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
@@ -214,7 +227,7 @@ export default function FilesPage() {
     [],
   );
 
-  const openDir = (target: string, push = false) => {
+  const openDir = (target: string, push = true) => {
     commit(
       { path: target, tag: null, author: null, q: null, preview: null },
       { replace: !push },
@@ -295,13 +308,7 @@ export default function FilesPage() {
     link.remove();
   };
 
-  const copyLink = (entry: FileEntry) => {
-    const url = api.files.absoluteRawUrl(entry.path);
-    void copyText(url).then((ok) => {
-      if (ok) toast.success('已复制文件链接', { description: url });
-      else toast.error('复制失败，请检查浏览器剪贴板权限');
-    });
-  };
+  const {share: copyLink, dialog: shareDialog} = useFileShare(system);
 
   const copyPath = (entry: FileEntry) => {
     void copyText(entry.path).then((ok) => {
@@ -352,24 +359,23 @@ export default function FilesPage() {
     ? entries.find((entry) => entry.path === previewRel) ?? previewStub(previewRel)
     : null;
 
-  const previewables = useMemo(() => {
+  const previewPaths = useMemo(() => {
     if (!previewRel) return [];
-    if (!search && pages > 1 && navigationQ.data) {
-      const visible = new Map(entries.map((item) => [item.path, item]));
-      return navigationQ.data.map((item) => visible.get(item) ?? previewStub(item));
-    }
+    if (!search && pages > 1 && navigationQ.data) return navigationQ.data;
     const dir = parentRel(previewRel);
     return entries.filter(
-      (entry) => !entry.isDir && isPreviewable(entry.kind) && parentRel(entry.path) === dir,
-    );
+      entry => !entry.isDir && isPreviewable(entry.kind) && parentRel(entry.path) === dir,
+    ).map(entry => entry.path);
   }, [entries, previewRel, pages, navigationQ.data, search]);
-  const previewIndex = previewables.findIndex((entry) => entry.path === previewRel);
-  const previewTotal = previewables.length;
-  const canSwitchPreview = previewIndex >= 0 && previewTotal > 1;
-  const prevPreview = canSwitchPreview
-    ? previewables[(previewIndex - 1 + previewTotal) % previewTotal]
-    : null;
-  const nextPreview = canSwitchPreview ? previewables[(previewIndex + 1) % previewTotal] : null;
+  const previewIndex = previewRel ? previewPaths.indexOf(previewRel) : -1;
+  const previewTotal = previewPaths.length;
+  const adjacent = (step: number) => {
+    if (previewIndex < 0 || previewTotal < 2) return null;
+    const target = previewPaths[(previewIndex + step + previewTotal) % previewTotal];
+    return entries.find(entry => entry.path === target) ?? previewStub(target);
+  };
+  const prevPreview = adjacent(-1);
+  const nextPreview = adjacent(1);
   const switchPreview = (target: FileEntry | null) => {
     if (!target) return;
     commit(
@@ -462,26 +468,7 @@ export default function FilesPage() {
     invalidateFileQueries();
   };
 
-  const uploadFiles = async (files: File[]) => {
-    if (files.length === 0 || uploading || !writable) return;
-    setUploading(true);
-    let uploaded = 0;
-    for (const file of files) {
-      try {
-        await api.files.upload(path, file.name, file);
-        uploaded += 1;
-      } catch (uploadError) {
-        toast.error(`上传「${file.name}」失败`, {
-          description: errorMessage(uploadError),
-        });
-      }
-    }
-    setUploading(false);
-    if (uploaded > 0) {
-      toast.success(`已上传 ${uploaded} 个文件到 ${path ? `/${path}` : '共享根目录'}`);
-      invalidateFileQueries();
-    }
-  };
+  const { uploadFiles, uploading, uploadPanel } = useUploads(path, writable, system.maxUploadBytes);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['files'] });
@@ -552,7 +539,7 @@ export default function FilesPage() {
             <Button variant="soft" size="sm" onClick={() => openDir('@locations')}>
               查看位置
             </Button>
-            {__DOWNLOADS__ && (
+            {__DOWNLOADS__ && system.permissions?.downloads !== false && (
               <Button variant="ghost" size="sm" onClick={() => navigate('/downloads')}>
                 去下载
               </Button>
@@ -590,7 +577,7 @@ export default function FilesPage() {
     onOpenDir: (target: string) => openDir(target),
     onFilterTag: filterTag,
     onFilterAuthor: filterAuthor,
-    onEditTags: (entry: FileEntry) => setTagEntry(entry),
+    onEditTags: mayTag ? (entry: FileEntry) => setTagEntry(entry) : undefined,
     onDownload: triggerDownload,
     onCopyLink: copyLink,
     onCopyPath: copyPath,
@@ -603,7 +590,7 @@ export default function FilesPage() {
 
   return (
     <div
-      className="relative space-y-4"
+      className="file-workspace relative space-y-4"
       onDragOver={event => {
         if (!event.dataTransfer.types.includes('Files')) return;
         event.preventDefault();
@@ -635,6 +622,28 @@ export default function FilesPage() {
           </div>
         </div>
       )}
+      <div className="compact-only file-controls">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+          {isLocationsView ? '位置' : search ? '搜索结果' : rootName}
+          <span className="ml-2 text-xs font-normal text-muted-foreground">
+            {system.permissions?.write === false ? '只读' : !isLoading && !search ? matched + ' 项' : ''}
+          </span>
+        </span>
+        <IconButton label="刷新" onClick={refresh}><RefreshCw size={17} /></IconButton>
+        {writable && <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton label="上传或新建" variant="soft"><Plus size={21} /></IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled={uploading} onSelect={() => uploadInputRef.current?.click()}>
+              <Upload />上传文件
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setManageAction({ type: 'mkdir' })}><FolderPlus />新建文件夹</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setManageAction({ type: 'new-text' })}><FilePlus />新建文本</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>}
+      </div>
+      {uploadPanel}
       <PageHeader
         title="文件"
         description={
@@ -644,7 +653,7 @@ export default function FilesPage() {
                 : '只读，增删文件需主机授权'}`
             : isLocationsView
               ? '本机位置 · 可访问全部磁盘、根目录、个人目录与配置的共享路径；仅共享空间与已配置共享路径内支持增删改。'
-              : `文件系统 · ${rootName || '共享空间'}。可拖入文件上传，在文件行点击垃圾桶删除。共享目录之外只读。`
+              : `文件系统 · ${rootName || '共享空间'}。可拖入文件上传，在更多操作中管理文件。共享目录之外只读。`
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -700,7 +709,7 @@ export default function FilesPage() {
       />
 
       <FileTabPanel tabs={tabs} system={system}>
-        <div className="space-y-3 border-b border-border p-3 sm:p-4">
+        <div className="file-toolbar space-y-3 border-b border-border p-3 sm:p-4">
           <div className="flex flex-wrap items-center gap-2">
             <IconButton
               label={search ? '清除搜索' : '返回上一级'}
@@ -819,6 +828,7 @@ export default function FilesPage() {
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
                 placeholder={search ? `正在搜索「${search}」` : '搜索当前目录及子目录…'}
+                enterKeyHint="search"
                 aria-label="按文件名搜索"
                 spellCheck={false}
                 className="h-8 pl-8 pr-8 text-xs"
@@ -847,6 +857,11 @@ export default function FilesPage() {
               </div>
             ) : (
               <>
+                <IconButton label="筛选和排序" className="compact-only" variant={tag || author || showFilters ? 'soft' : 'secondary'}
+                  aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}>
+                  <SlidersHorizontal size={17} />
+                </IconButton>
+                <div className={cn('file-filters', showFilters && 'is-open')}>
                 <Select
                   value={tag || ALL}
                   onValueChange={(value) =>
@@ -881,6 +896,7 @@ export default function FilesPage() {
                     清除筛选
                   </Button>
                 ) : null}
+                </div>
               </>
             )}
           </div>
@@ -944,7 +960,7 @@ export default function FilesPage() {
         onNext={() => switchPreview(nextPreview)}
         onClose={closePreview}
         onDownload={triggerDownload}
-        onEditTags={(entry) => setTagEntry(entry)}
+        onEditTags={actionHandlers.onEditTags}
         onCopyLink={copyLink}
         onOpenDetails={(entry) => setDetailEntry(entry)}
       />
@@ -960,10 +976,10 @@ export default function FilesPage() {
         }}
         onCopyLink={copyLink}
         onCopyPath={copyPath}
-        onEditTags={(entry) => {
+        onEditTags={mayTag ? (entry) => {
           setDetailEntry(null);
           setTagEntry(entry);
-        }}
+        } : undefined}
         onReparse={(item) => void reparseFromDetail(item)}
         reparsing={detailReparsing !== null}
         onDownloadLibrary={downloadLibraryItem}
@@ -973,6 +989,7 @@ export default function FilesPage() {
           openDir(parentRel(file.fileRel));
         }}
       />
+      {shareDialog}
       <TagDialog
         entry={tagEntry}
         open={Boolean(tagEntry)}

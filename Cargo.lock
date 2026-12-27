@@ -2509,6 +2509,7 @@ dependencies = [
 name = "meridian-core"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "chrono",
  "encoding_rs",
  "hex",
@@ -2543,6 +2544,7 @@ dependencies = [
  "meridian-core",
  "meridian-server",
  "meridian-tasks",
+ "objc2-app-kit",
  "rfd",
  "serde",
  "serde_json",
@@ -2563,6 +2565,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "http-body-util",
+ "libc",
  "meridian-core",
  "mime_guess",
  "percent-encoding",

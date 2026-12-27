@@ -298,7 +298,7 @@ impl AppService {
             self.publish("library");
         }
         #[cfg(feature = "downloads")]
-        self.inner.download_notify.notify_waiters();
+        self.inner.download_notify.notify_one();
         self.publish("settings");
         Ok(current)
     }
@@ -332,6 +332,8 @@ impl AppService {
         let data_dir = std::fs::canonicalize(&self.inner.config.data_dir)
             .unwrap_or_else(|_| self.inner.config.data_dir.clone());
         Ok(SystemInfo {
+            max_upload_bytes: crate::modules::files::manage::MAX_UPLOAD_BYTES,
+            image_thumbnails: cfg!(target_os = "macos"),
             workspace_id: self.workspace_id().to_owned(),
             permissions: None,
             version: env!("CARGO_PKG_VERSION").to_string(),

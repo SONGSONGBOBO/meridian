@@ -18,7 +18,7 @@ interface FileDetailDrawerProps {
   onDownload: (entry: FileEntry) => void;
   onCopyLink: (entry: FileEntry) => void;
   onCopyPath: (entry: FileEntry) => void;
-  onEditTags: (entry: FileEntry) => void;
+  onEditTags?: (entry: FileEntry) => void;
   onReparse: (item: LibraryItem) => void;
   reparsing: boolean;
   onDownloadLibrary: (item: LibraryItem) => void;

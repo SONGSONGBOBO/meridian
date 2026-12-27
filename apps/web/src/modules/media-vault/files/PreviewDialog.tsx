@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
@@ -37,7 +37,7 @@ interface PreviewDialogProps {
   onNext: () => void;
   onClose: () => void;
   onDownload: (entry: FileEntry) => void;
-  onEditTags: (entry: FileEntry) => void;
+  onEditTags?: (entry: FileEntry) => void;
   onCopyLink: (entry: FileEntry) => void;
   onOpenDetails?: (entry: FileEntry) => void;
 }
@@ -91,11 +91,14 @@ export function PreviewDialog({
 }: PreviewDialogProps) {
   const queryClient = useQueryClient();
   const kind = entry?.kind ?? 'other';
+  const swipe = useRef<{x:number; y:number} | null>(null);
+  const [originalPath, setOriginal] = useState('');
   const [mediaError, setMediaError] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     setMediaError(false);
+    setOriginal('');
   }, [entry?.path]);
 
   // Stop an in-flight bounded text preview fetch when the dialog closes or the
@@ -155,7 +158,7 @@ export function PreviewDialog({
       }
       return true;
     },
-    enabled: Boolean(entry),
+    enabled: Boolean(entry) && kind === 'pdf',
     retry: false,
     staleTime: 5000,
     gcTime: 30_000,
@@ -173,6 +176,7 @@ export function PreviewDialog({
         signal,
       });
       if (response.status === 416) return '';
+      if (response.status === 404) throw new ApiError('文件不存在，可能已被移动或删除', 404, 'not_found');
       if (response.status === 401) {
         window.dispatchEvent(new CustomEvent('meridian:unauthorized'));
         throw new ApiError('需要访问令牌', 401, 'unauthorized');
@@ -180,7 +184,7 @@ export function PreviewDialog({
       if (!response.ok) throw new ApiError(`无法读取文本（${response.status}）`, response.status);
       return response.text();
     },
-    enabled: Boolean(entry) && kind === 'text' && probeQ.isSuccess,
+    enabled: Boolean(entry) && kind === 'text',
     staleTime: 20_000,
     gcTime: 60_000,
     retry: false,
@@ -194,7 +198,9 @@ export function PreviewDialog({
     );
   }
 
-  const previewUrl = api.files.rawUrl(entry.path);
+  const raw = api.files.rawUrl(entry.path);
+  const previewUrl = kind === 'image' && entry.path !== originalPath && entry.extension?.toLowerCase() !== 'gif'
+    ? api.files.imageUrl(entry.path, 1600, entry.modifiedAt) : raw;
   const retry = () => {
     setMediaError(false);
     setRetryNonce((value) => value + 1);
@@ -220,7 +226,7 @@ export function PreviewDialog({
       );
     }
 
-    if (probeQ.isPending) {
+    if (kind === 'pdf' && probeQ.isPending) {
       return (
         <div className="flex h-full min-h-[240px] items-center justify-center gap-2 text-xs text-muted-foreground">
           <Spinner size={16} />
@@ -229,7 +235,7 @@ export function PreviewDialog({
       );
     }
 
-    if (probeQ.isError) {
+    if (kind === 'pdf' && probeQ.isError) {
       return (
         <PreviewError
           message={errorMessage(probeQ.error)}
@@ -251,14 +257,31 @@ export function PreviewDialog({
 
     if (kind === 'image') {
       return (
-        <div className="flex h-full min-h-[200px] items-center justify-center">
+        <div className="flex h-full min-h-[160px] items-center justify-center"
+          onTouchStart={event => {
+            const point = event.touches[0];
+            swipe.current = event.touches.length === 1 && point.clientX > 28 && point.clientX < innerWidth - 28
+              ? { x: point.clientX, y: point.clientY } : null;
+          }}
+          onTouchCancel={() => { swipe.current = null; }}
+          onTouchEnd={event => {
+            const start = swipe.current;
+            swipe.current = null;
+            if (!start || event.touches.length || (window.visualViewport?.scale ?? 1) > 1.01) return;
+            const dx = event.changedTouches[0].clientX - start.x;
+            const dy = event.changedTouches[0].clientY - start.y;
+            if (Math.abs(dx) < Math.max(60, Math.abs(dy) * 2)) return;
+            if (dx < 0 && canNext) onNext();
+            else if (dx > 0 && canPrev) onPrev();
+          }}>
+          {previewUrl !== raw && <Button className="absolute bottom-4 right-4" size="sm" onClick={() => setOriginal(entry.path)}>查看原图</Button>}
           <img
             key={`${entry.path}-${retryNonce}`}
             src={previewUrl}
             alt={entry.name}
             referrerPolicy="no-referrer"
             className="max-h-full max-w-full rounded-md object-contain"
-            onError={() => setMediaError(true)}
+            onError={() => previewUrl === raw ? setMediaError(true) : setOriginal(entry.path)}
           />
         </div>
       );
@@ -363,8 +386,8 @@ export function PreviewDialog({
         if (!open) onClose();
       }}
     >
-      <DialogContent size="full" showClose={false} aria-label={`预览 ${entry.name}`}>
-        <div className="flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5 sm:flex-row sm:items-center sm:px-4">
+      <DialogContent className="file-preview" size="full" showClose={false} aria-label={`预览 ${entry.name}`}>
+        <div className="preview-toolbar flex shrink-0 flex-col gap-2 border-b border-border px-3 py-2.5 sm:flex-row sm:items-center sm:px-4">
           <div className="flex min-w-0 items-center gap-2.5">
             <FileIcon kind={entry.kind} size="sm" />
             <div className="min-w-0">
@@ -392,7 +415,7 @@ export function PreviewDialog({
                 className="h-9 border-border-strong bg-card px-3 text-xs font-medium shadow-xs"
               >
                 <ChevronLeft size={18} strokeWidth={2.2} aria-hidden="true" />
-                上一项
+                <span className="preview-direction">上一项</span>
               </Button>
               {index >= 0 && total > 0 ? (
                 <span className="min-w-[3.5rem] px-1 text-center text-[11px] tabular-nums text-muted-foreground">
@@ -408,7 +431,7 @@ export function PreviewDialog({
                 title="下一项（键盘 →）"
                 className="h-9 border-border-strong bg-card px-3 text-xs font-medium shadow-xs"
               >
-                下一项
+                <span className="preview-direction">下一项</span>
                 <ChevronRight size={18} strokeWidth={2.2} aria-hidden="true" />
               </Button>
             </div>
@@ -422,17 +445,17 @@ export function PreviewDialog({
                 className="h-8 border-border-strong bg-card px-2.5 text-xs font-medium shadow-xs"
               >
                 <Info size={14} aria-hidden="true" />
-                {entry.kind === 'video' ? '视频详情' : '文件详情'}
+                <span className="preview-direction">{entry.kind === 'video' ? '视频详情' : '文件详情'}</span>
               </Button>
             ) : null}
             <Separator orientation="vertical" className="mx-1 hidden h-5 sm:block" />
-            <IconButton label="管理标签" size="sm" onClick={() => onEditTags(entry)}>
+            {onEditTags && <IconButton label="管理标签" size="sm" onClick={() => onEditTags(entry)}>
               <Tag size={15} aria-hidden="true" />
-            </IconButton>
-            <IconButton label="复制文件链接" size="sm" onClick={() => onCopyLink(entry)}>
+            </IconButton>}
+            <IconButton label="分享文件" size="sm" onClick={() => onCopyLink(entry)}>
               <Link2 size={15} aria-hidden="true" />
             </IconButton>
-            <Button variant="secondary" size="sm" onClick={() => onDownload(entry)}>
+            <Button aria-label="下载文件" variant="secondary" size="sm" onClick={() => onDownload(entry)}>
               <Download size={14} aria-hidden="true" />
               <span className="hidden sm:inline">下载</span>
             </Button>
@@ -442,7 +465,7 @@ export function PreviewDialog({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto bg-background/50 p-3 sm:p-4">{renderBody()}</div>
+        <div className="relative min-h-0 flex-1 overflow-auto bg-background/50 p-3 sm:p-4">{renderBody()}</div>
       </DialogContent>
     </Dialog>
   );

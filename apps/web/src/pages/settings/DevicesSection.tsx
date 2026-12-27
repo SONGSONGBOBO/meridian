@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { usePairing } from '../../hooks/usePairing';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { QRCodeSVG } from 'qrcode.react';
@@ -84,6 +85,13 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
   useEffect(() => {
     if (!desktop) return;
     void load();
+    const refresh = () => { if (!document.hidden) void load(); };
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [desktop]);
 
@@ -107,10 +115,9 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
     value: String(index),
     label: url,
   }));
-  const pairingUrl =
-    selectedDevice && activeShareUrl
-      ? `${activeShareUrl.replace(/\/+$/, '')}/?token=${encodeURIComponent(selectedDevice.token)}&remember=1`
-      : '';
+  const { url: pairingUrl, error: pairingError, renew } = usePairing(
+    selectedDevice, shareState?.enabled ? activeShareUrl : null,
+  );
 
   const createDevice = async () => {
     if (creating || busyAction) return;
@@ -374,7 +381,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                     </span>
                   </h3>
                   <span className="text-[10px] text-muted-foreground">
-                    令牌仅保存在本机数据目录
+                    已配对设备会记住令牌
                   </span>
                 </div>
                 {devices.length === 0 ? (
@@ -613,19 +620,19 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                         </label>
                       ))}
                     </fieldset>
-                    {shareState?.enabled && activeShareUrl && pairingUrl ? (
+                    {shareState?.enabled && activeShareUrl ? (
                       <>
                         <div className="mx-auto w-fit rounded-lg border border-border bg-white p-2.5 shadow-xs">
-                          <QRCodeSVG
+                          {pairingUrl ? <QRCodeSVG
                             value={pairingUrl}
                             size={176}
                             level="M"
                             bgColor="#ffffff"
                             fgColor="#111317"
-                          />
+                          /> : <span className="text-xs text-black">{pairingError || "正在生成…"}</span>}
                         </div>
                         <p className="text-[11px] leading-relaxed text-muted-foreground">
-                          用手机相机或浏览器扫码即可打开并自动带入该设备专属令牌，同时记住此设备。
+                          用手机扫码配对并记住此设备。二维码 5 分钟内有效，仅可使用一次。
                         </p>
                         {shareUrls.length > 1 ? (
                           <div className="space-y-1">
@@ -648,7 +655,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           </span>
                           <div className="flex items-start gap-1.5 rounded-md border border-border bg-card px-2 py-1.5">
                             <code className="min-w-0 flex-1 break-all font-mono text-[10px] leading-relaxed text-foreground">
-                              {selectedDevice.token}
+                              ••••••••
                             </code>
                             <IconButton
                               label="复制设备令牌"
@@ -666,9 +673,11 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-2">
+                          <Button size="sm" onClick={renew}>重新生成二维码</Button>
                           <Button
                             variant="secondary"
                             size="sm"
+                            disabled={!pairingUrl}
                             onClick={() =>
                               copyWithToast(pairingUrl, '已复制配对链接', activeShareUrl)
                             }
@@ -688,7 +697,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           </Button>
                         </div>
                         <p className="text-[10px] leading-relaxed text-muted-foreground">
-                          配对链接包含设备专属令牌，请只发送给对应设备；设备丢失或链接泄露时请立即刷新令牌或吊销该设备。
+                          配对链接只发给对应设备。重新生成后旧码失效，已配对设备不受影响。
                         </p>
                       </>
                     ) : (
@@ -708,8 +717,8 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           </div>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
                             {shareState?.enabled
-                              ? '请确认网络连接后关闭并重新开启网络共享；开启后二维码会自动显示。'
-                              : '开启网络共享后即可生成配对二维码；该设备令牌已生成，可先复制保存。'}
+                              ? '请检查 Wi-Fi 或 VPN 后刷新地址。'
+                              : '开启后即可生成一次性配对二维码。'}
                           </p>
                           {!shareState?.enabled ? (
                             <Button
@@ -729,7 +738,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           </span>
                           <div className="flex items-start gap-1.5 rounded-md border border-border bg-card px-2 py-1.5">
                             <code className="min-w-0 flex-1 break-all font-mono text-[10px] leading-relaxed text-foreground">
-                              {selectedDevice.token}
+                              ••••••••
                             </code>
                             <IconButton
                               label="复制设备令牌"

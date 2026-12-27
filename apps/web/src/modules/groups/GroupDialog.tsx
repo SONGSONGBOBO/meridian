@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { usePairing } from '../../hooks/usePairing';
 import { Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { Copy, Plus } from 'lucide-react';
@@ -173,10 +174,7 @@ export default function GroupDialog({
     }
   }
   const needsNetwork = ['device', 'invite', 'join'].includes(a.kind);
-  const url =
-    a.kind === 'device' && origin
-      ? origin + '/groups#meridian-device=' + encodeURIComponent(a.device.token)
-      : '';
+  const { url, renew, error: pairError } = usePairing(a.kind === 'device' ? a.device : null, origin, true);
   return (
     <Dialog
       open
@@ -348,16 +346,17 @@ export default function GroupDialog({
               )}
             </div>
           )}
-          {a.kind === 'device' && url && (
+          {a.kind === 'device' && origin && (
             <div className="flex flex-col items-center gap-3">
               <strong>{a.device.name}</strong>
               <div className="rounded-xl border bg-white p-4">
-                <QRCodeSVG size={184} value={url} />
+                {url ? <QRCodeSVG size={184} value={url} /> : <span className="text-black">{pairError || "生成中…"}</span>}
               </div>
               <p className="text-xs text-muted-foreground">
-                二维码含设备专属令牌，请勿转发或公开。
+                5 分钟内有效，仅可使用一次。请勿转发。
               </p>
-              <Button size="sm" onClick={() => void copy(url)}>
+              <Button size="sm" onClick={renew}>重新生成二维码</Button>
+              <Button size="sm" disabled={!url} onClick={() => void copy(url)}>
                 <Copy size={14} />
                 复制配对链接
               </Button>

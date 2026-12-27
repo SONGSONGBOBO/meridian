@@ -34,7 +34,7 @@ function GridCard({
   useEffect(() => {
     setImageFailed(false);
     setVideoFailed(false);
-  }, [entry.path]);
+  }, [entry.path, entry.modifiedAt]);
 
   const uploader = entry.video?.uploader;
   const showImage = !entry.isDir && entry.kind === 'image' && !imageFailed;
@@ -55,8 +55,9 @@ function GridCard({
       >
         {showImage ? (
           <img
-            src={api.files.rawUrl(entry.path)}
+            src={api.files.imageUrl(entry.path, 480, entry.modifiedAt)}
             alt=""
+            decoding="async"
             loading="lazy"
             className="absolute inset-0 h-full w-full object-cover"
             onError={() => setImageFailed(true)}
@@ -65,6 +66,7 @@ function GridCard({
           <img
             src={api.files.thumbUrl(entry.path)}
             alt=""
+            decoding="async"
             loading="lazy"
             className="pointer-events-none absolute inset-0 h-full w-full object-cover"
             onError={() => setVideoFailed(true)}

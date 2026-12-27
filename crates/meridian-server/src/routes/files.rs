@@ -62,6 +62,7 @@ pub(crate) struct TagBody {
 
 #[derive(Deserialize)]
 pub(crate) struct ThumbQuery {
+    size: Option<u32>,
     path: String,
 }
 
@@ -185,8 +186,22 @@ pub(crate) async fn upload_file(
     State(state): State<AppState>,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<UploadQuery>,
+    headers: HeaderMap,
     body: Body,
 ) -> ApiResult<FileWriteResponse> {
+    use meridian_core::modules::files::manage::MAX_UPLOAD_BYTES;
+    if headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|len| len > MAX_UPLOAD_BYTES as u64)
+    {
+        return Err(CoreError::bad_request(format!(
+            "文件超过 {} MiB 上限",
+            MAX_UPLOAD_BYTES / 1048576
+        ))
+        .into());
+    }
     let overwrite = query
         .overwrite
         .as_deref()
@@ -262,7 +277,7 @@ pub(crate) async fn file_thumbnail(
 ) -> Result<Response, ApiError> {
     let (bytes, content_type) = state
         .service
-        .file_thumbnail_scoped(scope, &query.path)
+        .thumbnail_for_size(scope, &query.path, query.size.unwrap_or(480))
         .await?;
     Ok(image_response(bytes, &content_type))
 }
@@ -373,7 +388,24 @@ pub(super) async fn stream_file(
     inline: bool,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let total_len = tokio::fs::metadata(&canonical).await?.len();
+    stream_open_file(
+        tokio::fs::File::open(canonical).await?,
+        name,
+        mime,
+        inline,
+        headers,
+    )
+    .await
+}
+
+pub(crate) async fn stream_open_file(
+    mut file: tokio::fs::File,
+    name: String,
+    mime: &str,
+    inline: bool,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let total_len = file.metadata().await?.len();
     let range_header = headers.get(RANGE).and_then(|v| v.to_str().ok());
     let plan = parse_range_header(range_header, total_len);
     let disposition = if inline { "inline" } else { "attachment" };
@@ -396,7 +428,6 @@ pub(super) async fn stream_file(
             Ok(response)
         }
         RangePlan::Full => {
-            let file = tokio::fs::File::open(&canonical).await?;
             let stream = ReaderStream::with_capacity(file, 64 * 1024);
             let response = common(StatusCode::OK)
                 .header(CONTENT_LENGTH, total_len.to_string())
@@ -406,7 +437,6 @@ pub(super) async fn stream_file(
         }
         RangePlan::Partial(start, end) => {
             let length = end - start + 1;
-            let mut file = tokio::fs::File::open(&canonical).await?;
             file.seek(std::io::SeekFrom::Start(start)).await?;
             let limited = file.take(length);
             let stream = ReaderStream::with_capacity(limited, 64 * 1024);

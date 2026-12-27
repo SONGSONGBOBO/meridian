@@ -6,6 +6,14 @@
 - `X-Meridian-Token: <token>`
 - 仅 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb` 与 `GET /api/events` 额外接受 `?token=<token>`（用于 `<img>/<video>/<iframe>` 与 `EventSource`）；列表、设置和其它所有写请求**不接受**查询令牌，必须使用上方请求头。
 
+### Mac 与移动浏览器
+
+桌面 LAN 监听器另外提供两个限时入口。它们使用独立的一次性码或文件授权，不接受普通设备令牌代替该授权。
+
+- `POST /api/pair` 接受 JSON `{"code":"…"}`，成功返回 `{"token":"…"}`，禁止缓存。配对码通过二维码的 URL 片段传递，有效期 5 分钟。重发、使用、设备轮换、吊销或重启共享后失效。无效码返回 410。
+- `GET /s/{code}` 只允许读取一份被明确分享的文件，按附件下载，支持单段 Range。10 分钟后或撤销后返回 404。分享由桌面命令签发，重新校验共享范围和文件版本，关闭共享时清空。已开始的传输可能继续。
+- `GET /api/system` 提供 `maxUploadBytes` 与 `imageThumbnails`，工具的 `probe` 可为 `missing / checking / ready / timeout / failed`。检测成功时按文件路径、大小和修改时间在进程内缓存版本。上传先校验已知长度，同时保留流式上限。
+
 **文件系统访问作用域**：文件接口根据连接来源自动区分作用域。来自本机回环地址（`127.0.0.1` / `::1`）的请求为 `local`：既可以继续使用旧的主共享根相对路径（保持标签与文件关联兼容），也可以使用本机绝对路径（Windows `C:/...`、`\\server\share\...`；Unix `/...`）或 `@locations` 访问整台机器的任意路径。来自其他网络地址的请求为 `remote`：拒绝所有本机绝对路径（403），只允许主共享根相对路径、`@locations`（仅列出主共享目录与配置的远程可访问路径）以及 `@root/<id>/<相对路径>`（设置中配置的额外共享路径）；每条路径都会 canonicalize 并校验位于对应根目录内，拒绝 `..` 与符号链接逃逸。嵌入/测试可通过 `ServerOptions.access_mode` 强制 `local` / `remote`。**写操作（增删改）在 local 与 remote 下都只允许发生在主共享根目录与设置中配置的共享路径内**，本机浏览共享根之外保持只读；禁止重命名 / 删除共享根目录本身。
 
 错误统一返回（包括 Axum 提取器失败，如缺少 `q`、查询参数类型不合法或畸形 JSON 请求体）：
@@ -47,7 +55,7 @@
 | POST | `/api/tools/detect` | 重新扫描工具路径（显式配置、环境变量、`<data-dir>/tools/bin`、资源目录、PATH、WinGet）并探测 yt-dlp / ffmpeg / ffprobe / lux / you-get 版本与插件目录；返回最新 `ToolsInfo` 并立即更新运行时（后续解析/下载使用新工具）。需要请求头令牌。 |
 | POST | `/api/tools/install` | body `{tool}`，`tool` ∈ `yt-dlp` / `ffmpeg`（也接受 `ytdlp` / `ffprobe` / `ffmpeg+ffprobe`，后三者下载 ffmpeg+ffprobe 压缩包）；下载并安装到 `<data-dir>/tools/bin`，立即启用并返回更新后的 `ToolsInfo`。可用 `MERIDIAN_YTDLP_DOWNLOAD_URL` / `MERIDIAN_FFMPEG_DOWNLOAD_URL` 覆盖下载地址。需要请求头令牌。 |
 
-`ToolInfo`：`{name,available,path,version}`。`lux` / `you-get` 是可选备用解析引擎，不会由 `/api/tools/install` 自动下载：需通过系统包管理器/Python 安装，或用 `MERIDIAN_LUX` / `MERIDIAN_YOU_GET`（以及 `LUX_PATH` / `YOU_GET_PATH`）指定路径；它们可用后自动参与解析回退。
+`ToolInfo`：`{name,available,path,version,probe}`。`lux` / `you-get` 是可选备用解析引擎，不会由 `/api/tools/install` 自动下载：需通过系统包管理器/Python 安装，或用 `MERIDIAN_LUX` / `MERIDIAN_YOU_GET`（以及 `LUX_PATH` / `YOU_GET_PATH`）指定路径；它们可用后自动参与解析回退。
 
 `plugins`：`{dir,dirs,plugins}`。`dir` 为受控目录 `<data-dir>/yt-dlp-plugins`；`dirs` 为当前传给 yt-dlp 的全部插件目录（含 `MERIDIAN_YTDLP_PLUGIN_DIRS`）；`plugins` 为发现的插件包名称列表（规则目录下的 `.zip` / `.whl` / `.egg` 包，或包含 `yt_dlp_plugins` 子目录的插件文件夹；不要把 `yt_dlp_plugins` 直接放在规则目录根下）。解析与下载调用 yt-dlp 时都会追加 `--plugin-dirs <dir>`；插件会以本机权限执行，请只安装可信来源。
 | GET | `/api/overview` | 总览聚合：`share`、`counts`、`completedDownloads`、`completedBytes`、`recentDownloads`、`recentReady`、`weekly`（近 7 天 done/failed/canceled） |
@@ -64,7 +72,7 @@
 | GET | `/api/files/search?path=&q=&limit=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）递归搜索文件名（忽略大小写）；`limit` 1–300 默认 100；深度 8；返回 `{query,path,items,total,truncated}` |
 | GET | `/api/files/facets` | `{tags:[{name,color,count}], authors:[{name,count}]}`（全库计数，供筛选下拉） |
 | GET | `/api/files/raw?path=&download=1` | 文件流。预览类型默认 `inline`；任何类型 `download=1` 强制附件。支持单区间 `Range`。文本类永远 `text/plain; charset=utf-8`；含 `Content-Disposition`（UTF-8 filename*）、`Accept-Ranges`、`ETag` 无。 |
-| GET | `/api/files/thumb?path=` | 本地视频封面 JPEG：`ffmpeg` 依次尝试约 5s、1.5s、首帧（跳过黑屏/播放按钮片头与极短视频）并缩放至 640 宽，按路径+大小+修改时间缓存到 `<data-dir>/thumb-cache/`；非视频/越界路径分别 400/403，加载失败/未找到 ffmpeg 返回错误（图片元素自动降级图标）。接受查询令牌。 |
+| GET | `/api/files/thumb?path=&size=` | 视频使用 ffmpeg 生成海报。Mac 图片使用 Image I/O 生成 JPEG，长边取 192、480（默认）或 1600。缓存按路径、尺寸、大小和修改时间区分。 |
 | POST | `/api/files/tags/add` | body `{path,name}`；返回该文件最新 `{path,tags}` |
 | POST | `/api/files/tags/remove` | 同上；移除最后一个引用后清理标签字典 |
 | POST | `/api/files/mkdir` | body `{path,name}`；在 `path` 目录下创建文件夹 `name`（`path` 默认共享根）；返回 `{path,size,modifiedAt}`；同名冲突 409；`name` 不允许包含路径分隔符或 Windows 非法字符，目标必须位于可写共享路径内 |

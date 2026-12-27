@@ -11,12 +11,13 @@ import {
   Sun,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { isDesktop } from '../../lib/runtime';
 import { parentRel } from '../../lib/files';
 import { usePreferences } from '../../lib/store';
 import { useResolvedTheme } from '../../hooks/useTheme';
 import { useDebouncedValue } from '../../hooks/useNow';
 import { copyText, formatBytes } from '../../lib/utils';
-import type { FileEntry, SystemInfo } from '../../lib/types';
+import type { FileEntry, SystemInfo, NetworkShareState } from '../../lib/types';
 import {
   Command,
   CommandFooter,
@@ -104,19 +105,15 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
     retry: false,
   });
 
-  const lanTarget =
-    system.server?.lanUrls[0] ??
-    (system.server
-      ? `http://${system.server.host}:${system.server.port}`
-      : typeof window !== 'undefined'
-        ? window.location.origin
-        : '');
-
+  const lanTarget = system.localAccess ? system.server?.lanUrls[0] : location.origin;
   const trimmed = query.trim().toLowerCase();
 
   const pageEntries = useMemo<PaletteEntry[]>(
     () =>
-      primaryNav().filter((item) =>
+      primaryNav().filter(item =>
+        (item.id !== 'downloads' || system.permissions?.downloads !== false) &&
+        (item.id !== 'clipboard' || system.permissions?.clipboard !== false)
+      ).filter((item) =>
         matchesQuery(trimmed, item.label, item.shortLabel, item.description, item.to),
       ).map((item) => {
         const Icon = item.icon;
@@ -128,12 +125,12 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
           run: () => navigate(item.to),
         };
       }),
-    [trimmed, navigate],
+    [trimmed, navigate, system.permissions],
   );
 
   const actionEntries = useMemo<PaletteEntry[]>(() => {
     const actions: (PaletteEntry & { keywords?: string })[] = [
-      ...(__DOWNLOADS__ ? [{
+      ...(__DOWNLOADS__ && system.permissions?.downloads !== false ? [{
         id: 'action-go-downloads',
         label: '前往下载',
         sub: '解析链接与管理下载队列',
@@ -157,27 +154,27 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
       {
         id: 'action-copy-lan',
         label: '复制局域网地址',
-        sub: lanTarget || '当前访问地址',
+        sub: lanTarget || '打开共享设置查看可用地址',
         icon: <Copy size={16} aria-hidden="true" />,
         keywords: 'lan url copy fuzhi 复制 局域网 地址',
-        run: () => {
-          void copyText(lanTarget).then((ok) => {
-            if (!ok) {
-              toast.error('复制失败，请检查浏览器剪贴板权限');
-              return;
-            }
-            const hasLan = (system.server?.lanUrls.length ?? 0) > 0;
-            toast.success(hasLan ? '已复制局域网地址' : '未开启局域网监听，已复制本机地址', {
-              description: lanTarget,
-            });
-          });
+        run: async () => {
+          try {
+            const address = isDesktop()
+              ? (await (await import('@tauri-apps/api/core')).invoke<NetworkShareState>('get_network_share_state')).urls[0]
+              : lanTarget;
+            if (!address) {
+              navigate('/settings#workspace');
+              toast.info('未找到可用的局域网地址，请检查共享与网络设置');
+            } else if (await copyText(address)) toast.success('已复制局域网地址', {description: address});
+            else toast.error('无法复制地址');
+          } catch { toast.error('请刷新网络共享状态后重试'); }
         },
       },
     ];
     return actions.filter((action) =>
       matchesQuery(trimmed, action.label, action.sub, action.keywords),
     );
-  }, [trimmed, resolved, theme, setTheme, lanTarget, navigate, system.server?.lanUrls]);
+  }, [trimmed, resolved, theme, setTheme, lanTarget, navigate, system.server?.lanUrls, system.permissions]);
 
   const fileEntries = useMemo<PaletteEntry[]>(() => {
     if (debounced.length === 0) return [];

@@ -1,3 +1,4 @@
+import { useEventsOnline } from '../../../hooks/useServerEvents';
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
@@ -11,6 +12,7 @@ export function useClipboardHistory(
   limit: number,
   enabled = true,
 ) {
+  const online = useEventsOnline();
   const [position, setPosition] = useState({ search, limit, page: 1 });
   const same = search === position.search && limit === position.limit;
   const requested = same ? position.page : 1;
@@ -19,7 +21,7 @@ export function useClipboardHistory(
     queryKey: ['clipboard', surface, search, limit, offset],
     queryFn: () => api.clipboard.list({ q: search || undefined, limit, offset }),
     enabled,
-    refetchInterval: 10_000,
+    refetchInterval: online ? false : 15_000,
     gcTime: 0,
     retry: false,
   });

@@ -114,7 +114,7 @@ export function ClipboardSection({ system }: { system: SystemInfo }) {
                 <div className="text-xs font-medium text-foreground">自动记录本机剪贴板</div>
                 <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
                   {desktop
-                    ? '桌面端后台约每秒检查一次系统剪贴板文本并保存到本机历史；自动采集的内容默认不共享。'
+                    ? '开启后记录本机复制的文本，默认仅本机可见。请注意密码和验证码也可能被记录。'
                     : '仅在桌面端生效；当前浏览器端无法后台监听系统剪贴板，可手动保存。'}
                 </p>
               </div>

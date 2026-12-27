@@ -181,6 +181,19 @@ impl AppService {
                     }
                 }
             }
+            // notify_one stores a permit if an enqueue raced this query.
+            // Sleep until the next retry instead of issuing an UPDATE every 400 ms.
+            let delay = if tasks.len() < max {
+                match sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT MIN(retry_at) FROM download_jobs WHERE status='retry_wait' AND (transfer_root IS NULL OR transfer_root=(SELECT id FROM active_root))"
+                ).fetch_one(&self.inner.pool).await {
+                    Ok(Some(at)) => Duration::from_millis(at.saturating_sub(now_ms()).clamp(10, 30_000) as u64),
+                    Ok(None) => Duration::from_secs(30),
+                    Err(_) => Duration::from_secs(1),
+                }
+            } else {
+                Duration::from_secs(30)
+            };
             tokio::select! {
                 _ = self.inner.shutdown.cancelled() => {
                     break;
@@ -192,7 +205,7 @@ impl AppService {
                     }
                     self.publish("download");
                 }
-                _ = tokio::time::sleep(Duration::from_millis(400)) => {}
+                _ = tokio::time::sleep(delay) => {}
             }
         }
         // Keep the scheduler lease until children have cleaned up their processes.
@@ -472,7 +485,7 @@ impl AppService {
         self.publish("download");
         self.publish("history");
         self.publish("parse");
-        self.inner.download_notify.notify_waiters();
+        self.inner.download_notify.notify_one();
     }
 
     async fn locate_final_file(

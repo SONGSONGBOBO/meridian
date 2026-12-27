@@ -17,7 +17,7 @@ function EntryThumb({ entry }: { entry: FileEntry }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
-  }, [entry.path]);
+  }, [entry.path, entry.modifiedAt]);
   const showThumb =
     !entry.isDir && !failed && (entry.kind === 'video' || entry.kind === 'image');
   if (!showThumb) {
@@ -25,8 +25,9 @@ function EntryThumb({ entry }: { entry: FileEntry }) {
   }
   return (
     <img
-      src={entry.kind === 'video' ? api.files.thumbUrl(entry.path) : api.files.rawUrl(entry.path)}
+      src={entry.kind === 'video' ? api.files.thumbUrl(entry.path) : api.files.imageUrl(entry.path, 192, entry.modifiedAt)}
       alt=""
+      decoding="async"
       loading="lazy"
       onError={() => setFailed(true)}
       className="mt-0.5 h-9 w-14 shrink-0 rounded-md border border-border bg-muted object-cover"
@@ -199,7 +200,7 @@ export function FileTable({
           role="row"
           key={entry.path}
           style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 62px' }}
-          className="group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 border-b border-border px-3 py-2.5 transition-colors last:border-b-0 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_88px_140px_180px] sm:items-center"
+          className="file-entry group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 border-b border-border px-3 py-2.5 transition-colors last:border-b-0 hover:bg-muted/40 sm:grid-cols-[minmax(0,1fr)_88px_140px_180px] sm:items-center"
         >
           <div role="cell" className="min-w-0">
             <div className="flex min-w-0 items-start gap-2.5">
@@ -213,11 +214,14 @@ export function FileTable({
                       ? `打开文件夹 ${entry.name}`
                       : `打开 ${entry.name}`
                   }
-                  className="block max-w-full truncate rounded-sm text-left text-sm font-medium text-foreground outline-none transition-colors hover:text-accent focus-visible:ring-2 focus-visible:ring-ring/50"
+                  aria-label={entry.isDir ? "打开文件夹 " + entry.name : "打开 " + entry.name}
+                  className="file-open block max-w-full truncate rounded-sm text-left text-sm font-medium text-foreground outline-none transition-colors hover:text-accent focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  {entry.name}
+                  {entry.extension && entry.name.length > entry.extension.length + 1 ? (
+                    <><span className="truncate">{entry.name.slice(0, -entry.extension.length - 1)}</span><span className="shrink-0">{entry.name.slice(-entry.extension.length - 1)}</span></>
+                  ) : <span className="truncate">{entry.name}</span>}
                 </button>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <div className={cn("file-subline mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1", !searchMode && !entry.tags.length && !entry.video?.uploader && !entry.isDir && "simple")}>
                   <FileSubline
                     entry={entry}
                     searchMode={searchMode}
@@ -227,7 +231,7 @@ export function FileTable({
                   />
                 </div>
                 {!entry.isDir ? (
-                  <div className="mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground sm:hidden">
+                  <div className="file-meta mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground sm:hidden">
                     {formatBytes(entry.size)} · {formatShortDate(entry.modifiedAt)}
                   </div>
                 ) : null}

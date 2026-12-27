@@ -298,3 +298,118 @@ async fn membership_is_per_group_and_fails_closed_without_the_host() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+#[tokio::test]
+async fn lan_links_are_single_file_and_pairing_is_one_time() {
+    let host = Node::start("sample").await;
+    let lan = host.server.lan.as_ref().unwrap();
+    let device = host.db.create(Some("iPhone")).unwrap();
+    let pair = lan.pairing_code(&device.id).unwrap();
+    let client = Client::new();
+    let redeem = |code: &str| {
+        client
+            .post(host.url("pair"))
+            .json(&json!({"code":code}))
+            .send()
+    };
+    let token: Value = redeem(&pair).await.unwrap().json().await.unwrap();
+    assert_eq!(token["token"], device.token);
+    assert_eq!(redeem(&pair).await.unwrap().status(), StatusCode::GONE);
+    let sys: Value = host
+        .read(&device.token, "system")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let workspace = sys["workspaceId"].as_str().unwrap();
+    let pair = lan.pairing_code(&device.id).unwrap();
+    host.db.rotate_token(&device.id).unwrap();
+    assert_eq!(redeem(&pair).await.unwrap().status(), StatusCode::GONE);
+
+    assert!(lan.share("old", "identity.txt").await.is_err());
+    let outside = host.data.path().join("elsewhere.txt");
+    std::fs::write(&outside, b"other").unwrap();
+    assert!(lan
+        .share(workspace, outside.to_str().unwrap())
+        .await
+        .is_err());
+    let code = lan.share(workspace, "identity.txt").await.unwrap();
+    let url = format!("{}/s/{code}", host.server.base_url);
+    let part = client
+        .get(&url)
+        .header("Range", "bytes=2-4")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.text().await.unwrap(), "mpl");
+    assert_eq!(
+        host.read(&code, "system").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    lan.revoke(&code);
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let code = lan.share(workspace, "identity.txt").await.unwrap();
+    std::fs::write(host.data.path().join("files/identity.txt"), "changed").unwrap();
+    assert_eq!(
+        client
+            .get(format!("{}/s/{code}", host.server.base_url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    host.server.abort().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn image_thumbnails_decode_and_cache_each_size_under_remote_scope() {
+    let host = Node::start("test").await;
+    let device = host.db.create(Some("iPhone")).unwrap();
+    let dest = host.data.path().join("files/photo.png");
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/desktop/app-icon.png"
+        ),
+        &dest,
+    )
+    .unwrap();
+    for size in [192, 480, 1600] {
+        let path = format!("files/thumb?path=photo.png&size={size}");
+        let (a, b) = tokio::join!(
+            host.read(&device.token, &path),
+            host.read(&device.token, &path)
+        );
+        assert_eq!(a.status(), StatusCode::OK);
+        assert_eq!(a.headers()["content-type"], "image/jpeg");
+        let bytes = a.bytes().await.unwrap();
+        assert!(bytes.starts_with(&[0xff, 0xd8, 0xff]));
+        assert_eq!(bytes, b.bytes().await.unwrap());
+    }
+    assert_eq!(
+        std::fs::read_dir(host.data.path().join("db/thumb-cache"))
+            .unwrap()
+            .count(),
+        3
+    );
+    std::fs::write(dest, "no longer an image").unwrap();
+    assert_eq!(
+        host.read(&device.token, "files/thumb?path=photo.png&size=192")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        host.read(&device.token, "files/thumb?path=/outside.png")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    host.server.abort().await;
+}

@@ -53,9 +53,20 @@ export default function PdfPage({ id, section, zoom, ready }: Props) {
   }, [id]);
 
   useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
+    // Orientation changes deliver several intermediate widths. Render once
+    // after layout settles instead of starting a large raster per frame.
+    let timer: number | undefined;
+    let last = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = Math.floor(entry.contentRect.width);
+      if (next === last || !next) return;
+      clearTimeout(timer);
+      if (!last) setWidth(next);
+      else timer = window.setTimeout(() => setWidth(next), 100);
+      last = next;
+    });
     observer.observe(target.current!);
-    return () => observer.disconnect();
+    return () => { observer.disconnect(); clearTimeout(timer); };
   }, []);
 
   useEffect(() => {
@@ -84,6 +95,9 @@ export default function PdfPage({ id, section, zoom, ready }: Props) {
       const task = page.render({ canvas, viewport });
       cancel = () => {
         task.cancel();
+        // Release the previous backing store on page changes, even before GC.
+        canvas.width = 0;
+        canvas.height = 0;
         page.cleanup();
       };
       await task.promise;

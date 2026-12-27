@@ -34,7 +34,7 @@ export function LibraryCard({
     ? localVideo
       ? api.files.thumbUrl(localVideo.fileRel)
       : localImage
-        ? api.files.rawUrl(localImage.fileRel)
+        ? api.files.imageUrl(localImage.fileRel, 480)
         : null
     : localVideo
       ? api.files.thumbUrl(localVideo.fileRel)

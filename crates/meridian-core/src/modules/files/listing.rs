@@ -52,7 +52,16 @@ fn sort_entries(entries: &mut [FileEntry], sort: SortMode) {
         SortMode::NameDesc => {
             entries.sort_by_cached_key(|e| (!e.is_dir, std::cmp::Reverse(natural_key(&e.name))))
         }
-        _ => entries.sort_by(|a, b| compare_entries(a, b, sort)),
+        _ => {
+            // Avoid rebuilding the natural key on every comparison when most
+            // files have the same extension, length or timestamp.
+            entries.sort_by(|a, b| compare_field(a, b, sort));
+            for tied in entries.chunk_by_mut(|a, b| compare_field(a, b, sort).is_eq()) {
+                if tied.len() > 1 {
+                    tied.sort_by_cached_key(|e| (natural_key(&e.name), e.path.clone()));
+                }
+            }
+        }
     }
 }
 
@@ -100,12 +109,12 @@ fn ext_of(entry: &FileEntry) -> &str {
     entry.extension.as_deref().unwrap_or("")
 }
 
-fn compare_entries(a: &FileEntry, b: &FileEntry, sort: SortMode) -> Ordering {
+fn compare_field(a: &FileEntry, b: &FileEntry, sort: SortMode) -> Ordering {
     let dir_ord = b.is_dir.cmp(&a.is_dir);
     if dir_ord != Ordering::Equal {
         return dir_ord;
     }
-    let field = match sort {
+    match sort {
         SortMode::NameAsc => natural_cmp(&a.name, &b.name),
         SortMode::NameDesc => natural_cmp(&b.name, &a.name),
         SortMode::MtimeDesc => b.modified_at.cmp(&a.modified_at),
@@ -138,11 +147,7 @@ fn compare_entries(a: &FileEntry, b: &FileEntry, sort: SortMode) -> Ordering {
                 ext_of(b).cmp(ext_of(a))
             }
         }
-    };
-    if field != Ordering::Equal {
-        return field;
     }
-    natural_cmp(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))
 }
 
 /// Extract every `[token]` group from a file stem. Used for `[source-id]` recognition.
@@ -206,7 +211,9 @@ const SKIP_NAMES: &[&str] = &[
 /// Hide OS bookkeeping and repository metadata from the browser, matching the
 /// legacy lan-files behavior (important when sharing a whole drive root).
 pub(crate) fn skip_entry_name(name: &str) -> bool {
-    name.starts_with(".meridian-upload-")
+    name.eq_ignore_ascii_case(".DS_Store")
+        || name.starts_with("._")
+        || name.starts_with(".meridian-upload-")
         || name.starts_with(".meridian-tmp-")
         || SKIP_NAMES
             .iter()
@@ -1027,11 +1034,18 @@ mod tests {
             entry("a.txt", false, 10, 2),
             entry("folder-a", true, 0, 3),
         ];
-        v.sort_by(|a, b| compare_entries(a, b, SortMode::SizeDesc));
+        sort_entries(&mut v, SortMode::SizeDesc);
         assert_eq!(v[0].name, "folder-a");
         assert_eq!(v[1].name, "folder-z");
         assert_eq!(v[2].name, "a.txt"); // equal size -> natural name ascending
         assert_eq!(v[3].name, "b.txt");
+    }
+
+    #[test]
+    fn hidden_finder_metadata_is_skipped_but_dotfiles_are_visible() {
+        assert!(skip_entry_name(".DS_Store"));
+        assert!(skip_entry_name("._IMG_0002.HEIC"));
+        assert!(!skip_entry_name(".notes"));
     }
 
     #[tokio::test]

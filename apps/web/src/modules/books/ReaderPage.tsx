@@ -324,10 +324,12 @@ function Reader({ book, back, writable, deletable }: Props) {
         }}
         onTouchStart={(e) => {
           const p = e.touches[0];
-          touch.current = e.touches.length === 1 ? [p.clientX, p.clientY] : null;
+          touch.current = e.touches.length === 1 && p.clientX > 28 && p.clientX < innerWidth - 28
+            ? [p.clientX, p.clientY] : null;
         }}
+        onTouchCancel={() => { touch.current = null; }}
         onTouchEnd={(e) => {
-          if (!touch.current || window.getSelection()?.toString() || (pdf && settings.zoom > 1)) return;
+          if (!touch.current || (window.visualViewport?.scale ?? 1) > 1.01 || window.getSelection()?.toString() || (pdf && settings.zoom > 1)) return;
           const dx = e.changedTouches[0].clientX - touch.current[0],
             dy = e.changedTouches[0].clientY - touch.current[1];
           if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 2) jump(section + (dx < 0 ? 1 : -1));

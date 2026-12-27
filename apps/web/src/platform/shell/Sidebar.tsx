@@ -12,6 +12,7 @@ import {
 } from '../registry';
 
 interface SidebarProps {
+  permissions?: { clipboard: boolean; downloads: boolean } | null;
   collapsed: boolean;
   sseStatus: ServerEventsStatus;
   pendingBadge: string | null;
@@ -79,7 +80,7 @@ function GroupLabel({ label, collapsed }: { label: string; collapsed: boolean })
   );
 }
 
-export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: SidebarProps) {
+export function Sidebar({ permissions, collapsed, sseStatus, pendingBadge, runningCount }: SidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const statusLabel =
@@ -112,7 +113,10 @@ export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: Si
         {TOOL_MODULES.map((module) => (
           <div key={module.id} className="space-y-1">
             <GroupLabel label={module.name} collapsed={collapsed} />
-            {module.navItems.map((item) => (
+            {module.navItems.filter(item =>
+              (item.id !== 'downloads' || permissions?.downloads !== false) &&
+              (item.id !== 'clipboard' || permissions?.clipboard !== false)
+            ).map((item) => (
               <SidebarLink
                 key={item.id}
                 item={item}
@@ -137,7 +141,7 @@ export function Sidebar({ collapsed, sseStatus, pendingBadge, runningCount }: Si
         ))}
         <button
           type="button"
-          onClick={() => navigate(__DOWNLOADS__ ? '/downloads' : '/settings#workspace')}
+          onClick={() => navigate(__DOWNLOADS__ && permissions?.downloads !== false ? '/downloads' : '/settings#workspace')}
           title={!__DOWNLOADS__ ? statusLabel : `${statusLabel} · ${runningCount > 0 ? `${runningCount} 个任务运行中` : '当前没有运行中的任务'}`}
           className={cn(
             'flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-xs transition-colors outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',

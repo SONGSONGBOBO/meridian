@@ -1,4 +1,6 @@
 mod assets;
+mod lan;
+pub use lan::LanAccess;
 mod error;
 pub mod groups;
 pub mod http;
@@ -54,6 +56,7 @@ impl ServerOptions {
 }
 
 pub struct ServerHandle {
+    pub lan: Option<LanAccess>,
     pub base_url: String,
     pub port: u16,
     pub token: Option<String>,
@@ -65,6 +68,9 @@ pub struct ServerHandle {
 impl ServerHandle {
     /// Stop accepting requests and wait for the server future to finish.
     pub async fn shutdown(self) {
+        if let Some(lan) = &self.lan {
+            lan.clear();
+        }
         self.shutdown.cancel();
         let _ = self.join.await;
     }
@@ -73,6 +79,9 @@ impl ServerHandle {
     /// without waiting for long-lived connections (such as SSE streams) to
     /// close. Used when toggling the desktop LAN share or rebinding it.
     pub async fn abort(self) {
+        if let Some(lan) = &self.lan {
+            lan.clear();
+        }
         self.shutdown.cancel();
         self.join.abort();
         let _ = self.join.await;
@@ -148,6 +157,34 @@ fn local_ipv4s() -> Vec<Ipv4Addr> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the OS owns this linked list until freeifaddrs. Check the
+        // address family before accessing sockaddr_in, and copy addresses out.
+        unsafe {
+            let mut head = std::ptr::null_mut();
+            if libc::getifaddrs(&mut head) == 0 {
+                let mut cursor = head;
+                while let Some(entry) = cursor.as_ref() {
+                    cursor = entry.ifa_next;
+                    let flags = entry.ifa_flags as i32;
+                    if flags & libc::IFF_UP == 0
+                        || flags & (libc::IFF_LOOPBACK | libc::IFF_POINTOPOINT) != 0
+                        || entry.ifa_addr.is_null()
+                        || (*entry.ifa_addr).sa_family as i32 != libc::AF_INET
+                    {
+                        continue;
+                    }
+                    let addr = &*entry.ifa_addr.cast::<libc::sockaddr_in>();
+                    let ip = Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
+                    if is_usable_lan_ipv4(ip) && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+                libc::freeifaddrs(head);
+            }
+        }
+    }
     if let Some(ip) = local_ipv4() {
         if is_usable_lan_ipv4(ip) && !ips.contains(&ip) {
             ips.push(ip);
@@ -155,6 +192,14 @@ fn local_ipv4s() -> Vec<Ipv4Addr> {
     }
     ips.sort_by_key(|ip| (lan_priority(*ip), *ip));
     ips
+}
+
+/// Recompute addresses when the pairing UI is reopened or the network changes.
+pub fn lan_urls(port: u16) -> Vec<String> {
+    local_ipv4s()
+        .into_iter()
+        .map(|ip| format!("http://{ip}:{port}"))
+        .collect()
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -170,9 +215,7 @@ fn build_meta(host: &str, port: u16, token_required: bool) -> ServerMeta {
     let mut lan_urls = Vec::new();
     let unspecified = host == "0.0.0.0" || host == "::" || host == "[::]";
     if unspecified {
-        for ip in local_ipv4s() {
-            lan_urls.push(format!("http://{ip}:{port}"));
-        }
+        lan_urls = self::lan_urls(port);
     } else if let Ok(ip) = host.parse::<IpAddr>() {
         if !ip.is_loopback() && !ip.is_unspecified() {
             lan_urls.push(format!("http://{host}:{port}"));
@@ -213,6 +256,10 @@ pub async fn spawn_server(
         options.host.clone()
     };
     let base_url = format!("http://{base_host}:{port}");
+    let lan = options
+        .share_devices
+        .as_ref()
+        .map(|store| LanAccess::new(service.clone(), store.clone()));
     let app = http::build_router(
         service,
         token.clone(),
@@ -221,6 +268,11 @@ pub async fn spawn_server(
         meta.clone(),
         options.cors_origins,
     );
+    let app = if let Some(lan) = &lan {
+        app.merge(lan.routes())
+    } else {
+        app
+    };
     let shutdown = CancellationToken::new();
     let shutdown_wait = shutdown.clone();
     let join = tokio::spawn(async move {
@@ -237,6 +289,7 @@ pub async fn spawn_server(
         }
     });
     Ok(ServerHandle {
+        lan,
         base_url,
         port,
         token,
