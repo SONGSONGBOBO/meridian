@@ -10,7 +10,9 @@ export function mobileNavigation<T extends { id: string }>(
     return true;
   });
   if (allowed.length <= 5) return { visible: allowed, more: [] as T[] };
-  const primary = ['files', 'downloads', 'library', 'clipboard'];
+  const primary = items.some((item) => item.id === 'videos')
+    ? ['files', 'videos', 'downloads', 'clipboard']
+    : ['files', 'downloads', 'library', 'clipboard'];
   const visible = allowed.filter((item) => primary.includes(item.id));
   for (const item of allowed) {
     if (visible.length === 4) break;

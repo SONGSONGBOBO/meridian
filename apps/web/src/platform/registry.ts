@@ -2,6 +2,7 @@ import {
   Activity,
   Network,
   BookOpen,
+  CirclePlay,
   Clipboard,
   Download,
   FolderOpen,
@@ -64,6 +65,15 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       description: '浏览、搜索、排序、标签与预览共享空间中的文件',
       groupId: 'media-vault',
     },
+    ...(__VIDEOS__ ? [{
+      id: 'videos',
+      label: '视频',
+      shortLabel: '视频',
+      to: '/videos',
+      icon: CirclePlay,
+      description: '浏览和播放共享空间中的视频',
+      groupId: 'media-vault',
+    }] : []),
     ...(__DOWNLOADS__ ? [{
       id: 'downloads',
       label: '下载',

@@ -90,6 +90,14 @@ export function isPreviewable(kind: string): boolean {
   return ['image', 'video', 'audio', 'pdf', 'text'].includes(kind);
 }
 
+export function hasVideoPreview(file: {
+  isDir?: boolean;
+  kind: string;
+  size: number | null;
+}): boolean {
+  return !file.isDir && file.kind === 'video' && file.size !== 0;
+}
+
 export function fileKindLabel(kind: string): string {
   switch (kind) {
     case 'folder': return '文件夹';
