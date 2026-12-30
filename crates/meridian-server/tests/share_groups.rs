@@ -13,6 +13,8 @@ struct Node {
     data: TempDir,
     db: Arc<ShareDeviceStore>,
     server: ServerHandle,
+    #[cfg(feature = "library")]
+    service: AppService,
 }
 impl Node {
     async fn start(name: &str) -> Self {
@@ -21,6 +23,8 @@ impl Node {
         let mut config = CoreConfig::new(&root, data.path().join("db"));
         config.discover_tools = false;
         let service = AppService::new(config).await.unwrap();
+        #[cfg(feature = "library")]
+        let scan_service = service.clone();
         std::fs::write(root.join("identity.txt"), name).unwrap();
         let db = ShareDeviceStore::open(&data.path().join("db"));
         let mut options = ServerOptions::embedded("");
@@ -28,7 +32,13 @@ impl Node {
         options.share_devices = Some(db.clone());
         options.access_mode = Some(AccessScope::Remote);
         let server = spawn_server(service, options).await.unwrap();
-        Self { data, db, server }
+        Self {
+            data,
+            db,
+            server,
+            #[cfg(feature = "library")]
+            service: scan_service,
+        }
     }
     fn url(&self, path: &str) -> String {
         format!("{}/api/{path}", self.server.base_url)
@@ -412,4 +422,126 @@ async fn image_thumbnails_decode_and_cache_each_size_under_remote_scope() {
         StatusCode::FORBIDDEN
     );
     host.server.abort().await;
+}
+
+#[tokio::test]
+async fn tv_metadata_is_scoped_and_subtitles_are_logical_paths() {
+    let host = Node::start("tv").await;
+    let dir = host.data.path().join("files");
+    for f in ["临海.mp4", "临海.zh.srt", "临海.vtt", "临海2.srt"] {
+        std::fs::write(dir.join(f), b"demo").unwrap();
+    }
+    let device = host.db.create(Some("TV")).unwrap();
+    let fetch = |token: &str, path: &str| {
+        Client::new()
+            .get(host.url("media/info"))
+            .query(&[("path", path)])
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(
+        fetch("invalid", "临海.mp4").await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = fetch(&device.token, "临海.mp4")
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let info: Value = response.json().await.unwrap();
+    assert_eq!(info["size"], 4);
+    assert!(info["modifiedAt"].as_i64().unwrap() > 0);
+    assert_eq!(info["subtitles"], json!(["临海.vtt", "临海.zh.srt"]));
+    assert!(!fetch(&device.token, "../db/meridian.sqlite")
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+}
+
+/// Run explicitly with a JDK, Android SDK, FFmpeg and the TV Gradle wrapper.
+/// The two listeners only bind to loopback, and use fresh temporary databases.
+#[cfg(feature = "library")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+#[ignore = "Android TV and FFmpeg integration"]
+async fn tv_roundtrip() {
+    let hub = Node::start("hub").await;
+    let other = Node::start("other").await;
+    let dir = other.data.path().join("files");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=3:size=640x360:rate=24",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(dir.join("星空 + 海 #1.mp4"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::write(
+        dir.join("星空 + 海 #1.zh.srt"),
+        "1\n00:00:00,000 --> 00:00:02,000\nMeridian\n",
+    )
+    .unwrap();
+    let scan = other.service.scan_library().await.unwrap();
+    assert_eq!(scan.media_files, 1);
+    let group = hub.db.save_group(None, "Family", "Home", vec![]).unwrap();
+    hub.add(&group, &other, "Storage").await;
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/android-tv")
+        .canonicalize()
+        .unwrap();
+    let runner = std::env::var_os("MERIDIAN_TEST_GRADLE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            project.join(if cfg!(windows) {
+                "gradlew.bat"
+            } else {
+                "gradlew"
+            })
+        });
+    let mut client = tokio::process::Command::new(runner)
+        .current_dir(project)
+        .env("MERIDIAN_TV_FIXTURE", &hub.server.base_url)
+        .args([
+            ":app:testDebugUnitTest",
+            "--tests",
+            "*LiveServerTest",
+            "--console=plain",
+        ])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let lan = hub.server.lan.as_ref().unwrap();
+    let mut paired = false;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(300), async {
+        loop {
+            if let Some(status) = client.try_wait().unwrap() {
+                break status;
+            }
+            if let Some(req) = lan.pending_pair_requests().first() {
+                assert_eq!(req.name, "TV roundtrip");
+                let device = lan.approve_pair_request(&req.id).unwrap();
+                assert_eq!(device.permissions, DevicePermissions::default());
+                hub.db
+                    .save_group(Some(group.clone()), "Family", "Home", vec![device.id])
+                    .unwrap();
+                paired = true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(result.success() && paired);
 }
