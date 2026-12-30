@@ -6,6 +6,17 @@
 - `X-Meridian-Token: <token>`
 - 仅 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb` 与 `GET /api/events` 额外接受 `?token=<token>`（用于 `<img>/<video>/<iframe>` 与 `EventSource`）；列表、设置和其它所有写请求**不接受**查询令牌，必须使用上方请求头。
 
+### Android TV
+
+电视与手机共用设备授权模型。以下配对申请仅在桌面端共享监听器提供，普通客户端不能通过 HTTP 批准配对。原先的扫码配对保持兼容。
+
+- `POST /api/pair/request` 提交 `{"name":"客厅电视"}`，返回 `{code, secret, expiresIn}`。code 是六位字符串，保留前导零，仅用于人工核对。secret 是申请者的临时高熵凭据，禁止放进 URL 或日志。有效期 300 秒，同一监听器最多同时保留 16 份申请。每个来源 IP 每 30 秒最多申请 5 次、轮询 90 次。
+- 桌面命令 `list_pair_requests` 列出待确认申请。用户通过 `approve_pair_request` 或 `reject_pair_request` 按申请 ID 批准或拒绝。批准会新建独立只读设备。若设备未领取凭据，可从授权设备列表吊销。
+- `POST /api/pair/poll` 提交 `{"secret":"…"}`。等待返回 202 和 `{"status":"pending"}`，成功仅一次返回 200 和 `{"token":"…"}`。无效、过期或拒绝返回 410，限流返回 429。设备凭据用 Authorization Bearer 请求，图片和播放器也走相同的来源校验。
+- `GET /api/capabilities` 返回 `{protocol:1,serverId,rootId,library,groups}`。服务端标识保存在私有数据库，主根标识反映当前共享路径。二者可用于分开本地播放记录。工作区变更保护仍由 workspaceId 负责。开启桌面 LAN 共享时尽力发布 `_meridian._tcp.local.` 服务，TXT 仅含公开 id 和 version。发现结果不是身份证明。
+- `GET /api/library?playableOnly=true&category=video&limit=24&offset=0` 按可读、非空且扩展名属于视频的本地文件筛选档案，不验证解码器。每个档案可包含多个 localFiles，带 size 和 modifiedAt。totalIsExact 为 false 时 total 是下限，下一页按 offset + items.length 前进，小于 total 表示有下一页。统计维度仍基于整个资料库。深页会重新检查之前的候选，列表不会因失效文件而产生分页空位。GET 只读快照，旧客户端附带的 `background=true` 不会触发扫描。
+- `GET /api/media/info?path=…` 返回 `{path,size,modifiedAt,subtitles}`。modifiedAt 为毫秒。subtitles 是同目录、同文件名主干且通过读权限校验的逻辑路径，支持 srt、vtt、zh.srt、zh.vtt、en.srt、en.vtt、zh-CN.srt、zh-TW.srt，单个不超过 4 MiB。媒体和字幕均通过 `GET /api/files/raw?path=…` 读取。该接口不触发转码。
+
 ### Mac 与移动浏览器
 
 桌面 LAN 监听器另外提供两个限时入口。它们使用独立的一次性码或文件授权，不接受普通设备令牌代替该授权。
@@ -37,12 +48,12 @@
 
 ## 工作区与设备权限
 
-**写入前置条件** 先从 `GET /api/system` 取得 `workspaceId`。对 `/api/files` 及其子路由的写操作、手动扫描、开始下载、重试、处理重复文件、取消、控制任务、保存下载策略及清理缓存，请加请求头 `X-Meridian-Workspace`，值为打开页面时取得的标识。标识缺失或工作区已变更时返回 409 和 `workspace_changed`。主机重启或切换目录后需重新获取列表并由用户确认操作，不应自动重试旧写入。桌面 LAN 监听器的回环连接也按远程范围处理。
+**写入前置条件** 先从 `GET /api/system` 取得 `workspaceId`。对文件、书籍和下载的非只读操作、`POST /api/library/scan`、`PUT /api/media/sources` 与 `POST /api/media/index`，请加请求头 `X-Meridian-Workspace`，值为打开页面时取得的标识。标识缺失或工作区已变更时返回 409 和 `workspace_changed`。主机重启或切换目录后需重新获取列表并由用户确认操作，不应自动重试旧写入。桌面 LAN 监听器的回环连接也按远程范围处理。
 
 主共享目录下的 `@root` 与 `@locations` 保留给虚拟位置，禁止用它们创建或替换普通条目。原有同名目录通过本机绝对路径读取。
 
 
-设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，主机可以一键为选中设备设置文件增删权限，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理与 PATCH 设置要求本机访问。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
+设备访问时 `GET /api/system` 返回 `permissions`，包含 `write`、`delete`、`downloads`、`clipboard`。新设备默认仅可读，主机可以一键为选中设备设置文件增删权限，删除需同时满足前两项，剪贴板还需主机开启共享。固定令牌与桌面本机服务该字段为 null。所有远程连接均隐藏根目录、数据目录和工具的实际路径，工具管理、PATCH 设置、`/api/media/sources` 与 `/api/media/index` 要求本机访问；远程设备即使持有令牌，访问媒体来源与索引控制接口也返回 403，且这些接口不接受查询令牌。可选 `expectedDefaults: [原并发数, 原目录]` 用于防止覆盖已变更的默认值，冲突返回 409。
 
 `GET /api/files` 支持 `limit`（1–500）与 `offset`。省略 limit 保持全量兼容。返回 total 为原目录数，matched 为筛选后条目数。请求 `navigation=true` 才附加同一排序和筛选下的 `previewPaths`。同时传 `around=<条目的逻辑路径>` 时，最多返回 33 个首尾环绕的邻近路径，锚点位于 `floor(length / 2)`。`previewIndex` 是锚点在全目录可预览项中的零基序号，`previewTotal` 为可预览总数。锚点不存在时返回空数组并省略序号。目录分页和搜索均可传 `refresh=true` 跳过短期缓存。资料库 `overview=true` 只返回总数和分类等统计，不展开本地文件。
 
@@ -69,7 +80,7 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/files?path=&sort=&tag=&author=` | 列目录；`path` 支持主共享根相对路径（默认 `""`）、`@locations`（位置页）、`@root/<id>/...`（额外共享路径），本机 `local` 请求还支持绝对路径；`sort` ∈ `name-asc, name-desc, mtime-desc, mtime-asc, size-desc, size-asc, type-asc, type-desc`（默认 `name-asc`，非法回退）；`tag` / `author` 同时给出取交集，只筛当前目录顶层文件并隐藏目录；返回 `{path,parent,breadcrumbs,entries,total,filtered,sort,rootName,writable}`，`writable` 表示当前目录是否位于可写共享路径内 |
-| GET | `/api/files/search?path=&q=&limit=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）递归搜索文件名（忽略大小写）；`limit` 1–300 默认 100。深度 8，最多访问 50,000 项。返回 `{query,path,items,total,truncated}` |
+| GET | `/api/files/search?path=&q=&limit=&refresh=&engine=&kind=&global=` | 从 `path`（默认根，支持上述逻辑路径；`@locations` 不可搜索）搜索文件名。原目录搜索忽略大小写，`limit` 1–300 默认 100，深度 8，最多访问 50,000 项。新增 `engine`、`kind` 与 `global`，响应保留 `{query,path,items,total,truncated}` 并增加 `engine`、`notice`；完整规则见「手动文件索引与搜索」 |
 | GET | `/api/files/facets` | `{tags:[{name,color,count}], authors:[{name,count}]}`（全库计数，供筛选下拉） |
 | GET | `/api/files/raw?path=&download=1` | 文件流。预览类型默认 `inline`；任何类型 `download=1` 强制附件。支持单区间 `Range`。文本类永远 `text/plain; charset=utf-8`；含 `Content-Disposition`（UTF-8 filename*）、`Accept-Ranges`、`ETag` 无。 |
 | GET | `/api/files/thumb?path=&size=` | 视频使用 ffmpeg 生成海报。Mac 图片使用 Image I/O 生成 JPEG，长边取 192、480（默认）或 1600。缓存按路径、尺寸、大小和修改时间区分。 |
@@ -98,7 +109,81 @@
 
 `FileEntry`：`{name,path,isDir,size,modifiedAt,kind,extension,tags:[TagRef],video: VideoBrief|null}`；`kind` ∈ `folder,image,video,audio,pdf,text,archive,other`。`path` 为该条目在当前逻辑命名空间下的规范路径（主共享根相对路径 / `@root/<id>/...` / 本机绝对路径 / `@locations` 子项），统一使用正斜杠；标签按该逻辑路径的稳定 key 存储（本机绝对路径使用 `abs:` 前缀，旧相对路径 key 保持不变）。
 
-写操作限制：`mkdir` / `upload` / `text` / `rename` / `delete` 都必须使用请求头令牌（不接受 query token）；只能作用于主共享根或 `@root/<id>` 配置路径内，越界返回 403；`rename` / `delete` 的目标经 canonicalize 校验，禁止删除或重命名共享根目录；所有写操作成功后发布 SSE `files` 与 `library` 事件，并将 `settings.library_last_scan_at` 标记失效。
+写操作限制：`mkdir` / `upload` / `text` / `rename` / `delete` 都必须使用请求头令牌（不接受 query token）；只能作用于主共享根或 `@root/<id>` 配置路径内，越界返回 403；`rename` / `delete` 的目标经 canonicalize 校验，禁止删除或重命名共享根目录；所有写操作成功后发布 SSE `files` 与 `library` 事件。文件增删改会同步尝试按路径更新匹配的索引。目录操作、扫描进行中或暂停、目标状态暂时无法确认、增量失败等情况会标记待重新扫描，之后由用户明确执行扫描。单个文件写入不在当前来源或类别范围内，或来源已禁用时只跳过索引，不会自动触发完整遍历。
+
+### 手动文件索引与搜索
+
+手动文件索引始终随 `files` 模块提供，独立于媒体来源、资料库 SQLite 索引和下载目录。普通 `GET`、页面打开和服务启动都不会自动建立、重建或遍历索引。HTTP 路由始终注册，其中索引管理接口仅允许本机访问：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/search/index` | 返回当前工作区的 `FileIndexStatus`。不触发扫描或目录遍历 |
+| POST | `/api/search/index` | 请求体直接是 `FileIndexCommand`，返回更新后的 `FileIndexStatus`。仅 `AccessScope::Local`，必须带 `X-Meridian-Workspace` |
+| GET | `/api/search/index/cover-cache` | 仅本机用户在设置页手动点击“统计封面缓存”时调用，再次点击可刷新。统计 `<data-dir>/thumb-cache` 第一层中的 `file-*.jpg` 与 `media-*.img` 普通文件并返回 `{bytes, files}`，不递归子目录，忽略链接、重解析点和其他文件，目录不存在时返回 `{bytes: 0, files: 0}`。表示这台服务所有工作区共用的封面缓存，独立于索引快照，`clear` 索引不影响它 |
+
+以上接口沿用请求头令牌鉴权，不接受 query token。来自 LAN 或其他非回环来源的请求访问管理接口返回 403。`GET /api/search/index/cover-cache` 是显式按需统计，每次点击请求一次，不随启动、状态轮询或其他 GET 自动运行。
+
+```json
+{
+  "action": "build",
+  "path": "",
+  "kinds": [],
+  "persistent": true,
+  "watch": false,
+  "confirmVolume": false
+}
+```
+
+`FileIndexCommand` 除 `action` 外的字段缺省值如示例。`action` 默认空字符串且必须显式提供，支持以下动作：
+
+| action | 行为 |
+| --- | --- |
+| `build` | 后台显式建立指定范围的索引并立即返回状态。`path` 为空表示主共享根，也支持主共享根内目录、已授权共享目录 `@root/<id>/...`、本机绝对目录及盘符/文件系统根。`@locations` 和单独的 `@root` 被拒绝。盘符或文件系统根必须传 `confirmVolume=true`，且禁止 `watch=true`。`watch=true` 同时要求 `persistent=true`。新索引完整成功后替换当前工作区旧索引并停止旧监听，失败或取消保留旧索引 |
+| `pause` / `resume` | 设置或清除手动暂停。暂停期间构建在检查点等待，监听到达的事件只缓冲，不应用变化也不写快照。播放暂缓同样只缓冲 |
+| `cancel` | 取消当前构建并返回状态，不删除已提交索引或源文件 |
+| `clear` | 清除当前工作区内存索引和该工作区持久快照，停止监听并取消进行中的构建。不删除源文件、媒体来源、资料库 `library_files`、视频档案、标签或其他工作区快照 |
+
+`kinds` 为文件收录筛选，缺省或 `[]` 表示全部文件，可多选 `video`、`audio`、`image`、`document`。`build` 会去除空白、转为小写并去重，未知类型返回 400，其他控制动作忽略该字段。`document` 收录 `pdf`、`txt`、`md`、`markdown`、`rtf`、`csv`、`doc`、`docx`、`ppt`、`pptx`、`xls`、`xlsx`、`odt`、`ods`、`odp`、`epub`。筛选只影响文件是否进入索引，不跳过目录遍历，目录条目与目录关系保留。监听模式只纳入或移除命中类型的文件，跨类型重命名会按两侧分别处理，不相关类型的修改不会标脏或触发快照写入，可观察到的目录变化仍标记待核对。索引根必须是普通目录，拒绝符号链接、重解析点、隐藏或系统根、内部传输目录及数据目录。监听还会拒绝包含数据目录的父目录，并始终忽略该子树。
+
+`persistent=false` 的临时索引只保留在内存，不创建或覆盖持久快照。`persistent=true` 在 `<data-dir>/file-index/<工作区标识>/snapshot.bin` 保存独立二进制快照，不写入 SQLite 业务库。同一工作区同时只有一个活动索引根。恢复旧快照时会重新验证主共享根、授权目录和逻辑范围，并把 `dirty` 设为 `true`，因为停机期间的变化未知，需要用户明确重建核对。快照损坏、来源被撤销或目录已变化时返回可读错误并保持未就绪，不自动重扫或重建。临时构建也不会修改已有持久快照。
+
+`FileIndexStatus` 字段（JSON camelCase）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `ready` / `running` | 是否存在可查询活动索引，以及是否有后台构建 |
+| `path` / `kinds` | 活动索引的逻辑根，空字符串表示主共享根，以及规范化的收录类型列表 |
+| `persistent` / `diskBytes` | 当前活动索引是否为持久索引，以及当前工作区保留的持久快照字节数。临时索引覆盖活动根时，`diskBytes` 仍可能对应上一个持久索引，不代表临时索引已落盘 |
+| `paused` / `playbackPaused` | 手动暂停或播放暂缓是否生效，以及其中播放暂缓的状态 |
+| `visited` / `files` / `directories` / `skipped` | 运行中进度、当前可查询目录中的文件数与目录数（不含根）、扫描跳过项数 |
+| `memoryBytes` / `builtAt` | 当前内存目录估算字节数和最近建立时间（毫秒） |
+| `dirty` | 快照可能陈旧或结果需要重新核对。恢复、目录变化、溢出等异常会保持该提示，普通增量成功落盘后清除 |
+| `watching` / `watchSupported` / `error` | 原生监听是否运行、当前构建是否支持监听以及最近错误。监听依赖 `library` 特性 |
+| `everythingCompiled` / `everythingAvailable` | 是否在 Windows 上编译可选 Everything 适配，以及本地 DLL/架构/进程前提是否满足。实际查询仍以 IPC 返回为准 |
+
+增量监听使用 `notify` 原生事件，仅在持久目录明确勾选 `watch` 时启动。单文件增删改名经去抖与有界合并后在阻塞线程分批更新。首次实际变化至少等待 30 秒静默后写快照，之后两次写入至少间隔 5 分钟并仍需静默，无变化不写。目录结构变化、事件或待处理队列溢出、链接/重解析点、权限及无法确认的路径状态保留旧索引并标记 `dirty`，不会自动全量重扫。监听在索引替换、清除、关闭或丢弃时终止，不监听整盘，也不需要管理员权限或第三方程序。对于已消失且后缀未命中 `kinds` 的单个路径，事件本身不携带可靠目录类型，无法仅凭路径判定其为目录。可观察的目录元数据或显式目录事件仍会标脏。
+
+`GET /api/files/search` 新增参数：
+
+| 参数 | 取值与行为 |
+| --- | --- |
+| `engine` | `auto`（默认）、`directory`、`index`、`everything`，其他值 400 |
+| `kind` | `""`（全部）、`video`、`audio`、`image`、`folder`、`file`，其他值 400 |
+| `global` | 布尔值。仅本机可用。`global=true&engine=directory` 返回 400 |
+| `refresh` | 保留原语义，只刷新目录搜索短期缓存，不触发任何磁盘重扫或索引重建 |
+
+`q` 通常为必填文件名查询。仅 `engine=index&kind=video&global=true` 允许空 `q` 浏览索引中的全部视频。`limit` 夹取到 1–300，默认 100。`SearchResponse` 保留 `query`、`path`、`items`、`total`、`truncated`，并增加 `engine`（`directory`、`index`、`everything` 或 `none`）和可选 `notice`。`total` 仍为本次返回项数，`truncated` 表示还有未返回结果。
+
+搜索引擎行为：
+
+- `auto`：非全局搜索先解析 `path`。当前目录被活动索引覆盖时使用 `index`，未覆盖时回退原有有界 `directory` 搜索。盘符或文件系统根未建索引时返回 `engine:"none"` 和可操作提示，不自动递归。全局搜索优先查询整个活动索引，没有索引时仅在主共享根不是盘符根时回退有界目录搜索。
+- `directory`：始终使用原有有界目录遍历，深 8 层、最多 50,000 项，并遵守原访问范围。它不会使用活动索引，也不能与 `global=true` 组合。
+- `index`：只查询当前工作区活动索引，可对当前索引根的子目录使用，全局搜索查询整个索引。索引不存在或当前路径不在其范围内时返回空列表、`engine:"none"` 和 `notice`，不隐式走盘。
+- `everything`：仅 Windows 且编译 `everything` 后端后可用。非全局搜索限制在请求路径内，`global=true` 时限制在主共享根。未编译、未配置、未运行或 IPC/数据库不可用时返回 `engine:"none"` 和提示，不隐式走盘。查询结果仍会重新校验路径边界、数据目录、跳过项和实时文件状态。
+
+活动索引处于 `dirty` 时，`index` 结果仍可返回，并附带“结果可能不是最新”的 `notice`。远程请求（非本机回环）调用 `global=true`、`engine=index` 或 `engine=everything` 均返回 403。远程的 `auto` 会忽略本机索引并按允许的共享目录走原有有界目录搜索，`directory` 也只能访问主共享根和已授权共享目录，不能枚举本机索引、Everything 或数据目录。
+
+**Everything 配置**：`everything` 是 Windows 专用、显式启用的后端开关，不是 UI 开关，也不由 `full` 默认包含。它与原有 32 组 UI 特性组合形成 64 种前后端发布组合。运行前需安装并启动官方非 Lite 版 Everything，设置 `MERIDIAN_EVERYTHING_DLL` 为匹配进程架构的本机绝对 `.dll` 路径。服务只加载该官方 SDK DLL 并通过其 IPC 接口查询，不捆绑 DLL、不自动安装或启动 Everything、不请求管理员权限，也未自行实现 NTFS 元数据或 MFT/USN 读取。
 
 ## 解析队列
 
@@ -205,20 +290,20 @@
 | DELETE | `/api/history/downloads/{id}` | 删除一条历史下载；204 |
 | DELETE | `/api/history/downloads` | 清空历史下载；`{removed}` |
 | GET | `/api/library?q=&uploader=&extractor=&category=&limit=24&offset=0` | 媒体档案检索；`q` 匹配标题 / 作者 / 简介；`category` ∈ `video,image,audio,other`（非法 400），按解析元数据分类；`limit` 1–100；返回 `{items,total,limit,offset,uploaders,extractors,categories:[{key,label,count}]}`；每条 `item.category` 为分类键。桌面端授权设备管理通过本机 Tauri 命令（`list_share_devices` / `create_share_device` / `rename_share_device` / `rotate_share_device_token` / `revoke_share_device`）操作，不暴露为 HTTP 管理接口。 |
-| GET | `/api/library?background=true` | 立即读取当前可用索引，必要时启动后台扫描。支持相同的搜索、分页和 `overview=true`。响应中的 `scan` 为当前扫描状态 |
+| GET | `/api/library?background=true` | 兼容参数；仍只读取当前已提交的快照，不启动扫描、不等待遍历。响应中的 `scan` 为最近扫描状态 |
 | GET | `/api/library/scan` | 仅读取当前扫描状态，不触发扫描。授权的只读设备也可使用 |
-| POST | `/api/library/scan?background=true` | 异步扫描，返回 HTTP 202 和扫描状态。已有扫描时加入同一任务。需工作区请求头和写入权限 |
-| POST | `/api/library/scan` | 立即递归扫描主共享根与已配置共享路径并刷新 `library_files` 索引；返回 `{roots,files,mediaFiles,truncated,scannedAt}`；分批扫描，深度上限 16，取消或未遍历完整时保留未核对的记录，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library` 事件 |
+| POST | `/api/library/scan?background=true` | 旧版手动扫描入口：异步启动并返回 HTTP 202 与当前扫描状态，已有扫描时加入同一任务。已配置媒体来源时使用已保存范围；未配置时扫描现有主共享根与附加共享目录，并拒绝磁盘/文件系统根。需本机或具有写权限的已授权设备、请求头令牌与工作区请求头 |
+| POST | `/api/library/scan` | 旧版手动扫描入口：等待遍历完成并返回 `{roots,files,mediaFiles,truncated,scannedAt}`。已配置时仅处理保存的来源与收录类别；未配置时扫描现有共享范围；来源为空或禁用时不遍历。分批扫描，深度上限 16，取消或未遍历完整时保留未核对的记录，跳过系统/仓库目录、符号链接、已关联 `file_links` 或文件名含匹配视频 `source_id` 的 `[id]` 文件；发布 SSE `library-scan` / `library` 事件 |
 | GET | `/api/library/{id}` | 获取单个资料条目 `LibraryItem`。正 ID 为解析档案（含关联本地文件 `localFiles`）；负 ID 为目录扫描出的文件条目（`origin="file"`，`fileRel` 等字段）；`id` 不存在返回 404，非数字返回 400 |
 | GET | `/api/videos/{id}/thumb` | 返回档案来源封面图片（JPEG/PNG/WebP/GIF）。服务端按 `webpage_url` 来源域与来源站点（如 `www.pornhub.com`）带 `Referer` 抓取，规避 CDN 防盗链并在 `<data-dir>/thumb-cache/` 缓存；无封面/档案不存在返回 404。接受查询令牌。 |
 
-普通文件通过 Meridian 新增、编辑、改名或删除后，已有完整索引按路径更新。目录操作、重叠共享根、扫描中的并发变更和增量更新失败会触发完整核对。距上次完整扫描 90 秒后再次查询资料库也会触发核对，手动扫描可立即核对外部修改。
+普通文件通过 Meridian 新增、编辑、改名或删除后，匹配当前来源与类别的索引会按路径即时更新。目录操作、扫描中或暂停时的并发修改、目标状态无法确认或增量失败会标记待重新扫描，由用户之后明确执行扫描。不在当前来源或类别范围内的文件不进入索引。资料库与视频列表 GET 只读取当前已提交的 SQLite 快照，不启动遍历，也没有定时全盘重扫。外部文件管理器产生的变化在手动模式下需要手动扫描；监听模式（`mode="watch"`）由原生监听增量应用可确认的单文件变化，目录变化、事件溢出或监听不可用时保留旧索引并标记待重扫。
 
 `ParseHistoryItem`：`{id,url,videoId,queueSeq,createdAt,startedAt,finishedAt,updatedAt,archivedAt,downloadJobId,downloadStatus,downloadError,info}`。`downloadStatus` 优先来自 `download_history`，否则来自仍在运行的 `download_jobs`（镜像当前阶段）；两者都不存在时为 `null`。
 
 `LibraryItem`：`{id,extractor,sourceId,title,uploader,durationSecs,uploadDate,viewCount,description,webpageUrl,thumbnailUrl,isLive,formatsCount,parsedCount,firstSeenAt,lastParsedAt,localFiles,category,origin,fileRel,fileSize,fileModifiedAt}`。`origin` ∈ `archive` / `file`；目录扫描条目使用负 `id`、`extractor="本地文件"`，`localFiles` 含对应磁盘文件。`localFiles` 由 `file_links` 关联当前视频档案的本地文件，并在每次查询时检查磁盘：`[{fileRel,fileName,exists,size}]`，按 `fileRel` 排序；`size` 在文件不存在/不可读时为 `null`，越出共享根或无法解析的 `fileRel` 一律视为不存在（忽略错误，不泄露根外信息）。
 
-未传 `background=true` 的原有列表和扫描接口仍等待扫描完成。状态字段如下。
+资料库 GET 不会等待扫描；`POST /api/library/scan?background=true` 立即返回 202，未传 `background=true` 的旧版 POST 会等待完成。扫描状态字段如下。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -231,9 +316,121 @@
 
 SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知刷新资料库。客户端从断线或后台恢复时可以直接查询状态。状态响应不包含系统绝对路径。
 
-`GET /api/library` 响应新增 `scannedFiles`（`library_files` 当前索引总数，含被过滤器隐藏的条目）与 `lastScannedAt`（毫秒时间戳或 `null`）；truncated 表示本次扫描不完整。首次查询及扫描超过 90 秒后的查询会刷新，文件写操作后索引失效并在下次列表请求时重扫。`categories[].count` 与 `total` 同时包含解析档案与目录扫描文件；`extractors` 含 `本地文件` 来源（有扫描文件时）。`q` 对扫描文件匹配文件名与逻辑路径。
+`GET /api/library` 响应包含 `scannedFiles`（`library_files` 当前索引总数，含被过滤器隐藏的条目）与 `lastScannedAt`（毫秒时间戳或 `null`）；`truncated` 表示最近一次扫描不完整。GET 不会因首次访问、过期或文件写操作自动重扫。`categories[].count` 与 `total` 同时包含解析档案与目录扫描文件；`extractors` 含 `本地文件` 来源（有扫描文件时）。`q` 对扫描文件匹配文件名与逻辑路径。
 
 清空 / 移除历史不会删除磁盘文件、`videos` 档案、`file_links` 或标签。
+
+## 媒体来源与索引
+
+以下接口在启用 `library` 或 `videos` 的构建中注册；`videos` 在核心中隐含 `library`，因此纯视频构建也可使用。JSON 字段统一 camelCase。
+
+**权限与前置条件**：所有方法仅允许本机 `AccessScope::Local`，来自 LAN 或其他非回环来源的请求一律返回 403，即使持有有效设备令牌。接口沿用请求头鉴权（`Authorization: Bearer` / `X-Meridian-Token`），不接受查询令牌。GET 不需要工作区头；`PUT /api/media/sources` 与 `POST /api/media/index` 必须携带与 `GET /api/system.workspaceId` 一致的 `X-Meridian-Workspace`，缺失或过期返回 409 `workspace_changed`。
+
+| 方法 | 路径 | 请求 / 响应 |
+| --- | --- | --- |
+| GET | `/api/media/sources` | 只读取当前工作区的 `MediaSourceStatus` 快照；不遍历目录、不启动扫描、不改索引 |
+| PUT | `/api/media/sources` | 请求体直接是 `MediaSourceConfig`（无包裹）。校验并保存后返回 `MediaSourceStatus`；不会自动扫描 |
+| POST | `/api/media/index` | 请求体 `{"action":"scan|pause|resume|cancel|clear|compact|playing|stopped","session":"可选"}`；执行一次明确动作并返回同一 `MediaSourceStatus` |
+
+`MediaSourceConfig`：
+
+```json
+{
+  "paths": ["Movies"],
+  "mode": "manual",
+  "mediaOnly": true,
+  "recursive": true,
+  "categories": ["video"]
+}
+```
+
+成功响应（`GET` / `PUT` / `POST /api/media/index` 共用结构，数值随当前工作区变化）：
+
+```json
+{
+  "configured": true,
+  "config": {
+    "paths": ["Movies"],
+    "mode": "manual",
+    "mediaOnly": true,
+    "recursive": true,
+    "categories": ["video"]
+  },
+  "dirty": true,
+  "watching": false,
+  "watchError": null,
+  "paused": false,
+  "playbackPaused": false,
+  "scan": {
+    "runId": 0,
+    "revision": 1,
+    "contentRevision": 0,
+    "running": false,
+    "visited": 0,
+    "discovered": 0,
+    "indexed": 0,
+    "mediaFiles": 0,
+    "totalFiles": null,
+    "lastResult": null,
+    "error": null
+  },
+  "indexedFiles": 0,
+  "reclaimableBytes": 0
+}
+```
+
+| 字段 | 默认与约束 |
+| --- | --- |
+| `paths` | 最多 32 个已存在目录。`""` 表示主共享根，普通相对路径指向主共享根内，`@root/<id>/...` 指向已配置的其他共享目录；按当前工作区保存，远程共享目录撤权后对应来源不可用。拒绝绝对路径、`..`、盘符/冒号、NUL、虚拟/私有目录、非目录、符号链接或别名越出、整盘/文件系统根、数据目录及其祖先、重复或互相包含的目录 |
+| `mode` | `manual`（默认）或 `watch`；未知值返回 400 |
+| `mediaOnly` | 默认 `true`，在 `categories` 为空时收录视频、音频和图片；`false` 收录全部逻辑类别 |
+| `recursive` | 默认 `true`；`false` 时只处理来源目录第一层文件 |
+| `categories` | 可选，默认 `[]`。非空时作为白名单，仅允许并规范化去重 `video`、`audio`、`image`，未知项返回 400；此时以白名单为准。前端界面初始草稿选择“仅视频”，保存时发送 `["video"]` |
+
+保存 `paths: []` 会禁用后续索引，但配置仍视为已保存（`configured=true`、`dirty=false`），已有记录不会因此删除，之后 `POST /api/media/index` 的 `scan` 返回 409，旧版 `POST /api/library/scan` 不遍历。保存有变更的非空配置或尚无扫描结果的非空配置会保留现有索引、清除旧的扫描完成标记并把 `dirty` 置为 `true`；保存本身不创建扫描轮次。配置未变化且已有扫描结果时保持当前完成状态。
+
+`MediaSourceStatus`：
+
+| 字段 | 含义 |
+| --- | --- |
+| `configured` | 是否已显式保存过来源配置；新工作区为 `false`，附默认 `config` |
+| `config` | 规范化后的 `MediaSourceConfig` |
+| `dirty` | 当前配置或文件变化待一次完整扫描核对；不等同于监听状态 |
+| `watching` / `watchError` | 原生文件监听是否运行及最近错误；未启用、暂停或失败时为 `false`，错误详情在 `watchError` |
+| `paused` / `playbackPaused` | `paused` 为手动暂停、清除后的暂停或播放暂缓任一；`playbackPaused` 单独表示存在本机共享视频播放租约 |
+| `scan` | 最近扫描进度 `LibraryScanProgress`，包含 `running`、版本、计数、错误和 `lastResult` |
+| `indexedFiles` | 当前工作区在 `library_files` 中的索引条目数 |
+| `reclaimableBytes` | SQLite 空闲页估算的整库可回收字节数，不是单个工作区独占值 |
+
+`POST /api/media/index` 动作：
+
+| `action` | 行为 |
+| --- | --- |
+| `scan` | 仅对已配置且 `paths` 非空的来源启动后台扫描并立即返回状态；校验来源、不得处于暂停状态，已有扫描时加入同一任务。不修改配置，不自动压缩 |
+| `pause` / `resume` | 设置或清除手动暂停；扫描在检查点等待，文件监听状态随之更新。`resume` 不创建新的扫描轮次 |
+| `cancel` | 取消当前扫描；未遍历完整时保留未核对的旧记录，不清理索引 |
+| `clear` | 只删除当前工作区 `library_files` 索引，保留配置、共享文件、下载元数据、`videos` 档案、标签、其他工作区/共享根；随后索引暂停、监听关闭，需 `resume` 或重新保存配置后再扫描。扫描中或 `playbackPaused=true` 时返回 409 |
+| `compact` | 对整个 SQLite 数据库执行 `VACUUM` 并确保媒体索引存在；要求当前无扫描、无播放租约且可用磁盘不少于数据库大小约两倍。独立手动执行，不自动触发，不删除业务数据 |
+| `playing` / `stopped` | 仅限本机共享视频播放状态。`session` 必填，长度 1–128，仅允许 ASCII 字母数字及 `-_.`；每个会话是 35 秒租约，重复 `playing` 续期，最多同时 64 个会话。播放页首发后每 15 秒续租，在暂停、离开、结束时发送 `stopped`；网络失败不打断播放。超时自动恢复。`playing` 使索引在扫描检查点等待，且 `clear` / `compact` 返回 409 |
+
+未知动作返回 400；配置、路径或类别校验失败返回 400/403；本机维护/配置互斥、暂停中启动扫描、清除或压缩与播放/扫描冲突返回 409。`scan`、暂停/恢复、清除和播放状态转换会发布 `library-scan` SSE，索引内容变化发布 `library`，保存来源还会发布 `settings`。客户端可高频读取轻量 `/api/media/sources`，只在 `scan.revision` / `contentRevision` 前进时按需刷新大型列表。
+
+**监听退化**：`mode="watch"` 使用原生文件监听对已保存来源进行防抖增量应用，不替代首次明确扫描。普通目录结构变化会标记 `dirty`；事件溢出会保留已提交索引、标记 `dirty`、设置 `watching=false` 与 `watchError`，并在一次手动扫描清除待重扫状态后恢复监听。监听启动失败、来源暂时离线或根目录丢失时同样保留旧索引、记录可读 `watchError`，后台按约 3–60 秒退避重试。手动 `scan` 始终可作为恢复路径；离线期间未监听的外部变更不会自动入库。
+
+**兼容入口**：启用 `library` 时，`POST /api/library/scan` 继续作为显式手动入口；已配置媒体来源时使用保存的 `paths` / `recursive` / 类别规则，未配置（全新库或 0.2 升级库）时扫描现有主共享根与配置的附加共享目录，但仍拒绝文件系统根。`POST /api/library/scan?background=true` 返回 202；不带参数时等待完成。`GET /api/library`、`GET /api/library/scan` 与 `GET /api/media/videos` 只读索引快照或状态，`GET /api/media/info` 只读文件元数据，均不触发索引遍历。纯 `videos` 构建不注册 `/api/library*`，但仍注册 `/api/media/sources` 与 `/api/media/index`。
+
+**0.2 升级**：启动与 schema 迁移保留现有 `library_files`，并为索引补齐当前根作用域，不会删除数据库或旧记录。迁移优先按已保存的 `desktop_root_dir` 确认原共享根，无法确认归属的旧记录隔离在 `unassigned`，不归属于当前工作区。升级后首次 `GET /api/media/sources` 为未配置，当前工作区已有记录仍可浏览；添加目录并手动 `scan` 会重新收录到当前工作区，保存来源本身不会清理旧索引，只有明确 `scan` 且完整遍历后才按当前工作区保存的范围移除未发现记录。`clear` 与 `compact` 均不会自动运行；数据库仍包含 `videos`、标签、下载与历史，不应靠删除数据库清理索引。
+
+## 视频
+
+以下 JSON 接口仅在启用 `videos` 的构建中注册，沿用请求头鉴权，不接受查询令牌；未启用时不提供 `/videos`、`/watch` 及这些路由，文件和资料库继续使用通用预览。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/media/videos?q=&limit=24&offset=0` | 只读媒体索引快照，复用可播放视频筛选语义：仅返回可读、非空且扩展名属于视频的本地文件，不验证解码器。响应结构与 `GET /api/library?playableOnly=true&category=video&limit=24&offset=0` 相同；`q` 搜索，`limit` 默认 24 并夹取到 1–100，`offset` 默认 0。`totalIsExact=false` 时 `total` 是下限，下一页按 `offset + items.length` 前进，新的 offset 小于 `total` 表示仍有下一页；`totalIsExact=true` 时 `total` 为准确值。 |
+| GET | `/api/media/folder?path=目录&around=完整逻辑路径&offset=0&limit=60` | 返回 `FileListing`。`path` 为目录逻辑路径，`around` 为完整逻辑路径，`limit` 默认 60 并夹取到 1–200，`offset` 默认 0；`entries` 仅包含非空视频文件并按自然排序，`matched` 是视频数。`around` 命中时优先返回其所在页，`previewIndex` 是 `around` 在整个目录视频列表中的零基序号。 |
+
+这些接口不触发转码，也不存储跨端进度；播放器通过 `GET /api/files/raw` 读取原片，收藏、历史和续播记录保存在当前客户端。既有的 `GET /api/media/info`、`GET /api/files/raw` 与 Android TV API 保持原行为。
 
 ## 书架
 
