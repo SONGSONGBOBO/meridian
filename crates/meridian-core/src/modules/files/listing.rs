@@ -459,6 +459,20 @@ fn enrich_entry(entry: &mut FileEntry, enrichment: &Enrichment) {
     }
 }
 
+pub(crate) async fn enrich_entries(
+    pool: &SqlitePool,
+    entries: &mut [FileEntry],
+) -> Result<(), CoreError> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let enrichment = load_enrichment(pool, entries).await?;
+    for entry in entries.iter_mut() {
+        enrich_entry(entry, &enrichment);
+    }
+    Ok(())
+}
+
 pub async fn list_files(
     pool: &SqlitePool,
     root: &Path,
@@ -550,6 +564,7 @@ struct SnapshotSpec<'a> {
     author_filter: Option<String>,
     refresh: bool,
 }
+
 async fn ensure_snapshot(
     pool: &SqlitePool,
     ctx: &AccessContext,
@@ -660,6 +675,7 @@ async fn ensure_snapshot(
     .await?;
     Ok(slot)
 }
+
 pub async fn list_page(
     pool: &SqlitePool,
     ctx: &AccessContext,
@@ -870,6 +886,7 @@ pub async fn list_media_folder_page(
         writable,
     })
 }
+
 pub async fn search_files(
     pool: &SqlitePool,
     root: &Path,
@@ -882,12 +899,45 @@ pub async fn search_files(
     search_files_scoped(pool, &ctx, rel, query, limit).await
 }
 
+pub(crate) fn search_kind_matches(kind: &str, name: &str, is_dir: bool, size: u64) -> bool {
+    match kind {
+        "" => true,
+        "folder" => is_dir,
+        "file" => !is_dir,
+        "video" => !is_dir && size > 0 && file_kind_from_name(name) == "video",
+        "audio" | "image" => !is_dir && file_kind_from_name(name) == kind,
+        _ => false,
+    }
+}
+
 pub async fn search_files_scoped(
     pool: &SqlitePool,
     ctx: &AccessContext,
     path: &str,
     query: &str,
     limit: usize,
+) -> Result<SearchResponse, CoreError> {
+    search_files_scoped_inner(pool, ctx, path, query, limit, "").await
+}
+
+pub(crate) async fn search_files_filtered_scoped(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    path: &str,
+    query: &str,
+    limit: usize,
+    search_kind: &str,
+) -> Result<SearchResponse, CoreError> {
+    search_files_scoped_inner(pool, ctx, path, query, limit, search_kind).await
+}
+
+async fn search_files_scoped_inner(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    path: &str,
+    query: &str,
+    limit: usize,
+    search_kind: &str,
 ) -> Result<SearchResponse, CoreError> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -906,17 +956,19 @@ pub async fn search_files_scoped(
     let space_root = resolved.space_root.clone();
     let kind = resolved.kind.clone();
     let q_owned = q.clone();
+    let search_kind = search_kind.to_string();
     let cache = ctx.cache.clone();
     let (raw_hits, truncated) = tokio::task::spawn_blocking(move || {
-        search_files_at(
-            &cache,
-            &canonical,
-            &logical,
-            &space_root,
-            &kind,
-            &q_owned,
+        search_files_at(SearchWalk {
+            cache: &cache,
+            base_canonical: &canonical,
+            base_logical: &logical,
+            space_root: &space_root,
+            space_kind: &kind,
+            query: &q_owned,
             limit,
-        )
+            result_kind: &search_kind,
+        })
     })
     .await
     .map_err(|e| CoreError::bad_request(format!("搜索失败: {e}")))??;
@@ -929,19 +981,34 @@ pub async fn search_files_scoped(
         total: items.len(),
         items,
         truncated,
+        engine: "directory".to_string(),
+        notice: None,
     })
 }
 
-fn search_files_at(
-    cache: &BrowseCache,
-    base_canonical: &Path,
-    base_logical: &str,
-    space_root: &Path,
-    kind: &SpaceKind,
-    q: &str,
+struct SearchWalk<'a> {
+    cache: &'a BrowseCache,
+    base_canonical: &'a Path,
+    base_logical: &'a str,
+    space_root: &'a Path,
+    space_kind: &'a SpaceKind,
+    query: &'a str,
     limit: usize,
-) -> Result<(Vec<FileEntry>, bool), CoreError> {
-    let allow_outside = *kind == SpaceKind::LocalAbsolute;
+    result_kind: &'a str,
+}
+
+fn search_files_at(walk: SearchWalk<'_>) -> Result<(Vec<FileEntry>, bool), CoreError> {
+    let SearchWalk {
+        cache,
+        base_canonical,
+        base_logical,
+        space_root,
+        space_kind,
+        query: q,
+        limit,
+        result_kind,
+    } = walk;
+    let allow_outside = *space_kind == SpaceKind::LocalAbsolute;
     let mut hits = Vec::new();
     let mut visited = 0usize;
     let mut truncated = false;
@@ -967,8 +1034,8 @@ fn search_files_at(
                 break 'outer;
             }
             let file_type = item.kind;
-            let matched = item.folded.contains(q);
-            if !file_type.is_dir() && !matched {
+            let name_matched = item.folded.contains(q);
+            if !file_type.is_dir() && !name_matched {
                 continue;
             }
             let name = &item.name;
@@ -1011,6 +1078,13 @@ fn search_files_at(
                 continue;
             }
             let logical_path = access::join_logical(&logical_dir, name);
+            let matched = name_matched
+                && search_kind_matches(
+                    result_kind,
+                    name,
+                    is_dir,
+                    if is_dir { 0 } else { meta.len() },
+                );
             if matched {
                 let name = name.clone();
                 let modified_at = meta
@@ -1048,12 +1122,16 @@ fn search_files_at(
                     break 'outer;
                 }
             }
-            if is_dir && depth < MAX_SEARCH_DEPTH {
+            if is_dir {
                 if let Ok(canonical_child) = std::fs::canonicalize(&fs_path) {
-                    if (allow_outside || canonical_child.starts_with(space_root))
-                        && seen_dirs.insert(canonical_child.clone())
-                    {
-                        queue.push_back((canonical_child, logical_path, depth + 1));
+                    if allow_outside || canonical_child.starts_with(space_root) {
+                        if depth < MAX_SEARCH_DEPTH {
+                            if seen_dirs.insert(canonical_child.clone()) {
+                                queue.push_back((canonical_child, logical_path, depth + 1));
+                            }
+                        } else if seen_dirs.insert(canonical_child) {
+                            truncated = true;
+                        }
                     }
                 }
             }

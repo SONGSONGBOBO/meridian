@@ -360,6 +360,76 @@ pub struct SearchResponse {
     pub items: Vec<FileEntry>,
     pub total: usize,
     pub truncated: bool,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchOptions {
+    pub path: String,
+    pub query: String,
+    pub limit: usize,
+    pub engine: String,
+    pub kind: String,
+    pub global: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            query: String::new(),
+            limit: 100,
+            engine: "auto".to_string(),
+            kind: String::new(),
+            global: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileIndexCommand {
+    pub action: String,
+    pub path: String,
+    pub kinds: Vec<String>,
+    pub persistent: bool,
+    pub watch: bool,
+    pub confirm_volume: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileIndexStatus {
+    pub ready: bool,
+    pub path: String,
+    pub kinds: Vec<String>,
+    pub persistent: bool,
+    pub running: bool,
+    pub paused: bool,
+    pub playback_paused: bool,
+    pub visited: u64,
+    pub files: u64,
+    pub directories: u64,
+    pub memory_bytes: u64,
+    pub disk_bytes: u64,
+    pub built_at: Option<i64>,
+    pub dirty: bool,
+    pub watching: bool,
+    pub watch_supported: bool,
+    pub skipped: u64,
+    pub error: Option<String>,
+    pub everything_compiled: bool,
+    pub everything_available: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverCacheStats {
+    pub bytes: u64,
+    pub files: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -785,6 +855,7 @@ pub struct LibraryLocalFile {
     #[serde(default)]
     pub modified_at: Option<Millis>,
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LibraryFilter<'a> {
     pub q: Option<&'a str>,
@@ -866,9 +937,11 @@ pub struct LibraryScanResult {
 fn default_media_source_mode() -> String {
     "manual".to_string()
 }
+
 fn default_media_source_true() -> bool {
     true
 }
+
 /// Logical directories and indexing policy for one shared workspace.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -884,6 +957,7 @@ pub struct MediaSourceConfig {
     #[serde(default)]
     pub categories: Vec<String>,
 }
+
 impl Default for MediaSourceConfig {
     fn default() -> Self {
         Self {
@@ -895,6 +969,7 @@ impl Default for MediaSourceConfig {
         }
     }
 }
+
 impl MediaSourceConfig {
     /// Categories are an explicit whitelist when non-empty. Otherwise mediaOnly
     /// keeps the three media classes and false admits every library category.
@@ -908,6 +983,7 @@ impl MediaSourceConfig {
         }
     }
 }
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaIndexRequest {
@@ -915,6 +991,7 @@ pub struct MediaIndexRequest {
     #[serde(default)]
     pub session: Option<String>,
 }
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaSourceStatus {
@@ -929,6 +1006,7 @@ pub struct MediaSourceStatus {
     pub indexed_files: u64,
     pub reclaimable_bytes: u64,
 }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {

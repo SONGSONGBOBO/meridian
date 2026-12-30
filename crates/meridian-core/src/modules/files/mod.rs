@@ -3,6 +3,7 @@
 pub mod access;
 pub(crate) mod cache;
 mod commit;
+pub(crate) mod find;
 pub mod listing;
 pub mod manage;
 mod operations;

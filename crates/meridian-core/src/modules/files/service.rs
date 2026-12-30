@@ -2,7 +2,8 @@
 
 use crate::error::CoreError;
 use crate::models::{
-    AccessScope, DirListing, FileFacets, FileListing, FileTagsResponse, SearchResponse,
+    AccessScope, CoverCacheStats, DirListing, FileFacets, FileListing, FileTagsResponse,
+    SearchOptions, SearchResponse,
 };
 use crate::modules::files::access::{self, AccessContext};
 use crate::modules::files::{listing, tags};
@@ -83,6 +84,7 @@ impl AppService {
         let ctx = self.access_context(scope);
         listing::list_media_folder_page(&self.inner.pool, &ctx, rel, around, limit, offset).await
     }
+
     pub async fn search_files(
         &self,
         rel: &str,
@@ -104,8 +106,41 @@ impl AppService {
         listing::search_files_scoped(&self.inner.pool, &ctx, rel, query, limit).await
     }
 
+    pub async fn search_files_with_engine(
+        &self,
+        scope: AccessScope,
+        options: SearchOptions,
+    ) -> Result<SearchResponse, CoreError> {
+        let ctx = self.access_context(scope);
+        let wants_index = scope == AccessScope::Local
+            && matches!(
+                options.engine.trim().to_ascii_lowercase().as_str(),
+                "" | "auto" | "index"
+            );
+        let active_index = if wants_index {
+            self.active_file_index().await
+        } else {
+            None
+        };
+        crate::modules::files::find::query::search_files(
+            &self.inner.pool,
+            &ctx,
+            &self.inner.config.data_dir,
+            active_index,
+            options,
+        )
+        .await
+    }
+
     pub fn refresh_file_cache(&self) {
         self.inner.browse.clear();
+    }
+
+    pub async fn cover_cache_stats(&self) -> Result<CoverCacheStats, CoreError> {
+        let cache_dir = self.inner.config.data_dir.join("thumb-cache");
+        tokio::task::spawn_blocking(move || count_cover_cache(&cache_dir))
+            .await
+            .map_err(|error| CoreError::bad_request(format!("统计封面缓存失败: {error}")))
     }
 
     pub async fn file_facets(&self) -> Result<FileFacets, CoreError> {
@@ -240,4 +275,60 @@ impl AppService {
         }
         Ok((resolved.logical, resolved.canonical))
     }
+}
+
+fn count_cover_cache(cache_dir: &std::path::Path) -> CoverCacheStats {
+    let Ok(metadata) = std::fs::symlink_metadata(cache_dir) else {
+        return CoverCacheStats::default();
+    };
+    if is_link_or_reparse(&metadata) || !metadata.is_dir() {
+        return CoverCacheStats::default();
+    }
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return CoverCacheStats::default();
+    };
+    let mut stats = CoverCacheStats::default();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || file_type.is_dir() {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_cover_cache_file(&name) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if is_link_or_reparse(&metadata) || !metadata.is_file() {
+            continue;
+        }
+        stats.bytes = stats.bytes.saturating_add(metadata.len());
+        stats.files = stats.files.saturating_add(1);
+    }
+    stats
+}
+
+fn is_cover_cache_file(name: &str) -> bool {
+    (name.starts_with("file-") && name.ends_with(".jpg"))
+        || (name.starts_with("media-") && name.ends_with(".img"))
+}
+
+fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    if metadata.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
 }

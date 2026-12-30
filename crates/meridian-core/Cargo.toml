@@ -12,6 +12,7 @@ library = ["dep:reqwest", "dep:notify"]
 clipboard = []
 books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
 videos = ["library"]
+everything = []
 
 [build-dependencies]
 cc = "1"
@@ -43,7 +44,7 @@ tempfile = "3"
 psl = { version = "2.1.284", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Threading"] }
 
 [target.'cfg(any(target_os="macos",target_os="linux"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }

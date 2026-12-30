@@ -149,6 +149,7 @@ impl AppService {
             settings_lock: Mutex::new(()),
             file_mutations: Mutex::new(()),
             browse: Default::default(),
+            file_index: crate::modules::files::find::FileIndexState::default(),
             upload_sessions: Default::default(),
             uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             #[cfg(feature = "books")]
