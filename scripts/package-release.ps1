@@ -9,7 +9,9 @@ param(
     [switch]$SkipServer,
     [switch]$SkipDesktop,
     [switch]$RunTests,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$OutputDir = "",
+    [switch]$SignWindows
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,5 +23,7 @@ if ($SkipServer) { $options += "--skip-server" }
 if ($SkipDesktop) { $options += "--skip-desktop" }
 if ($RunTests) { $options += "--run-tests" }
 if ($DryRun) { $options += "--dry-run" }
+if (-not [string]::IsNullOrWhiteSpace($OutputDir)) { $options += @("--output-dir", $OutputDir) }
+if ($SignWindows) { $options += "--sign-windows" }
 & node (Join-Path $PSScriptRoot "package-release.mjs") @options
 exit $LASTEXITCODE

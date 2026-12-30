@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
-import { featuresFor, optionalFeatures } from '../../scripts/release-options.mjs';
+import { featuresFor, optionalFeatures, uiFeatures } from '../../scripts/release-options.mjs';
 
 const selection = process.env.MERIDIAN_PACKAGE_FEATURES;
 const features = featuresFor(selection);
@@ -49,7 +49,7 @@ export default defineConfig({
   },
   build: {
     ...(selection && {
-      outDir: '../../.scratch/package-web/' + features.join('-'),
+      outDir: '../../.scratch/package-web/' + uiFeatures(features).join('-'),
       emptyOutDir: true,
       copyPublicDir: false,
     }),

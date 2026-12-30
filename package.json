@@ -12,7 +12,7 @@
     "dev:desktop": "pnpm --dir apps/desktop tauri dev",
     "build:desktop": "pnpm --dir apps/desktop tauri build",
     "package:release": "node scripts/package-release.mjs",
-    "test:package": "node --test scripts/release-options.test.mjs",
+    "test:package": "node --test scripts/release-options.test.mjs scripts/windows-release.test.mjs",
     "test:package:web": "node apps/web/tests/package-matrix.mjs",
     "package:release:mac": "bash scripts/package-release-macos.sh",
     "test:core": "cargo test -p meridian-core",
