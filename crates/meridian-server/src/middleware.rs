@@ -114,6 +114,7 @@ pub(crate) async fn workspace_precondition(
         || path == "/api/library/scan"
         || path == "/api/media/sources"
         || path == "/api/media/index"
+        || path == "/api/search/index"
         || path.starts_with("/api/downloads/duplicates/")
         || path == "/api/downloads/start"
         || (path.starts_with("/api/downloads/")
@@ -163,6 +164,8 @@ pub(crate) async fn require_token(
                     | "/api/downloads/policy"
                     | "/api/media/sources"
                     | "/api/media/index"
+                    | "/api/search/index"
+                    | "/api/search/index/cover-cache"
             )
             || (path == "/api/settings" && req.method() == Method::PATCH));
     if local_only {

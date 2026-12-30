@@ -11,11 +11,18 @@ fn main() {
                 features.push(feature);
             }
         }
+        let selected = selection.split(',').collect::<Vec<_>>();
+        let selected_everything = selected.contains(&"everything");
+        let compiled_everything = std::env::var_os("CARGO_FEATURE_EVERYTHING").is_some();
         assert_eq!(
-            selection,
-            features.join(","),
-            "Web and Rust features differ"
+            selected_everything, compiled_everything,
+            "Web and Rust backend features differ"
         );
+        let selected_ui = selected
+            .into_iter()
+            .filter(|feature| *feature != "everything")
+            .collect::<Vec<_>>();
+        assert_eq!(selected_ui, features, "Web and Rust features differ");
         PathBuf::from("../../.scratch/package-web").join(features.join("-"))
     } else {
         PathBuf::from("../../apps/web/dist")

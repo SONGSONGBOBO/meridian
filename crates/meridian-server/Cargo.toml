@@ -20,6 +20,7 @@ library = ["meridian-core/library"]
 clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
 videos = ["meridian-core/videos"]
+everything = ["meridian-core/everything"]
 
 [dependencies]
 meridian-core = { default-features = false, path = "../meridian-core" }

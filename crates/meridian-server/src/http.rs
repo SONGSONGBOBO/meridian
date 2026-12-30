@@ -137,6 +137,14 @@ pub fn build_router(
                 .layer(DefaultBodyLimit::max(MAX_TEXT_EDIT_BYTES * 6 + 32 * 1024)),
         )
         .route("/api/files/search", get(files::search_files))
+        .route(
+            "/api/search/index",
+            get(files::search_index_status).post(files::search_index_command),
+        )
+        .route(
+            "/api/search/index/cover-cache",
+            get(files::search_index_cover_cache),
+        )
         .route("/api/files/facets", get(files::file_facets))
         .route("/api/files/raw", get(files::raw_file))
         .route("/api/media/info", get(files::media_info))

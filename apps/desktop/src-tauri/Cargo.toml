@@ -15,6 +15,7 @@ library = ["meridian-core/library", "meridian-server/library"]
 clipboard = ["meridian-core/clipboard", "meridian-server/clipboard"]
 books = ["meridian-core/books", "meridian-server/books"]
 videos = ["meridian-core/videos", "meridian-server/videos"]
+everything = ["meridian-core/everything", "meridian-server/everything"]
 
 [dependencies]
 tauri = { version = "2", features = [] }

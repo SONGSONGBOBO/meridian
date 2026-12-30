@@ -53,6 +53,12 @@ pub(crate) struct SearchQuery {
     q: String,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    global: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,16 +143,50 @@ pub(crate) async fn search_files(
     if query.refresh {
         state.service.refresh_file_cache();
     }
+    let options = SearchOptions {
+        path: query.path.unwrap_or_default(),
+        query: query.q,
+        limit: query.limit.unwrap_or(100),
+        engine: query.engine.unwrap_or_else(|| "auto".to_string()),
+        kind: query.kind.unwrap_or_default(),
+        global: query.global,
+    };
     let result = state
         .service
-        .search_files_scoped(
-            scope,
-            &query.path.unwrap_or_default(),
-            &query.q,
-            query.limit.unwrap_or(100),
-        )
+        .search_files_with_engine(scope, options)
         .await?;
     Ok(Json(result))
+}
+
+pub(crate) async fn search_index_status(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+) -> ApiResult<FileIndexStatus> {
+    if scope != AccessScope::Local {
+        return Err(CoreError::forbidden("文件索引仅限本机管理").into());
+    }
+    Ok(Json(state.service.file_index_status().await?))
+}
+
+pub(crate) async fn search_index_command(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiJson(cmd): ApiJson<FileIndexCommand>,
+) -> ApiResult<FileIndexStatus> {
+    if scope != AccessScope::Local {
+        return Err(CoreError::forbidden("文件索引仅限本机管理").into());
+    }
+    Ok(Json(state.service.file_index_command(cmd).await?))
+}
+
+pub(crate) async fn search_index_cover_cache(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+) -> ApiResult<CoverCacheStats> {
+    if scope != AccessScope::Local {
+        return Err(CoreError::forbidden("封面缓存统计仅限本机使用").into());
+    }
+    Ok(Json(state.service.cover_cache_stats().await?))
 }
 
 pub(crate) async fn file_facets(
@@ -421,6 +461,7 @@ pub(crate) async fn media_info(
         serde_json::json!({"path":logical,"size":meta.len(),"modifiedAt":modified,"subtitles":subtitles}),
     ))
 }
+
 pub(crate) async fn raw_file(
     State(state): State<AppState>,
     ApiScope(scope): ApiScope,
