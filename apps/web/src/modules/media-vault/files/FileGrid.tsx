@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { FolderOpen } from 'lucide-react';
+import { FolderOpen, Play } from 'lucide-react';
 import { api } from '../../../lib/api';
 import type { FileEntry } from '../../../lib/types';
-import { fileKindLabel, parentRel } from '../../../lib/files';
+import { fileKindLabel, hasVideoPreview, parentRel } from '../../../lib/files';
 import { formatBytes, formatShortDate } from '../../../lib/utils';
 import { FileIcon } from '../../../components/FileIcon';
 import { Skeleton } from '../../../components/ui/skeleton';
@@ -38,7 +38,9 @@ function GridCard({
 
   const uploader = entry.video?.uploader;
   const showImage = !entry.isDir && entry.kind === 'image' && !imageFailed;
-  const showVideo = !entry.isDir && entry.kind === 'video' && !videoFailed;
+  const isVideo = hasVideoPreview(entry);
+  const showVideo = isVideo && !videoFailed;
+  const showPlayAffordance = __VIDEOS__ && isVideo;
   const hasSubline = searchMode || (!entry.isDir && (entry.tags.length > 0 || Boolean(uploader)));
 
   return (
@@ -50,7 +52,13 @@ function GridCard({
       <button
         type="button"
         {...(entry.isDir ? folderClickProps(entry.path, onOpenDir, actions.onOpenTab) : { onClick: () => onOpen(entry) })}
-        aria-label={entry.isDir ? `打开文件夹 ${entry.name}` : `打开 ${entry.name}`}
+        aria-label={
+          entry.isDir
+            ? `打开文件夹 ${entry.name}`
+            : showPlayAffordance
+              ? `播放视频 ${entry.name}`
+              : `打开 ${entry.name}`
+        }
         className="relative flex aspect-video w-full items-center justify-center overflow-hidden bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         {showImage ? (
@@ -74,6 +82,16 @@ function GridCard({
         ) : (
           <FileIcon kind={entry.isDir ? 'folder' : entry.kind} size="xl" />
         )}
+        {showPlayAffordance ? (
+          <span
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            aria-hidden="true"
+          >
+            <span className="flex size-9 items-center justify-center rounded-full bg-scrim text-white shadow-sm">
+              <Play size={16} fill="currentColor" aria-hidden="true" />
+            </span>
+          </span>
+        ) : null}
         <span className="absolute bottom-2 left-2 rounded-sm border border-border bg-card/90 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
           {entry.isDir ? (
             <span className="inline-flex items-center gap-1">

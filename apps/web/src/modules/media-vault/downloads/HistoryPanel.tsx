@@ -14,6 +14,7 @@ import {
 import { ParseDiagnostics } from './ParseDiagnostics';
 import type { DownloadTask, ParseHistoryItem } from '../../../lib/types';
 import { api, errorMessage } from '../../../lib/api';
+import { kindFromName } from '../../../lib/files';
 import {
   formatBytes,
   formatDateTime,
@@ -235,6 +236,8 @@ function HistoryDownloadRow({
   onOpenDir: () => void;
 }) {
   const status = downloadStatusMeta(task);
+  const isVideo =
+    __VIDEOS__ && Boolean(task.fileRel && kindFromName(task.fileRel) === 'video');
   return (
     <div className="space-y-2 px-4 py-3">
       <div className="flex items-start gap-3">
@@ -298,9 +301,14 @@ function HistoryDownloadRow({
       <div className="flex flex-wrap items-center gap-2 pl-0 sm:pl-[108px]">
         {task.status === 'done' && task.fileRel ? (
           <>
-            <Button variant="soft" size="sm" onClick={onOpenFile}>
+            <Button
+              variant="soft"
+              size="sm"
+              onClick={onOpenFile}
+              aria-label={isVideo ? `播放：${task.title}` : undefined}
+            >
               <Play size={13} aria-hidden="true" />
-              打开文件
+              {isVideo ? '播放' : '打开文件'}
             </Button>
             <Button variant="ghost" size="sm" onClick={onOpenDir}>
               <FolderOpen size={13} aria-hidden="true" />

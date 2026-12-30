@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Play } from 'lucide-react';
 import { api } from '../../../lib/api';
 import type { FileEntry, FileSort } from '../../../lib/types';
 import {
   SORT_OPTIONS,
   fileKindLabel,
+  hasVideoPreview,
   parentRel,
 } from '../../../lib/files';
 import { cn, formatBytes, formatShortDate } from '../../../lib/utils';
@@ -18,20 +19,37 @@ function EntryThumb({ entry }: { entry: FileEntry }) {
   useEffect(() => {
     setFailed(false);
   }, [entry.path, entry.modifiedAt]);
-  const showThumb =
-    !entry.isDir && !failed && (entry.kind === 'video' || entry.kind === 'image');
-  if (!showThumb) {
+  const isVideo = hasVideoPreview(entry);
+  const showPlayAffordance = __VIDEOS__ && isVideo;
+  const showThumb = !entry.isDir && !failed && (isVideo || entry.kind === 'image');
+  if (!showThumb && !showPlayAffordance) {
     return <FileIcon kind={entry.isDir ? 'folder' : entry.kind} size="md" className="mt-0.5" />;
   }
   return (
-    <img
-      src={entry.kind === 'video' ? api.files.thumbUrl(entry.path) : api.files.imageUrl(entry.path, 192, entry.modifiedAt)}
-      alt=""
-      decoding="async"
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className="mt-0.5 h-9 w-14 shrink-0 rounded-md border border-border bg-muted object-cover"
-    />
+    <span className="relative mt-0.5 flex h-9 w-14 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted">
+      {showThumb ? (
+        <img
+          src={isVideo ? api.files.thumbUrl(entry.path) : api.files.imageUrl(entry.path, 192, entry.modifiedAt)}
+          alt=""
+          decoding="async"
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      ) : (
+        <FileIcon kind={entry.isDir ? 'folder' : entry.kind} size="md" />
+      )}
+      {showPlayAffordance ? (
+        <span
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+          aria-hidden="true"
+        >
+          <span className="flex size-6 items-center justify-center rounded-full bg-scrim text-white shadow-sm">
+            <Play size={11} fill="currentColor" aria-hidden="true" />
+          </span>
+        </span>
+      ) : null}
+    </span>
   );
 }
 
@@ -212,9 +230,17 @@ export function FileTable({
                   title={
                     entry.isDir
                       ? `打开文件夹 ${entry.name}`
-                      : `打开 ${entry.name}`
+                      : __VIDEOS__ && entry.kind === 'video' && entry.size !== 0
+                        ? `播放视频 ${entry.name}`
+                        : `打开 ${entry.name}`
                   }
-                  aria-label={entry.isDir ? "打开文件夹 " + entry.name : "打开 " + entry.name}
+                  aria-label={
+                    entry.isDir
+                      ? "打开文件夹 " + entry.name
+                      : __VIDEOS__ && entry.kind === 'video' && entry.size !== 0
+                        ? "播放视频 " + entry.name
+                        : "打开 " + entry.name
+                  }
                   className="file-open block max-w-full truncate rounded-sm text-left text-sm font-medium text-foreground outline-none transition-colors hover:text-accent focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   {entry.extension && entry.name.length > entry.extension.length + 1 ? (

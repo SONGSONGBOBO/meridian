@@ -1,11 +1,17 @@
 import { Film, HardDrive, History, Play } from 'lucide-react';
 import type { LibraryItem, LibraryLocalFile } from '../../../lib/types';
 import { api } from '../../../lib/api';
-import { isPreviewable, kindFromName, parentRel } from '../../../lib/files';
+import { kindFromName, parentRel } from '../../../lib/files';
 import { formatBytes, formatCompactNumber, formatDuration, formatRelative, formatUploadDate, initialOf, truncate } from '../../../lib/utils';
 import { MediaThumb } from '../../../components/MediaThumb';
 import { Button } from '../../../components/ui/button';
 import { StatusPill } from '../../../components/ui/status-pill';
+import {
+  isEmptyVideoFile,
+  isExistingVideoFile,
+  isPlayableVideoFile,
+  isPreviewableNonVideoFile,
+} from './playableVideo';
 
 export function LibraryCard({
   item,
@@ -19,27 +25,32 @@ export function LibraryCard({
   const existingFiles = item.localFiles.filter((file) => file.exists).length;
   const missingFiles = item.localFiles.length - existingFiles;
   const isFileItem = item.origin === 'file';
-  const localVideo = item.localFiles.find(
-    (file) => file.exists && kindFromName(file.fileName) === 'video',
-  );
+  const localVideo = item.localFiles.find(isExistingVideoFile);
+  const localVideoIsEmpty = localVideo ? isEmptyVideoFile(localVideo) : false;
+  const localVideoForThumb = localVideo && !localVideoIsEmpty ? localVideo : null;
   const localImage = item.localFiles.find(
     (file) => file.exists && kindFromName(file.fileName) === 'image',
   );
   const playableFile =
-    localVideo ??
-    item.localFiles.find(
-      (file) => file.exists && isPreviewable(kindFromName(file.fileName)),
-    );
-  const coverSrc = isFileItem
-    ? localVideo
-      ? api.files.thumbUrl(localVideo.fileRel)
-      : localImage
-        ? api.files.imageUrl(localImage.fileRel, 480)
-        : null
-    : localVideo
-      ? api.files.thumbUrl(localVideo.fileRel)
-      : api.videos.thumbUrl(item.id);
-  const coverFallback = isFileItem ? null : localVideo ? api.videos.thumbUrl(item.id) : null;
+    item.localFiles.find(isPlayableVideoFile) ??
+    item.localFiles.find(isPreviewableNonVideoFile);
+  const coverSrc = localVideoIsEmpty
+    ? null
+    : isFileItem
+      ? localVideoForThumb
+        ? api.files.thumbUrl(localVideoForThumb.fileRel)
+        : localImage
+          ? api.files.imageUrl(localImage.fileRel, 480)
+          : null
+      : localVideoForThumb
+        ? api.files.thumbUrl(localVideoForThumb.fileRel)
+        : api.videos.thumbUrl(item.id);
+  const coverFallback =
+    localVideoIsEmpty || isFileItem
+      ? null
+      : localVideoForThumb
+        ? api.videos.thumbUrl(item.id)
+        : null;
   const fileRel = item.fileRel ?? item.localFiles[0]?.fileRel ?? '';
   const fileDirectory = parentRel(fileRel);
 

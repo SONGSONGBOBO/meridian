@@ -10,6 +10,8 @@ export function useLibraryScan(
   workspaceId: string,
   snapshot: LibraryScanProgress | undefined,
   fetching: boolean,
+  active = true,
+  localAccess = false,
 ) {
   const online = useEventsOnline();
   const client = useQueryClient();
@@ -19,8 +21,13 @@ export function useLibraryScan(
   const status = useQuery({
     queryKey: key,
     queryFn: api.library.scanStatus,
+    enabled: active,
     // SSE normally drives progress. Poll as a fallback for a lost connection.
-    refetchInterval: query => latestScan(snapshot, query.state.data)?.running ? (online ? 4_000 : 1_500) : (online ? false : 30_000),
+    refetchInterval: query => !active
+      ? false
+      : latestScan(snapshot, query.state.data)?.running
+        ? (online ? 4_000 : 1_500)
+        : false,
     structuralSharing: (old, next) =>
       latestScan(old as LibraryScanProgress | undefined, next as LibraryScanProgress),
   });
@@ -31,14 +38,14 @@ export function useLibraryScan(
   // Throttle updates instead of restarting the delay for every batch. Do not
   // abort a slow page read or refetch all cached item details on progress.
   useEffect(() => {
-    if (fetching || !needsUpdate) return;
+    if (!active || fetching || !needsUpdate) return;
     const timer = window.setTimeout(() => {
       for (const section of ['overview', 'list']) {
         void client.invalidateQueries({ queryKey: ['library', section] }, { cancelRefetch: false });
       }
     }, scanning ? 200 : 0);
     return () => window.clearTimeout(timer);
-  }, [client, fetching, needsUpdate, scanning]);
+  }, [active, client, fetching, needsUpdate, scanning]);
 
   useEffect(() => {
     if (scanning) {
@@ -51,10 +58,26 @@ export function useLibraryScan(
   }, [scanning, showCompletion]);
 
   const start = async () => {
-    if (scanning) return;
+    if (!active || scanning) return;
     setStarting(true);
     try {
-      const next = await api.library.scan();
+      let next: LibraryScanProgress;
+      if (localAccess) {
+        const sourceStatus = await api.mediaSources.status();
+        if (sourceStatus.configured) {
+          if (sourceStatus.config.paths.length === 0) {
+            toast.info('媒体来源为空，请先在「媒体来源」设置中添加目录');
+            return;
+          }
+          const started = await api.mediaSources.index({ action: 'scan' });
+          client.setQueryData(['media-sources', workspaceId], started);
+          next = started.scan;
+        } else {
+          next = await api.library.scan();
+        }
+      } else {
+        next = await api.library.scan();
+      }
       client.setQueryData<LibraryScanProgress>(key, old => latestScan(old, next));
       void client.invalidateQueries({ queryKey: key });
     } catch (error) {

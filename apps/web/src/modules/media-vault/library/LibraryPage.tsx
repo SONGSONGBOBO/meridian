@@ -15,6 +15,7 @@ import {
   Music2,
   RefreshCw,
   Search,
+  Settings2,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -48,6 +49,9 @@ import { LibraryCard } from './LibraryCard';
 import { LibraryDetailSheet } from './LibraryDetailSheet';
 import { PreviewDialog } from '../files/PreviewDialog';
 import { TagDialog } from '../files/TagDialog';
+import { useOpenVideo, videoItemFromFileEntry } from '../../videos/navigation';
+import { useBackgroundActive } from '../../../platform/shell/AppShell';
+import { useDocumentVisible } from '../../../hooks/useDocumentVisible';
 
 const ALL = '__all__';
 const PAGE_SIZE = 24;
@@ -124,6 +128,22 @@ function preferredPlayableFile(item: LibraryItem): LibraryLocalFile | null {
   );
 }
 
+function libraryVideoItem(
+  item: LibraryItem,
+  file: LibraryLocalFile,
+): ReturnType<typeof videoItemFromFileEntry> {
+  const base = videoItemFromFileEntry(libraryFileToEntry(file));
+  if (!base) return null;
+  const video = { ...base, title: item.title?.trim() || base.title };
+  if (item.fileModifiedAt !== null && item.fileModifiedAt > 0) {
+    video.modifiedAt = item.fileModifiedAt;
+  }
+  if (item.durationSecs !== null && Number.isFinite(item.durationSecs) && item.durationSecs > 0) {
+    video.duration = item.durationSecs;
+  }
+  return video;
+}
+
 function LibrarySkeleton() {
   return (
     <div
@@ -189,6 +209,10 @@ export default function LibraryPage() {
   const [tagEntry, setTagEntry] = useState<FileEntry | null>(null);
   const debouncedQ = useDebouncedValue(searchInput.trim(), 320);
   const previewRel = searchParams.get('preview') ?? '';
+  const openVideo = useOpenVideo();
+  const backgroundActive = useBackgroundActive();
+  const documentVisible = useDocumentVisible();
+  const pageActive = backgroundActive && documentVisible;
   const previewLibraryRaw = searchParams.get('library');
   const previewLibraryId =
     previewLibraryRaw && /^-?\d+$/.test(previewLibraryRaw) ? Number(previewLibraryRaw) : null;
@@ -203,8 +227,7 @@ export default function LibraryPage() {
   const overviewQ = useQuery({
     queryKey: ['library', 'overview'],
     queryFn: () => api.library.list({ overview: true }),
-    enabled: !isListing,
-    refetchInterval: 90_000,
+    enabled: pageActive && !isListing,
   });
 
   const libraryQ = useQuery({
@@ -229,14 +252,17 @@ export default function LibraryPage() {
         limit: PAGE_SIZE,
         offset,
       }),
-    enabled: isListing,
-    refetchInterval: 90_000,
+    enabled: pageActive && isListing,
     placeholderData: keepPreviousData,
   });
 
   const currentQuery = isListing ? libraryQ : overviewQ;
   const { scan, scanning, start: scanDirectories, visible: showProgress } = useLibraryScan(
-    system.workspaceId, currentQuery.data?.scan, currentQuery.isFetching,
+    system.workspaceId,
+    currentQuery.data?.scan,
+    currentQuery.isFetching,
+    pageActive,
+    system.localAccess === true,
   );
   const progress = scanPercentage(scan);
   const data = libraryQ.data;
@@ -285,7 +311,7 @@ export default function LibraryPage() {
   const previewItemQ = useQuery({
     queryKey: ['library', 'item', previewLibraryId],
     queryFn: () => api.library.get(previewLibraryId as number),
-    enabled: Boolean(previewRel && previewLibraryId && !previewItemFromList),
+    enabled: pageActive && Boolean(previewRel && previewLibraryId && !previewItemFromList),
     staleTime: 5_000,
   });
   const previewItem = previewItemFromList ?? previewItemQ.data ?? null;
@@ -386,6 +412,13 @@ export default function LibraryPage() {
     options: { replace?: boolean } = {},
   ) => {
     setSelected(null);
+    if (__VIDEOS__ && kindFromName(file.fileName) === 'video') {
+      const video = libraryVideoItem(item, file);
+      if (video) {
+        openVideo(video);
+        return;
+      }
+    }
     const next = new URLSearchParams(searchParams);
     next.set('preview', file.fileRel);
     next.set('library', String(item.id));
@@ -469,6 +502,16 @@ export default function LibraryPage() {
           }
           actions={
             <div className="flex flex-wrap items-center gap-2">
+              {system.localAccess === true ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => navigate('/settings#media-sources')}
+                >
+                  <Settings2 size={14} aria-hidden="true" />
+                  媒体来源
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="sm"
@@ -599,6 +642,16 @@ export default function LibraryPage() {
                         {!scanning ? <FolderSearch size={14} aria-hidden="true" /> : null}
                         扫描目录
                       </Button>
+                      {system.localAccess === true ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => navigate('/settings#media-sources')}
+                        >
+                          <Settings2 size={14} aria-hidden="true" />
+                          配置媒体来源
+                        </Button>
+                      ) : null}
                       {__DOWNLOADS__ && system.permissions?.downloads !== false && (
                         <Button variant="secondary" size="sm" onClick={() => navigate('/downloads')}>
                           去解析链接
@@ -745,6 +798,16 @@ export default function LibraryPage() {
                       <Button variant="secondary" size="sm" onClick={backToCategories}>
                         返回分类
                       </Button>
+                      {system.localAccess === true ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => navigate('/settings#media-sources')}
+                        >
+                          <Settings2 size={14} aria-hidden="true" />
+                          配置媒体来源
+                        </Button>
+                      ) : null}
                       {__DOWNLOADS__ && system.permissions?.downloads !== false && (activeCategory === 'video' || isAllView) && (
                         <Button
                           variant="primary"
@@ -811,8 +874,8 @@ export default function LibraryPage() {
       )}
 
       <LibraryDetailSheet
-        item={selectedItem}
-        open={Boolean(selectedItem)}
+        item={backgroundActive ? selectedItem : null}
+        open={backgroundActive && Boolean(selectedItem)}
         onOpenChange={(open) => {
           if (!open) setSelected(null);
         }}
@@ -823,7 +886,7 @@ export default function LibraryPage() {
         onOpenLocalDir={openLocalDir}
       />
       <PreviewDialog
-        entry={previewEntry}
+        entry={backgroundActive ? previewEntry : null}
         index={previewIndex}
         total={playables.length}
         canPrev={Boolean(prevPair)}
@@ -838,8 +901,8 @@ export default function LibraryPage() {
       />
       {shareDialog}
       <TagDialog
-        entry={tagEntry}
-        open={Boolean(tagEntry) && system.permissions?.write !== false}
+        entry={backgroundActive ? tagEntry : null}
+        open={backgroundActive && Boolean(tagEntry) && system.permissions?.write !== false}
         onOpenChange={(open) => {
           if (!open) setTagEntry(null);
         }}

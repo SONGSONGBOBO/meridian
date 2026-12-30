@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   Copy,
+  Database,
   Download,
   FileText,
   Folder,
@@ -16,6 +17,7 @@ import { parentRel } from '../../lib/files';
 import { usePreferences } from '../../lib/store';
 import { useResolvedTheme } from '../../hooks/useTheme';
 import { useDebouncedValue } from '../../hooks/useNow';
+import { useDocumentVisible } from '../../hooks/useDocumentVisible';
 import { copyText, formatBytes } from '../../lib/utils';
 import type { FileEntry, SystemInfo, NetworkShareState } from '../../lib/types';
 import {
@@ -33,7 +35,11 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import { Spinner } from '../../components/ui/spinner';
-import { primaryNav } from '../registry';
+import { primaryNav, settingsSectionsFor } from '../registry';
+import { useOpenVideo, videoItemFromFileEntry } from '../../modules/videos/navigation';
+import { useFileSearchEngine } from '../../modules/file-search/useFileSearchEngine';
+import { useEffectiveFileSearchEngine } from '../../modules/file-search/useEffectiveFileSearchEngine';
+import { SearchResultSummary } from '../../modules/file-search/SearchResultSummary';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -56,12 +62,32 @@ function matchesQuery(query: string, ...fields: (string | undefined)[]): boolean
 
 export function CommandPalette({ open, onOpenChange, system }: CommandPaletteProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const theme = usePreferences((state) => state.theme);
   const setTheme = usePreferences((state) => state.setTheme);
   const resolved = useResolvedTheme(theme);
   const [query, setQuery] = useState('');
   const debounced = useDebouncedValue(query.trim(), 200);
   const [commandNode, setCommandNode] = useState<HTMLDivElement | null>(null);
+  const openVideo = useOpenVideo();
+  const documentVisible = useDocumentVisible();
+  const localAccess = system.localAccess === true;
+  const searchVisible = open && documentVisible;
+  const preference = useFileSearchEngine({
+    workspaceId: system.workspaceId,
+    localAccess,
+  });
+  const effectiveSearch = useEffectiveFileSearchEngine({
+    workspaceId: system.workspaceId,
+    configured: preference.engine,
+    localAccess,
+    enabled: searchVisible && preference.ready,
+  });
+  const useGlobalScope = !(
+    localAccess &&
+    preference.ready &&
+    effectiveSearch.engine === 'directory'
+  );
 
   useEffect(() => {
     if (open) setQuery('');
@@ -97,16 +123,63 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
     return () => observer.disconnect();
   }, [open, commandNode]);
 
+  const searchReady =
+    searchVisible &&
+    preference.ready &&
+    !effectiveSearch.checking &&
+    effectiveSearch.engine !== null;
+  const searchQueryKey = useMemo(
+    () =>
+      [
+        'files',
+        'search',
+        'palette',
+        debounced,
+        effectiveSearch.engine ?? 'blocked',
+        useGlobalScope ? 'global' : 'primary',
+        system.workspaceId,
+      ] as const,
+    [debounced, effectiveSearch.engine, system.workspaceId, useGlobalScope],
+  );
   const searchQ = useQuery({
-    queryKey: ['files', 'search', 'palette', debounced],
-    queryFn: ({signal}) => api.files.search({ q: debounced, limit: 8 }, signal),
-    enabled: open && debounced.length > 0,
+    queryKey: searchQueryKey,
+    queryFn: ({ signal }) =>
+      api.files.search(
+        {
+          q: debounced,
+          limit: 8,
+          engine: effectiveSearch.engine ?? undefined,
+          ...(useGlobalScope ? { global: true } : {}),
+        },
+        signal,
+      ),
+    enabled: searchReady && debounced.length > 0,
     staleTime: 5000,
     retry: false,
   });
+  useEffect(() => {
+    if (debounced.length > 0 && !searchReady) {
+      void queryClient.cancelQueries({ queryKey: searchQueryKey, exact: true });
+    }
+    return () => {
+      void queryClient.cancelQueries({ queryKey: searchQueryKey, exact: true });
+    };
+  }, [debounced.length, queryClient, searchQueryKey, searchReady]);
+
+  const searchData = searchReady ? searchQ.data : undefined;
+  const searchChecking =
+    debounced.length > 0 && (!preference.ready || effectiveSearch.checking);
+  const searchBlocked =
+    debounced.length > 0 &&
+    preference.ready &&
+    !effectiveSearch.checking &&
+    effectiveSearch.engine === null;
 
   const lanTarget = system.localAccess ? system.server?.lanUrls[0] : location.origin;
   const trimmed = query.trim().toLowerCase();
+  const settingsDescription = settingsSectionsFor(system.localAccess === true)
+    .map((section) => section.label)
+    .join('、');
 
   const pageEntries = useMemo<PaletteEntry[]>(
     () =>
@@ -120,12 +193,12 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
         return {
           id: `nav-${item.id}`,
           label: item.label,
-          sub: item.description,
+          sub: item.id === 'settings' ? settingsDescription : item.description,
           icon: <Icon size={16} aria-hidden="true" />,
           run: () => navigate(item.to),
         };
       }),
-    [trimmed, navigate, system.permissions],
+    [settingsDescription, trimmed, navigate, system.permissions],
   );
 
   const actionEntries = useMemo<PaletteEntry[]>(() => {
@@ -178,32 +251,95 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
 
   const fileEntries = useMemo<PaletteEntry[]>(() => {
     if (debounced.length === 0) return [];
-    return (searchQ.data?.items ?? []).map((entry: FileEntry) => ({
-      id: `file-${entry.path}`,
-      label: entry.name,
-      sub: entry.isDir
-        ? `文件夹 · /${entry.path}`
-        : `${formatBytes(entry.size)} · /${entry.path}`,
-      icon: entry.isDir ? (
-        <Folder size={16} className="text-accent" aria-hidden="true" />
-      ) : (
-        <FileText size={16} className="text-muted-foreground" aria-hidden="true" />
-      ),
-      run: () => {
-        if (entry.isDir) {
-          navigate(`/?${new URLSearchParams({ path: entry.path }).toString()}`);
-        } else {
-          navigate(
-            `/?${new URLSearchParams({ path: parentRel(entry.path), preview: entry.path }).toString()}`,
-          );
-        }
-      },
-    }));
-  }, [debounced, searchQ.data, navigate]);
+    return (searchData?.items ?? []).map((entry: FileEntry) => {
+      const isVideo = __VIDEOS__ && !entry.isDir && entry.kind === 'video';
+      return {
+        id: `file-${entry.path}`,
+        label: entry.name,
+        sub: entry.isDir
+          ? `文件夹 · /${entry.path}`
+          : `${formatBytes(entry.size)} · /${entry.path}`,
+        icon: entry.isDir ? (
+          <Folder size={16} className="text-accent" aria-hidden="true" />
+        ) : (
+          <FileText size={16} className="text-muted-foreground" aria-hidden="true" />
+        ),
+        run: () => {
+          if (entry.isDir) {
+            navigate(`/?${new URLSearchParams({ path: entry.path }).toString()}`);
+          } else if (isVideo) {
+            const item = videoItemFromFileEntry(entry);
+            if (item) openVideo(item);
+          } else {
+            navigate(
+              `/?${new URLSearchParams({ path: parentRel(entry.path), preview: entry.path }).toString()}`,
+            );
+          }
+        },
+      };
+    });
+  }, [debounced, searchData, navigate, openVideo]);
 
-  const totalEntries = pageEntries.length + actionEntries.length + fileEntries.length;
-  const searching = debounced.length > 0 && searchQ.isFetching;
-  const showEmpty = totalEntries === 0 && !searching;
+  const fallbackEntries = useMemo<PaletteEntry[]>(() => {
+    if (!debounced || !preference.ready || !localAccess) return [];
+    if (!searchBlocked && searchData?.engine !== 'none') return [];
+    const entries: PaletteEntry[] = [];
+    if (preference.engine !== 'directory') {
+      entries.push({
+        id: 'search-use-directory',
+        label: '改用目录搜索',
+        sub: '只按当前范围查找，不遍历整盘',
+        icon: <Folder size={16} className="text-accent" aria-hidden="true" />,
+        run: () => preference.setEngine('directory'),
+      });
+    }
+    entries.push({
+      id: 'search-open-index-settings',
+      label: '打开搜索与索引',
+      sub: '配置搜索引擎或建立本机文件索引',
+      icon: <Database size={16} className="text-muted-foreground" aria-hidden="true" />,
+      run: () => navigate('/settings#file-index'),
+    });
+    return entries;
+  }, [
+    debounced,
+    localAccess,
+    navigate,
+    preference,
+    searchBlocked,
+    searchData?.engine,
+  ]);
+
+  const totalEntries =
+    pageEntries.length +
+    actionEntries.length +
+    fileEntries.length +
+    fallbackEntries.length;
+  const searching =
+    debounced.length > 0 &&
+    (searchChecking || (searchReady && searchQ.isFetching));
+  const hasSearchFeedback =
+    debounced.length > 0 &&
+    (searchBlocked || Boolean(effectiveSearch.notice) || searchData?.engine === 'none');
+  const showEmpty = totalEntries === 0 && !searching && !hasSearchFeedback;
+  const resultEngine = searchData?.engine ?? effectiveSearch.engine;
+  const fileGroupHeading =
+    resultEngine === 'index'
+      ? '文件索引'
+      : resultEngine === 'everything'
+        ? 'Everything（主共享根）'
+        : resultEngine === 'directory'
+          ? useGlobalScope
+            ? '共享空间'
+            : '主共享根'
+          : '文件搜索';
+  const searchingLabel = searchChecking
+    ? '正在准备搜索…'
+    : effectiveSearch.engine === 'index'
+      ? '正在搜索文件索引…'
+      : effectiveSearch.engine === 'everything'
+        ? '正在搜索 Everything…'
+        : '正在搜索共享空间…';
 
   const choose = (entry: PaletteEntry) => {
     onOpenChange(false);
@@ -220,7 +356,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
       >
         <DialogTitle className="sr-only">命令面板</DialogTitle>
         <DialogDescription className="sr-only">
-          搜索共享空间中的文件、跳转页面或执行快捷动作
+          搜索文件、跳转页面或执行快捷动作
         </DialogDescription>
         <Command ref={setCommandNode} shouldFilter={false} loop label="命令面板">
           <CommandInput
@@ -232,6 +368,28 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
             spellCheck={false}
           />
           <CommandList aria-label="命令结果">
+            {debounced.length > 0 ? (
+              <div className="px-2 pb-1 pt-2">
+                <SearchResultSummary
+                  response={searchData}
+                  requestedEngine={
+                    preference.ready
+                      ? (effectiveSearch.engine ?? effectiveSearch.configured)
+                      : null
+                  }
+                  configuredEngine={preference.engine}
+                  global={useGlobalScope}
+                  system={system}
+                  loading={
+                    searchChecking ||
+                    (searchReady && searchQ.isFetching && !searchData)
+                  }
+                  notice={searchBlocked ? effectiveSearch.notice : undefined}
+                  compact
+                />
+              </div>
+            ) : null}
+
             {pageEntries.length > 0 ? (
               <CommandGroup heading="导航">
                 {pageEntries.map((entry) => (
@@ -265,7 +423,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
             ) : null}
 
             {fileEntries.length > 0 ? (
-              <CommandGroup heading="共享空间">
+              <CommandGroup heading={fileGroupHeading}>
                 {fileEntries.map((entry) => (
                   <CommandItem key={entry.id} value={entry.id} onSelect={() => choose(entry)}>
                     {entry.icon}
@@ -280,10 +438,26 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
               </CommandGroup>
             ) : null}
 
+            {fallbackEntries.length > 0 ? (
+              <CommandGroup heading="搜索来源">
+                {fallbackEntries.map((entry) => (
+                  <CommandItem key={entry.id} value={entry.id} onSelect={() => choose(entry)}>
+                    <span className="text-muted-foreground">{entry.icon}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-foreground">{entry.label}</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {entry.sub}
+                      </span>
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            ) : null}
+
             {searching ? (
               <div className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
                 <Spinner size={14} />
-                正在共享空间里查找…
+                {searchingLabel}
               </div>
             ) : null}
 
@@ -292,7 +466,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
                 {query.trim() ? (
                   <>没有找到「{query.trim()}」，试试更短的关键词。</>
                 ) : (
-                  <>输入文件名可递归搜索共享空间，或选择上方页面与快捷动作。</>
+                  <>输入文件名搜索当前范围，或选择上方页面与快捷动作。</>
                 )}
               </div>
             ) : null}

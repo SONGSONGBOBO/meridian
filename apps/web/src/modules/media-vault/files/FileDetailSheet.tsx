@@ -58,6 +58,7 @@ export function FileDetailSheet({
   }
 
   const previewable = isPreviewable(entry.kind);
+  const showPreviewAction = previewable && (entry.kind !== 'video' || entry.size !== 0);
   const playLabel =
     entry.kind === 'video' || entry.kind === 'audio' ? '播放' : '预览';
   const metaRows: { label: string; value: string }[] = [
@@ -181,7 +182,7 @@ export function FileDetailSheet({
         </ScrollArea>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-3">
-          {previewable ? (
+          {showPreviewAction ? (
             <Button variant="primary" size="sm" onClick={() => onPreview(entry)}>
               {entry.kind === 'video' || entry.kind === 'audio' ? (
                 <Play size={13} aria-hidden="true" />

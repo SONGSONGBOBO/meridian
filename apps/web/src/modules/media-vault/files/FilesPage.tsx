@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   ArrowLeft,
+  Database,
   Plus,
   SlidersHorizontal,
   ChevronRight,
@@ -64,10 +65,25 @@ import { useFileShare } from './ShareFile';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../../components/ui/dropdown-menu';
 import { folderClickProps } from './FileActions';
 import { FileManageDialogs, type FileManageAction } from './FileManageDialogs';
+import { useOpenVideo, videoItemFromFileEntry } from '../../videos/navigation';
+import { useBackgroundActive } from '../../../platform/shell/AppShell';
+import { useDocumentVisible } from '../../../hooks/useDocumentVisible';
+import { SearchResultSummary } from '../../file-search/SearchResultSummary';
+import { useFileSearchEngine } from '../../file-search/useFileSearchEngine';
+import { useEffectiveFileSearchEngine } from '../../file-search/useEffectiveFileSearchEngine';
+import { fileSearchStatusText } from '../../file-search/presentation';
+import {
+  describeFileIndexTarget,
+  fileIndexSettingsPath,
+} from '../../file-index/model';
 
 const PAGE_SIZE = 100;
 const ALL = '__all__';
 type SortField = 'name' | 'size' | 'mtime';
+
+function isLocationsPath(path: string): boolean {
+  return path === '@locations' || path.startsWith('@locations/');
+}
 
 export default function FilesPage() {
   const system = useOutletContext<SystemInfo>();
@@ -106,6 +122,21 @@ export default function FilesPage() {
   const [detailReparsing, setDetailReparsing] = useState<number | null>(null);
   const [manageAction, setManageAction] = useState<FileManageAction | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const openVideo = useOpenVideo();
+  const backgroundActive = useBackgroundActive();
+  const documentVisible = useDocumentVisible();
+  const pageVisible = backgroundActive && documentVisible;
+  const localAccess = system.localAccess === true;
+  const searchPreference = useFileSearchEngine({
+    workspaceId: system.workspaceId,
+    localAccess,
+  });
+  const effectiveSearch = useEffectiveFileSearchEngine({
+    workspaceId: system.workspaceId,
+    configured: searchPreference.engine,
+    localAccess,
+    enabled: pageVisible && searchPreference.ready,
+  });
   const mayTag = system.permissions?.write !== false;
   useEffect(() => {
     if (!mayTag) { setTagEntry(null); setManageAction(null); }
@@ -169,19 +200,62 @@ export default function FilesPage() {
       q?.queryKey.slice(2, 6).every((v, i) => v === [path, sort, tag, author][i]) ? previous : undefined,
     gcTime: 15_000,
   });
+  const searchQueryKey = useMemo(
+    () =>
+      [
+        'files',
+        'search',
+        path,
+        search,
+        effectiveSearch.engine ?? 'blocked',
+        system.workspaceId,
+      ] as const,
+    [effectiveSearch.engine, path, search, system.workspaceId],
+  );
+  const searchActive =
+    Boolean(search) &&
+    pageVisible &&
+    searchPreference.ready &&
+    !effectiveSearch.checking &&
+    effectiveSearch.engine !== null;
   const searchQ = useQuery({
-    queryKey: ['files', 'search', path, search],
-    queryFn: ({ signal }) => api.files.search({ path, q: search, limit: 200, refresh: consumeRefresh() }, signal),
-    enabled: !blocked && Boolean(search),
+    queryKey: searchQueryKey,
+    queryFn: ({ signal }) =>
+      api.files.search(
+        {
+          path,
+          q: search,
+          limit: 200,
+          refresh: consumeRefresh(),
+          engine: effectiveSearch.engine ?? undefined,
+        },
+        signal,
+      ),
+    enabled: !blocked && searchActive,
   });
+  useEffect(() => {
+    if (search && !searchActive) {
+      void queryClient.cancelQueries({ queryKey: searchQueryKey, exact: true });
+    }
+    return () => {
+      void queryClient.cancelQueries({ queryKey: searchQueryKey, exact: true });
+    };
+  }, [queryClient, search, searchActive, searchQueryKey]);
   const facetsQ = useQuery({
     queryKey: ['files', 'facets'],
     queryFn: api.files.facets,
     staleTime: 10_000,
   });
 
-  const activeQuery = search ? searchQ : listingQ;
-  const error = activeQuery.error;
+  const searchChecking =
+    Boolean(search) && (!searchPreference.ready || effectiveSearch.checking);
+  const searchBlocked =
+    Boolean(search) &&
+    searchPreference.ready &&
+    !effectiveSearch.checking &&
+    effectiveSearch.engine === null;
+  const searchData = searchActive ? searchQ.data : undefined;
+  const error = search ? (searchActive ? searchQ.error : null) : listingQ.error;
   const denied = blocked || scopeUnavailable(error instanceof ApiError ? error.status : undefined);
   useEffect(() => {
     if (!denied) return;
@@ -194,13 +268,43 @@ export default function FilesPage() {
     });
   }, [denied, blocked, path, queryClient]);
   const entries: FileEntry[] = denied ? [] : search
-    ? (searchQ.data?.items ?? [])
+    ? searchActive
+      ? (searchData?.items ?? [])
+      : []
     : (listingQ.data?.entries ?? []);
-  const isLoading = activeQuery.isPending;
+  const isLoading = search
+    ? searchChecking || (searchActive && searchQ.isPending)
+    : listingQ.isPending;
   useFileTabScroll(tabs.items, active, !isLoading || denied);
-  const total = search ? (searchQ.data?.total ?? 0) : (listingQ.data?.total ?? 0);
+  const total = search
+    ? searchActive
+      ? (searchData?.total ?? 0)
+      : 0
+    : (listingQ.data?.total ?? 0);
   const filtered = !search && Boolean(listingQ.data?.filtered);
-  const truncated = search ? Boolean(searchQ.data?.truncated) : false;
+  const diskRootTarget = useMemo(() => {
+    if (!localAccess || isLocationsPath(path)) return null;
+    try {
+      const target = describeFileIndexTarget(path, system);
+      return target.confirmation === 'volume' ? target : null;
+    } catch {
+      return null;
+    }
+  }, [localAccess, path, system]);
+  const searchStatusText = search
+    ? fileSearchStatusText({
+        checking: searchChecking,
+        blocked: searchBlocked,
+        error: Boolean(searchQ.isError),
+        fetching: searchQ.isFetching,
+        pageVisible,
+        response: searchData,
+        diskRoot: Boolean(diskRootTarget),
+      })
+    : '';
+  const openIndexSettings = (targetPath = path) => {
+    navigate(fileIndexSettingsPath(targetPath));
+  };
   const rootName = listingQ.data?.rootName ?? system?.shareRootName ?? '';
   const writable = !denied && !search && Boolean(listingQ.data?.writable) && (system?.permissions?.write ?? true);
   const isLocationsView =
@@ -333,7 +437,16 @@ export default function FilesPage() {
   const openEntry = (entry: FileEntry) => {
     if (entry.isDir) {
       openDir(entry.path);
-    } else if (isPreviewable(entry.kind)) {
+      return;
+    }
+    if (__VIDEOS__ && entry.kind === 'video') {
+      const item = videoItemFromFileEntry(entry);
+      if (item) {
+        openVideo(item);
+        return;
+      }
+    }
+    if (isPreviewable(entry.kind)) {
       openPreview(entry);
     } else {
       triggerDownload(entry);
@@ -416,6 +529,13 @@ export default function FilesPage() {
   const openDetailPreview = (entry: FileEntry) => {
     const target = entries.find((item) => item.path === entry.path) ?? entry;
     setDetailEntry(null);
+    if (__VIDEOS__ && target.kind === 'video') {
+      const item = videoItemFromFileEntry(target);
+      if (item) {
+        openVideo(item);
+        return;
+      }
+    }
     if (previewRel) {
       switchPreview(target);
     } else {
@@ -506,15 +626,83 @@ export default function FilesPage() {
 
   const emptyContent = () => {
     if (search) {
+      if (searchBlocked || searchData?.engine === 'none') {
+        const title =
+          searchPreference.engine === 'everything'
+            ? 'Everything 未就绪'
+            : searchPreference.engine === 'index'
+              ? '文件索引不可用'
+              : '未执行文件搜索';
+        return (
+          <EmptyState
+            icon={<Database size={22} aria-hidden="true" />}
+            title={title}
+            description={
+              searchPreference.engine === 'everything'
+                ? '当前未执行磁盘搜索。可检查本机 Everything 配置，或改用目录搜索。'
+                : '当前来源不可用，未隐式遍历磁盘。可先建立文件索引，或改用目录搜索。'
+            }
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {localAccess && searchPreference.engine !== 'directory' ? (
+                  <Button
+                    variant="soft"
+                    size="sm"
+                    onClick={() => searchPreference.setEngine('directory')}
+                  >
+                    改用目录搜索
+                  </Button>
+                ) : null}
+                {localAccess ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => openIndexSettings(path)}
+                  >
+                    打开搜索与索引
+                  </Button>
+                ) : null}
+                <Button variant="ghost" size="sm" onClick={clearSearch}>
+                  清除搜索
+                </Button>
+              </div>
+            }
+          />
+        );
+      }
+      const diskRootNoIndex =
+        Boolean(diskRootTarget) &&
+        searchPreference.engine !== 'index' &&
+        searchData?.engine !== 'index';
       return (
         <EmptyState
           icon={<Search size={22} aria-hidden="true" />}
-          title={`没有找到包含「${search}」的文件`}
-          description="试试更短的关键词，或清除搜索后按目录浏览。"
+          title={
+            diskRootNoIndex
+              ? `磁盘根目录没有找到「${search}」`
+              : `没有找到包含「${search}」的文件`
+          }
+          description={
+            diskRootNoIndex
+              ? '磁盘根目录不会自动递归扫描。可以进入更具体的目录，或手动为该磁盘建立文件索引。'
+              : '试试更短的关键词，或清除搜索后按目录浏览。'
+          }
           action={
-            <Button variant="secondary" size="sm" onClick={clearSearch}>
-              清除搜索
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {diskRootNoIndex && localAccess ? (
+                <Button
+                  variant="soft"
+                  size="sm"
+                  onClick={() => openIndexSettings(path)}
+                >
+                  <Database size={13} aria-hidden="true" />
+                  为此磁盘建立索引
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" onClick={clearSearch}>
+                清除搜索
+              </Button>
+            </div>
           }
         />
       );
@@ -716,6 +904,16 @@ export default function FilesPage() {
                 </Button>
               </>
             ) : null}
+            {localAccess && !search && !isLocationsView ? (
+              <Button
+                variant="soft"
+                size="sm"
+                onClick={() => openIndexSettings(path)}
+              >
+                <Database size={14} aria-hidden="true" />
+                索引此目录
+              </Button>
+            ) : null}
             <Button variant="secondary" size="sm" onClick={refresh}>
               <RefreshCw size={14} aria-hidden="true" />
               刷新
@@ -857,7 +1055,17 @@ export default function FilesPage() {
               <Input
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
-                placeholder={search ? `正在搜索「${search}」` : '搜索当前目录及子目录…'}
+                placeholder={
+                  search
+                    ? `搜索「${search}」`
+                    : effectiveSearch.engine === 'index'
+                      ? '搜索当前文件索引…'
+                      : effectiveSearch.engine === 'everything'
+                        ? '搜索主共享根（Everything）…'
+                        : diskRootTarget && effectiveSearch.engine !== 'directory'
+                          ? '搜索当前层；磁盘根不自动深扫…'
+                          : '搜索当前目录及子目录…'
+                }
                 enterKeyHint="search"
                 aria-label="按文件名搜索"
                 spellCheck={false}
@@ -880,7 +1088,7 @@ export default function FilesPage() {
 
             {search ? (
               <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                <span>递归搜索 · 当前目录</span>
+                <span>{searchStatusText}</span>
                 <Button variant="ghost" size="sm" onClick={clearSearch}>
                   清除搜索
                 </Button>
@@ -932,6 +1140,42 @@ export default function FilesPage() {
           </div>
         </div>
 
+        {search ? (
+          <div className="px-3 pt-3">
+            <SearchResultSummary
+              response={searchData}
+              requestedEngine={
+                searchPreference.ready
+                  ? (effectiveSearch.engine ?? effectiveSearch.configured)
+                  : null
+              }
+              configuredEngine={searchPreference.engine}
+              path={path}
+              system={system}
+              loading={
+                searchChecking ||
+                (searchActive && searchQ.isFetching && !searchData)
+              }
+              notice={searchBlocked ? effectiveSearch.notice : undefined}
+              actions={
+                localAccess &&
+                diskRootTarget &&
+                searchData?.engine !== 'index' &&
+                entries.length > 0 ? (
+                  <Button
+                    variant="soft"
+                    size="sm"
+                    onClick={() => openIndexSettings(path)}
+                  >
+                    <Database size={13} aria-hidden="true" />
+                    为此磁盘建立索引
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        ) : null}
+
         {error ? (
           <ErrorState title="无法读取这个目录" message={errorMessage(error)} onRetry={refresh} />
         ) : isLoading ? (
@@ -962,11 +1206,10 @@ export default function FilesPage() {
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
             <span>
               {search
-                ? `在 /${path || ''} 下找到 ${total} 项`
+                ? `在 /${searchData?.path ?? path ?? ''} 下找到 ${total} 项`
                 : filtered
                   ? `筛选后 ${matched} 项 · 原目录共 ${total} 项`
                   : `共 ${matched} 项`}
-              {truncated ? ' · 结果较多，最多显示 200 项，可缩小搜索范围' : ''}
             </span>
             {!search && pages > 1 ? (
               <nav aria-label="文件分页" className="flex items-center gap-2">
@@ -981,7 +1224,7 @@ export default function FilesPage() {
       </FileTabPanel>
 
       <PreviewDialog
-        entry={previewEntry}
+        entry={backgroundActive ? previewEntry : null}
         index={previewIndex}
         total={previewTotal}
         canPrev={Boolean(prevPreview)}
@@ -995,7 +1238,7 @@ export default function FilesPage() {
         onOpenDetails={(entry) => setDetailEntry(entry)}
       />
       <FileDetailDrawer
-        entry={detailEntry}
+        entry={backgroundActive ? detailEntry : null}
         onOpenChange={(open) => {
           if (!open) setDetailEntry(null);
         }}
@@ -1021,14 +1264,14 @@ export default function FilesPage() {
       />
       {shareDialog}
       <TagDialog
-        entry={tagEntry}
-        open={Boolean(tagEntry)}
+        entry={backgroundActive ? tagEntry : null}
+        open={backgroundActive && Boolean(tagEntry)}
         onOpenChange={(open) => {
           if (!open) setTagEntry(null);
         }}
       />
       <FileManageDialogs
-        action={manageAction}
+        action={backgroundActive ? manageAction : null}
         directoryPath={path}
         onClose={() => setManageAction(null)}
         onSuccess={handleManageSuccess}

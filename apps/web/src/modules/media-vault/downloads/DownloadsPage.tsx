@@ -15,7 +15,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { api, duplicateReportFromError, errorMessage } from '../../../lib/api';
-import { normalizeDownloadDir, parentRel, validateDownloadDir } from '../../../lib/files';
+import { kindFromName, normalizeDownloadDir, parentRel, validateDownloadDir } from '../../../lib/files';
 import { usePreferences } from '../../../lib/store';
 import type {
   DownloadAction,
@@ -42,6 +42,8 @@ import { JobCard } from './JobCard';
 import { HistoryPanel, type HistorySectionState } from './HistoryPanel';
 import { DownloadSettingsPopover } from './DownloadSettingsPopover';
 import { DuplicateDialog } from './DuplicateDialog';
+import { titleFromVideoPath, useOpenVideo } from '../../videos/navigation';
+import type { VideoItem } from '../../videos/model';
 
 type Tab = 'current' | 'history';
 type ParseAction = 'cancel' | 'retry' | 'remove';
@@ -101,6 +103,7 @@ function QueueSkeleton({ rows = 2 }: { rows?: number }) {
 export default function DownloadsPage() {
   const system = useOutletContext<SystemInfo>();
   const navigate = useNavigate();
+  const openVideo = useOpenVideo();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -569,6 +572,24 @@ export default function DownloadsPage() {
 
   const openFile = (task: DownloadTask) => {
     if (!task.fileRel) return;
+    if (__VIDEOS__ && kindFromName(task.fileRel) === 'video') {
+      const item: VideoItem = {
+        path: task.fileRel,
+        title: task.title.trim() || titleFromVideoPath(task.fileRel),
+      };
+      if (typeof task.fileSize === 'number' && Number.isFinite(task.fileSize)) {
+        item.size = task.fileSize;
+      }
+      if (
+        typeof task.durationSecs === 'number' &&
+        Number.isFinite(task.durationSecs) &&
+        task.durationSecs > 0
+      ) {
+        item.duration = task.durationSecs;
+      }
+      openVideo(item);
+      return;
+    }
     navigate(
       `/?${new URLSearchParams({ path: parentRel(task.fileRel), preview: task.fileRel }).toString()}`,
     );

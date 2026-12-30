@@ -33,6 +33,12 @@ import {
   SheetTitle,
 } from '../../../components/ui/dialog';
 import { StatusPill } from '../../../components/ui/status-pill';
+import {
+  isEmptyVideoFile,
+  isExistingVideoFile,
+  isPlayableVideoFile,
+  isPreviewableNonVideoFile,
+} from './playableVideo';
 
 const LIBRARY_CATEGORY_LABELS: Record<string, string> = {
   video: '视频',
@@ -40,6 +46,10 @@ const LIBRARY_CATEGORY_LABELS: Record<string, string> = {
   audio: '音频',
   other: '其他',
 };
+
+function showsOpenFileAction(file: LibraryLocalFile): boolean {
+  return kindFromName(file.fileName) !== 'video' || file.size !== 0;
+}
 
 interface LibraryDetailSheetProps {
   item: LibraryItem | null;
@@ -80,26 +90,31 @@ export function LibraryDetailSheet({
   const isFileItem = item.origin === 'file';
   const fileRel = item.fileRel ?? item.localFiles[0]?.fileRel ?? '';
   const primaryFile = item.localFiles[0] ?? null;
-  const localVideo = item.localFiles.find(
-    (file) => file.exists && kindFromName(file.fileName) === 'video',
-  );
+  const localVideo =
+    item.localFiles.find(isPlayableVideoFile) ??
+    item.localFiles.find(isExistingVideoFile);
+  const localVideoIsEmpty = localVideo ? isEmptyVideoFile(localVideo) : false;
+  const localVideoForThumb = localVideo && !localVideoIsEmpty ? localVideo : null;
   const playableFile =
-    item.localFiles.find(
-      (file) => file.exists && kindFromName(file.fileName) === 'video',
-    ) ??
-    item.localFiles.find(
-      (file) => file.exists && isPreviewable(kindFromName(file.fileName)),
-    );
-  const coverSrc = isFileItem
-    ? localVideo
-      ? api.files.thumbUrl(localVideo.fileRel)
-      : item.category === 'image' && fileRel
-        ? api.files.imageUrl(fileRel, 480)
-        : null
-    : localVideo
-      ? api.files.thumbUrl(localVideo.fileRel)
-      : api.videos.thumbUrl(item.id);
-  const coverFallback = isFileItem ? null : localVideo ? api.videos.thumbUrl(item.id) : null;
+    item.localFiles.find(isPlayableVideoFile) ??
+    item.localFiles.find(isPreviewableNonVideoFile);
+  const coverSrc = localVideoIsEmpty
+    ? null
+    : isFileItem
+      ? localVideoForThumb
+        ? api.files.thumbUrl(localVideoForThumb.fileRel)
+        : item.category === 'image' && fileRel
+          ? api.files.imageUrl(fileRel, 480)
+          : null
+      : localVideoForThumb
+        ? api.files.thumbUrl(localVideoForThumb.fileRel)
+        : api.videos.thumbUrl(item.id);
+  const coverFallback =
+    localVideoIsEmpty || isFileItem
+      ? null
+      : localVideoForThumb
+        ? api.videos.thumbUrl(item.id)
+        : null;
 
   const categoryLabel = LIBRARY_CATEGORY_LABELS[item.category] ?? item.category ?? '视频';
   const metaRows: { label: string; value: string }[] = isFileItem
@@ -316,16 +331,18 @@ export function LibraryDetailSheet({
                         </div>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        <Button
-                          variant="soft"
-                          size="sm"
-                          disabled={!file.exists}
-                          onClick={() => onPlayLocalFile(file)}
-                          title={file.exists ? '直接播放此本地文件' : '本地文件已不存在'}
-                        >
-                          <Play size={12} aria-hidden="true" />
-                          {isPreviewable(kindFromName(file.fileName)) ? '直接播放' : '打开文件'}
-                        </Button>
+                        {showsOpenFileAction(file) ? (
+                          <Button
+                            variant="soft"
+                            size="sm"
+                            disabled={!file.exists}
+                            onClick={() => onPlayLocalFile(file)}
+                            title={file.exists ? '直接播放此本地文件' : '本地文件已不存在'}
+                          >
+                            <Play size={12} aria-hidden="true" />
+                            {isPreviewable(kindFromName(file.fileName)) ? '直接播放' : '打开文件'}
+                          </Button>
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="sm"
@@ -347,7 +364,9 @@ export function LibraryDetailSheet({
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-3">
           {isFileItem ? (
             <>
-              {primaryFile && isPreviewable(kindFromName(primaryFile.fileName)) ? (
+              {primaryFile &&
+              showsOpenFileAction(primaryFile) &&
+              isPreviewable(kindFromName(primaryFile.fileName)) ? (
                 <Button
                   variant="primary"
                   size="sm"
