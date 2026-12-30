@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, request } from '../../lib/api';
@@ -15,9 +15,21 @@ const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ defaul
 const QuickClipboardDialog = __CLIPBOARD__ ? lazy(() => import('../../modules/media-vault/clipboard/QuickClipboardDialog')
   .then(m => ({ default: m.QuickClipboardDialog }))) : null;
 
-export function AppShell({ system }: { system: SystemInfo }) {
+const BackgroundActiveContext = createContext(true);
+
+export function useBackgroundActive(): boolean {
+  return useContext(BackgroundActiveContext);
+}
+
+export function AppShell({
+  system,
+  inactive = false,
+}: {
+  system: SystemInfo;
+  inactive?: boolean;
+}) {
   useDownloadDefaultsSync(system);
-  const sseStatus = useServerEvents(true);
+  const sseStatus = useServerEvents(!inactive);
   const location = useLocation();
   const [commandOpen, setCommandOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -63,6 +75,7 @@ export function AppShell({ system }: { system: SystemInfo }) {
   const badge = pendingCount > 0 ? (pendingCount > 99 ? '99+' : String(pendingCount)) : null;
 
   useEffect(() => {
+    if (inactive) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -71,15 +84,22 @@ export function AppShell({ system }: { system: SystemInfo }) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [inactive]);
 
   useEffect(() => {
     setCommandOpen(false);
   }, [location.pathname]);
 
+  useEffect(() => {
+    if (!inactive) return;
+    setCommandOpen(false);
+    setClipboardOpen(false);
+  }, [inactive]);
+
   return (
-    <ServerEventsContext.Provider value={sseStatus}>
-      <div className="app-shell flex h-dvh overflow-hidden bg-background text-foreground">
+    <BackgroundActiveContext.Provider value={!inactive}>
+      <ServerEventsContext.Provider value={sseStatus}>
+        <div className="app-shell flex h-dvh overflow-hidden bg-background text-foreground">
         <Sidebar
           permissions={system.permissions}
           collapsed={collapsed}
@@ -109,10 +129,11 @@ export function AppShell({ system }: { system: SystemInfo }) {
         </div>
         <MobileNav badge={badge} permissions={system.permissions} />
         <Suspense fallback={null}>
-          {commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
-          {QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
+          {!inactive && commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
+          {!inactive && QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}
         </Suspense>
-      </div>
-    </ServerEventsContext.Provider>
+        </div>
+      </ServerEventsContext.Provider>
+    </BackgroundActiveContext.Provider>
   );
 }

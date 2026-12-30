@@ -165,12 +165,58 @@ export interface DirListing {
   rootName: string;
 }
 
+export type FileSearchEngine = 'auto' | 'directory' | 'index' | 'everything';
+export type FileSearchResultEngine = 'directory' | 'index' | 'everything' | 'none';
+export type FileSearchKind = '' | 'video' | 'audio' | 'image' | 'folder' | 'file';
+
 export interface SearchResponse {
   query: string;
   path: string;
   items: FileEntry[];
   total: number;
   truncated: boolean;
+  engine: FileSearchResultEngine;
+  notice?: string | null;
+}
+
+export type FileIndexAction = 'build' | 'pause' | 'resume' | 'cancel' | 'clear';
+export type FileIndexKind = 'video' | 'audio' | 'image' | 'document';
+
+export interface FileIndexCommand {
+  action: FileIndexAction;
+  path: string;
+  persistent: boolean;
+  watch: boolean;
+  confirmVolume: boolean;
+  kinds: FileIndexKind[];
+}
+
+export interface FileIndexStatus {
+  ready: boolean;
+  path: string;
+  persistent: boolean;
+  running: boolean;
+  paused: boolean;
+  playbackPaused: boolean;
+  visited: number;
+  files: number;
+  directories: number;
+  memoryBytes: number;
+  diskBytes: number;
+  builtAt: number | null;
+  dirty: boolean;
+  watching: boolean;
+  watchSupported: boolean;
+  skipped: number;
+  error: string | null;
+  everythingCompiled: boolean;
+  everythingAvailable: boolean;
+  kinds: FileIndexKind[];
+}
+
+export interface FileIndexCoverCache {
+  bytes: number;
+  files: number;
 }
 
 export interface TagFacet {
@@ -449,6 +495,7 @@ export interface LibraryLocalFile {
   fileName: string;
   exists: boolean;
   size: number | null;
+  modifiedAt?: number | null;
 }
 
 export interface LibraryCategoryFacet {
@@ -467,6 +514,7 @@ export interface LibraryResponse {
   truncated: boolean;
   items: LibraryItem[];
   total: number;
+  totalIsExact?: boolean;
   limit: number;
   offset: number;
   uploaders: LibraryFacet[];
@@ -496,6 +544,45 @@ export interface LibraryScanResult {
   mediaFiles: number;
   truncated: boolean;
   scannedAt: number;
+}
+
+export type MediaSourceMode = 'manual' | 'watch';
+export type MediaCategory = 'video' | 'audio' | 'image';
+
+export interface MediaSourceConfig {
+  paths: string[];
+  mode: MediaSourceMode;
+  mediaOnly: boolean;
+  recursive: boolean;
+  categories?: string[];
+}
+
+export interface MediaSourceStatus {
+  configured: boolean;
+  config: MediaSourceConfig;
+  dirty: boolean;
+  watching: boolean;
+  watchError: string | null;
+  paused: boolean;
+  playbackPaused: boolean;
+  scan: LibraryScanProgress;
+  indexedFiles: number;
+  reclaimableBytes: number;
+}
+
+export type MediaIndexAction =
+  | 'scan'
+  | 'pause'
+  | 'resume'
+  | 'cancel'
+  | 'clear'
+  | 'compact'
+  | 'playing'
+  | 'stopped';
+
+export interface MediaIndexRequest {
+  action: MediaIndexAction;
+  session?: string | null;
 }
 
 export interface DevicePermissions {

@@ -1,4 +1,5 @@
 import { getRuntime } from './runtime';
+import { fileSearchQuery, type FileSearchParams } from './fileSearch';
 import type {
   CheckDuplicatesRequest,
   ClipboardItem,
@@ -11,6 +12,9 @@ import type {
   DownloadTask, DownloadPolicy, DownloadAction, TransferStorage,
   DuplicateFileRequest,
   DuplicateReport,
+  FileIndexCoverCache,
+  FileIndexCommand,
+  FileIndexStatus,
   FileFacets,
   FileDeleteResponse,
   FileListing,
@@ -21,6 +25,9 @@ import type {
   LibraryItem,
   LibraryResponse,
   LibraryScanProgress,
+  MediaIndexRequest,
+  MediaSourceConfig,
+  MediaSourceStatus,
   Overview,
   ParseHistoryPage,
   ParseAttempt,
@@ -241,6 +248,14 @@ const libraryApi = __LIBRARY__ ? {
   },
 } : undefined;
 
+const mediaSourcesApi = __VIDEOS__ || __LIBRARY__ ? {
+  status: () => request<MediaSourceStatus>('/api/media/sources'),
+  save: (config: MediaSourceConfig) =>
+    request<MediaSourceStatus>('/api/media/sources', { method: 'PUT', body: config }),
+  index: (body: MediaIndexRequest) =>
+    request<MediaSourceStatus>('/api/media/index', { method: 'POST', body, keepalive: true }),
+} : undefined;
+
 const toolsApi = __DOWNLOADS__ ? {
   detect: () => request<ToolsInfo>('/api/tools/detect', { method: 'POST' }),
   install: (tool: 'yt-dlp' | 'ffmpeg') =>
@@ -279,6 +294,15 @@ const clipboardApi = __CLIPBOARD__ ? {
   },
 } : undefined;
 
+const fileIndexApi = {
+  status: (signal?: AbortSignal) =>
+    request<FileIndexStatus>('/api/search/index', { signal }),
+  command: (command: FileIndexCommand) =>
+    request<FileIndexStatus>('/api/search/index', { method: 'POST', body: command }),
+  coverCache: (signal?: AbortSignal) =>
+    request<FileIndexCoverCache>('/api/search/index/cover-cache', { signal }),
+};
+
 // Fail fast if a new cross-page action bypasses its feature guard.
 function requireFeature<T>(api: T | undefined): T {
   if (api === undefined) throw new Error("当前版本未包含此功能");
@@ -293,7 +317,8 @@ export const api = {
     pinnedWorkspace = system.workspaceId;
     return system;
   },
-  systemDirs: (path?: string) => request<DirListing>(`/api/system/dirs${toQuery({ path })}`),
+  systemDirs: (path?: string, signal?: AbortSignal) =>
+    request<DirListing>(`/api/system/dirs${toQuery({ path })}`, { signal }),
   overview: () => request<Overview>('/api/overview'),
   eventsUrl(): string {
     const base = apiUrl('/api/events');
@@ -302,11 +327,12 @@ export const api = {
     return `${base}${base.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
   },
   files: {
-    list(params: { limit?: number; offset?: number; navigation?: boolean; around?: string; refresh?: boolean; path?: string; sort?: FileSort | string; tag?: string; author?: string } = {}) {
-      return request<FileListing>(`/api/files${toQuery(params)}`);
+    list(params: { limit?: number; offset?: number; navigation?: boolean; around?: string; refresh?: boolean; path?: string; sort?: FileSort | string; tag?: string; author?: string; signal?: AbortSignal } = {}) {
+      const { signal, ...query } = params;
+      return request<FileListing>(`/api/files${toQuery(query)}`, { signal });
     },
-    search(params: { path?: string; q: string; limit?: number; refresh?: boolean }, signal?: AbortSignal) {
-      return request<SearchResponse>(`/api/files/search${toQuery(params)}`, { signal });
+    search(params: FileSearchParams, signal?: AbortSignal) {
+      return request<SearchResponse>(`/api/files/search${fileSearchQuery(params)}`, { signal });
     },
     facets() {
       return request<FileFacets>('/api/files/facets');
@@ -400,7 +426,9 @@ export const api = {
   get downloads() { return requireFeature(downloadsApi); },
   get history() { return requireFeature(historyApi); },
   get library() { return requireFeature(libraryApi); },
+  get mediaSources() { return requireFeature(mediaSourcesApi); },
   get tools() { return requireFeature(toolsApi); },
+  fileIndex: fileIndexApi,
   settings: {
     update: (patch: SettingsPatch) =>
       request<Settings>('/api/settings', { method: 'PATCH', body: patch }),

@@ -64,13 +64,13 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           schedule('dedup', [['downloads', 'check']], 240);
           break;
         case 'library-scan':
-          schedule('library-scan', [['library-scan']], 90);
+          schedule('library-scan', [['library-scan'], ['media-sources']], 90);
           break;
         case 'library':
-          schedule('library', [['library'], ['files', 'facets'], ['overview']], 120);
+          schedule('library', [['library'], ['media-sources'], ['files', 'facets'], ['overview']], 120);
           break;
         case 'settings':
-          schedule('settings', [['settings'], ['system'], ['group-shortcut'], ['overview'], ['files', 'list', '@locations']], 90);
+          schedule('settings', [['settings'], ['system'], ['media-sources'], ['group-shortcut'], ['overview'], ['files', 'list', '@locations']], 90);
           break;
         case 'books':
           schedule('books', [['books']], 300);
@@ -90,6 +90,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['files'],
               ['library'],
               ['library-scan'],
+              ['media-sources'],
               ['books'],
               ['system'],
               ['group-shortcut'],

@@ -5,14 +5,16 @@ import {
   Clipboard,
   Download,
   FolderOpen,
+  FolderCog,
   HardDrive,
   Library,
+  Search,
   Settings2,
   Sun,
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
-import { hasTaskManager } from '../lib/runtime';
+import { hasTaskManager } from '../lib/runtime.ts';
 
 export interface NavItem {
   id: string;
@@ -33,6 +35,7 @@ export interface SettingsSection {
   icon: LucideIcon;
   description: string;
   group: string;
+  localOnly?: boolean;
 }
 
 export interface ToolModule {
@@ -140,6 +143,22 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description: '剪贴板历史、自动记录与跨设备共享',
     group: '共享与访问',
   }] : []),
+  ...((__VIDEOS__ || __LIBRARY__) ? [{
+    id: 'media-sources',
+    label: '媒体来源',
+    icon: FolderCog,
+    description: '固定媒体目录、索引范围、监听与维护',
+    group: '媒体与工具',
+    localOnly: true,
+  }] : []),
+  {
+    id: 'file-index',
+    label: '搜索与索引',
+    icon: Search,
+    description: '本机文件名索引、Everything 与搜索引擎偏好',
+    group: '媒体与工具',
+    localOnly: true,
+  },
   ...(__DOWNLOADS__ ? [{
     id: 'tools',
     label: '媒体工具',
@@ -148,6 +167,10 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     group: '媒体与工具',
   }] : []),
 ];
+
+export function settingsSectionsFor(localAccess: boolean): SettingsSection[] {
+  return SETTINGS_SECTIONS.filter((section) => !section.localOnly || localAccess);
+}
 
 const TASK_MANAGER: NavItem = {
   id: 'tasks',
@@ -175,7 +198,7 @@ const PLATFORM_NAV_ITEMS: NavItem[] = [
     shortLabel: '设置',
     to: '/settings',
     icon: Settings2,
-    description: SETTINGS_SECTIONS.map(section => section.label).join('、'),
+    description: '外观、共享、设备与系统设置',
     groupId: 'platform',
   },
 ];

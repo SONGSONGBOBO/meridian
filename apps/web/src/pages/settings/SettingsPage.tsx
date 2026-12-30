@@ -1,9 +1,13 @@
-import { useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import type { SystemInfo } from '../../lib/types';
-import { SETTINGS_SECTIONS } from '../../platform/registry';
+import {
+  SETTINGS_SECTIONS,
+  settingsSectionsFor,
+} from '../../platform/registry';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/ui/page-header';
+import { Skeleton } from '../../components/ui/skeleton';
 import { AppearanceSection } from './AppearanceSection';
 import { DownloadDefaultsSection } from './DownloadDefaultsSection';
 import { WorkspaceSection } from './WorkspaceSection';
@@ -11,24 +15,41 @@ import { DevicesSection } from './DevicesSection';
 import { ToolsSection } from './ToolsSection';
 import { ClipboardSection } from './ClipboardSection';
 
+const MediaSourcesSection = __VIDEOS__ || __LIBRARY__
+  ? lazy(() =>
+      import('./MediaSourcesSection').then((module) => ({
+        default: module.MediaSourcesSection,
+      })),
+    )
+  : null;
+const FileIndexSection = lazy(() =>
+  import('./FileIndexSection').then((module) => ({
+    default: module.FileIndexSection,
+  })),
+);
+
 export default function SettingsPage() {
   const system = useOutletContext<SystemInfo>();
   const location = useLocation();
   const navigate = useNavigate();
   const hash = location.hash.replace('#', '');
-  const active = SETTINGS_SECTIONS.some((section) => section.id === hash)
+  const visibleSections = useMemo(
+    () => settingsSectionsFor(system.localAccess === true),
+    [system.localAccess],
+  );
+  const active = visibleSections.some((section) => section.id === hash)
     ? hash
-    : SETTINGS_SECTIONS[0].id;
+    : visibleSections[0].id;
 
   const groups = useMemo(() => {
     const map = new Map<string, typeof SETTINGS_SECTIONS>();
-    for (const section of SETTINGS_SECTIONS) {
+    for (const section of visibleSections) {
       const list = map.get(section.group) ?? [];
       list.push(section);
       map.set(section.group, list);
     }
     return Array.from(map.entries()).map(([label, sections]) => ({ label, sections }));
-  }, []);
+  }, [visibleSections]);
 
   useEffect(() => {
     document.querySelector('main')?.scrollTo({ top: 0, behavior: 'auto' });
@@ -38,7 +59,7 @@ export default function SettingsPage() {
     <div className="space-y-5">
       <PageHeader
         title="设置与系统"
-        description={<span className="hidden lg:inline">{SETTINGS_SECTIONS.map(section => section.label).join('、')}</span>}
+        description={<span className="hidden lg:inline">{visibleSections.map(section => section.label).join('、')}</span>}
       />
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 lg:grid-cols-[190px_minmax(0,1fr)]">
         <nav aria-label="设置分区" className="min-w-0 lg:sticky lg:top-0 lg:self-start">
@@ -99,6 +120,16 @@ export default function SettingsPage() {
           {active === 'workspace' ? <WorkspaceSection system={system} /> : null}
           {active === 'devices' ? <DevicesSection system={system} /> : null}
           {__CLIPBOARD__ && active === 'clipboard' ? (system.permissions?.clipboard === false ? <p>当前设备没有剪贴板权限。</p> : <ClipboardSection system={system} />) : null}
+          {MediaSourcesSection && system.localAccess === true && active === 'media-sources' ? (
+            <Suspense fallback={<Skeleton className="h-72 w-full rounded-lg" />}>
+              <MediaSourcesSection system={system} />
+            </Suspense>
+          ) : null}
+          {system.localAccess === true && active === 'file-index' ? (
+            <Suspense fallback={<Skeleton className="h-72 w-full rounded-lg" />}>
+              <FileIndexSection system={system} />
+            </Suspense>
+          ) : null}
           {__DOWNLOADS__ && active === 'tools' ? <ToolsSection system={system} /> : null}
           <p className="text-[11px] text-muted-foreground">
             Meridian v{system.version} · {system.os} / {system.arch} · Apache-2.0
