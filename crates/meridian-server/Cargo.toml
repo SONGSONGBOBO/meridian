@@ -23,6 +23,7 @@ videos = ["meridian-core/videos"]
 
 [dependencies]
 meridian-core = { default-features = false, path = "../meridian-core" }
+mdns-sd = "0.23.1"
 sqlx.workspace = true
 axum.workspace = true
 tokio.workspace = true

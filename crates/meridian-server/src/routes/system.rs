@@ -1,9 +1,11 @@
 //! Health, system, settings, overview, SSE and directory browsing endpoints.
 
-use crate::error::{ApiJson, ApiQuery, ApiResult, ApiScope};
+use crate::error::{ApiError, ApiJson, ApiQuery, ApiResult, ApiScope};
 use crate::http::AppState;
 use axum::extract::{Extension, State};
+use axum::http::header::CACHE_CONTROL;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
 use axum::Json;
 use futures_util::StreamExt;
 use meridian_core::models::*;
@@ -27,6 +29,21 @@ pub(crate) async fn health() -> Json<Value> {
         "name": "Meridian",
         "version": env!("CARGO_PKG_VERSION"),
     }))
+}
+
+pub(crate) async fn capabilities(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ApiError> {
+    let identity = crate::identity::load(&state.service).await?;
+    let body = Json(json!({
+        "serverId": identity.server_id.simple().to_string(),
+        "rootId": identity.root_id,
+        "library": cfg!(feature = "library"),
+        "groups": state.auth.share_devices.is_some(),
+        "protocol": 1,
+    }));
+    // A root switch can reuse both the listener address and its credentials.
+    Ok(([(CACHE_CONTROL, "no-store")], body))
 }
 
 pub(crate) async fn system(

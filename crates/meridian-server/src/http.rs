@@ -100,6 +100,7 @@ pub fn build_router(
     };
     let api = Router::new()
         .route("/api/health", get(system::health))
+        .route("/api/capabilities", get(system::capabilities))
         .route("/api/system", get(system::system))
         .route("/api/share-groups", get(crate::groups::list))
         .route(

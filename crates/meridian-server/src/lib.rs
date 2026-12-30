@@ -1,4 +1,6 @@
 mod assets;
+mod discovery;
+mod identity;
 mod lan;
 pub use lan::LanAccess;
 mod error;
@@ -63,27 +65,33 @@ pub struct ServerHandle {
     pub meta: ServerMeta,
     shutdown: CancellationToken,
     join: JoinHandle<()>,
+    discovery: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
     /// Stop accepting requests and wait for the server future to finish.
     pub async fn shutdown(self) {
-        if let Some(lan) = &self.lan {
-            lan.clear();
-        }
-        self.shutdown.cancel();
-        let _ = self.join.await;
+        self.stop(false).await;
     }
 
     /// Immediately abort the server task and release the listening port,
     /// without waiting for long-lived connections (such as SSE streams) to
     /// close. Used when toggling the desktop LAN share or rebinding it.
     pub async fn abort(self) {
+        self.stop(true).await;
+    }
+
+    async fn stop(self, abort: bool) {
         if let Some(lan) = &self.lan {
             lan.clear();
         }
         self.shutdown.cancel();
-        self.join.abort();
+        if abort {
+            self.join.abort();
+        }
+        if let Some(discovery) = self.discovery {
+            let _ = discovery.await;
+        }
         let _ = self.join.await;
     }
 }
@@ -257,7 +265,7 @@ pub async fn spawn_server(
         .as_ref()
         .map(|store| LanAccess::new(service.clone(), store.clone()));
     let app = http::build_router(
-        service,
+        service.clone(),
         token.clone(),
         options.share_devices.clone(),
         options.access_mode,
@@ -270,8 +278,11 @@ pub async fn spawn_server(
         app
     };
     let shutdown = CancellationToken::new();
+    let discovery = discovery::spawn(&service, has_device_tokens, addr, &shutdown);
     let shutdown_wait = shutdown.clone();
     let join = tokio::spawn(async move {
+        // Withdraw the advertisement even if serving ends unexpectedly.
+        let _cancel_on_exit = shutdown_wait.clone().drop_guard();
         let result = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -292,6 +303,7 @@ pub async fn spawn_server(
         meta,
         shutdown,
         join,
+        discovery,
     })
 }
 

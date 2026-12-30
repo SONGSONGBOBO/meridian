@@ -533,6 +533,22 @@ fn pairing_code(state: State<'_, DesktopState>, id: String) -> Result<String, St
 }
 
 #[tauri::command]
+fn list_pair_requests(state: State<'_, DesktopState>) -> Result<impl Serialize, String> {
+    Ok(state.lan_access()?.pending_pair_requests())
+}
+#[tauri::command]
+async fn approve_pair_request(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<ShareDevice, String> {
+    let _guard = state.switch_lock.lock().await;
+    state.lan_access()?.approve_pair_request(&id)
+}
+#[tauri::command]
+fn reject_pair_request(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    state.lan_access()?.reject_pair_request(&id)
+}
+#[tauri::command]
 async fn share_file(
     state: State<'_, DesktopState>,
     workspace: String,
@@ -1007,6 +1023,9 @@ fn main() {
             get_network_share_state,
             groups::share_groups,
             pairing_code,
+            list_pair_requests,
+            approve_pair_request,
+            reject_pair_request,
             share_file,
             revoke_file_link,
             list_share_devices,
