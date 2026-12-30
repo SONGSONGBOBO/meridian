@@ -781,6 +781,17 @@ pub struct LibraryLocalFile {
     pub file_name: String,
     pub exists: bool,
     pub size: Option<u64>,
+    /// Unix milliseconds, when a file version is available.
+    #[serde(default)]
+    pub modified_at: Option<Millis>,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LibraryFilter<'a> {
+    pub q: Option<&'a str>,
+    pub uploader: Option<&'a str>,
+    pub extractor: Option<&'a str>,
+    pub category: Option<&'a str>,
+    pub playable_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -805,6 +816,10 @@ pub struct LibraryResponse {
     pub scan: LibraryScanProgress,
     pub items: Vec<LibraryItem>,
     pub total: u32,
+    /// Only set for playable-only pages. A lower bound still includes one
+    /// confirmed item beyond this page, so offset + items.len() < total works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_is_exact: Option<bool>,
     pub limit: u32,
     pub offset: u32,
     pub uploaders: Vec<LibraryFacet>,
@@ -848,6 +863,72 @@ pub struct LibraryScanResult {
     pub scanned_at: Millis,
 }
 
+fn default_media_source_mode() -> String {
+    "manual".to_string()
+}
+fn default_media_source_true() -> bool {
+    true
+}
+/// Logical directories and indexing policy for one shared workspace.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSourceConfig {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default = "default_media_source_mode")]
+    pub mode: String,
+    #[serde(default = "default_media_source_true")]
+    pub media_only: bool,
+    #[serde(default = "default_media_source_true")]
+    pub recursive: bool,
+    #[serde(default)]
+    pub categories: Vec<String>,
+}
+impl Default for MediaSourceConfig {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            mode: default_media_source_mode(),
+            media_only: true,
+            recursive: true,
+            categories: Vec::new(),
+        }
+    }
+}
+impl MediaSourceConfig {
+    /// Categories are an explicit whitelist when non-empty. Otherwise mediaOnly
+    /// keeps the three media classes and false admits every library category.
+    pub fn allows_category(&self, category: &str) -> bool {
+        if !self.categories.is_empty() {
+            self.categories.iter().any(|item| item == category)
+        } else if self.media_only {
+            matches!(category, "video" | "audio" | "image")
+        } else {
+            true
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaIndexRequest {
+    pub action: String,
+    #[serde(default)]
+    pub session: Option<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSourceStatus {
+    pub configured: bool,
+    pub config: MediaSourceConfig,
+    pub dirty: bool,
+    pub watching: bool,
+    pub watch_error: Option<String>,
+    pub paused: bool,
+    pub playback_paused: bool,
+    pub scan: LibraryScanProgress,
+    pub indexed_files: u64,
+    pub reclaimable_bytes: u64,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {

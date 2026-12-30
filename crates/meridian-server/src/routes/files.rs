@@ -369,6 +369,58 @@ pub(crate) fn content_disposition(disposition: &str, name: &str) -> String {
     format!("{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
 }
 
+/// Stat one selected item, never walk the directory or run a probe for every card.
+/// Even conventional sidecar names must pass the same root checks as the video.
+pub(crate) async fn media_info(
+    State(state): State<AppState>,
+    ApiScope(scope): ApiScope,
+    ApiQuery(query): ApiQuery<RawQuery>,
+) -> ApiResult<serde_json::Value> {
+    let (logical, canonical) = state
+        .service
+        .resolve_file_for_read_scoped(scope, &query.path)
+        .await?;
+    let meta = tokio::fs::metadata(&canonical)
+        .await
+        .map_err(CoreError::Io)?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    let mut subtitles = Vec::new();
+    if file_kind_from_name(&logical) == "video" {
+        if let Some((stem, _)) = logical.rsplit_once('.') {
+            for suffix in [
+                "srt",
+                "vtt",
+                "zh.srt",
+                "zh.vtt",
+                "en.srt",
+                "en.vtt",
+                "zh-CN.srt",
+                "zh-TW.srt",
+            ] {
+                let path = format!("{stem}.{suffix}");
+                if let Ok((name, sidecar)) = state
+                    .service
+                    .resolve_file_for_read_scoped(scope, &path)
+                    .await
+                {
+                    if tokio::fs::metadata(sidecar)
+                        .await
+                        .is_ok_and(|m| m.len() <= 4 * 1024 * 1024)
+                    {
+                        subtitles.push(name);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(
+        serde_json::json!({"path":logical,"size":meta.len(),"modifiedAt":modified,"subtitles":subtitles}),
+    ))
+}
 pub(crate) async fn raw_file(
     State(state): State<AppState>,
     ApiScope(scope): ApiScope,

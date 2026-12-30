@@ -11,6 +11,10 @@ pub(crate) mod files;
 pub(crate) mod history;
 #[cfg(feature = "library")]
 pub(crate) mod library;
+#[cfg(feature = "videos")]
+pub(crate) mod media;
 #[cfg(feature = "downloads")]
 pub(crate) mod parse;
+#[cfg(any(feature = "library", feature = "videos"))]
+pub(crate) mod sources;
 pub(crate) mod system;

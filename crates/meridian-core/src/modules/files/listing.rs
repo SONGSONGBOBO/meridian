@@ -1,6 +1,6 @@
 //! Directory listing, recursive search, sorting and metadata enrichment.
 
-use super::cache::{BrowseCache, PageKey, Snapshot};
+use super::cache::{BrowseCache, PageKey, PageSlot, Snapshot};
 use crate::error::CoreError;
 use crate::models::{
     AccessScope, AuthorFacet, DirEntry, DirListing, FileEntry, FileFacets, FileListing,
@@ -12,6 +12,7 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 pub const MAX_SEARCH_VISITED: usize = 50_000;
@@ -541,6 +542,124 @@ async fn enrich(
     Ok(())
 }
 
+struct SnapshotSpec<'a> {
+    resolved: &'a access::ResolvedDir,
+    canonical: &'a Path,
+    sort_mode: SortMode,
+    tag_filter: Option<String>,
+    author_filter: Option<String>,
+    refresh: bool,
+}
+async fn ensure_snapshot(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    spec: SnapshotSpec<'_>,
+) -> Result<Arc<PageSlot>, CoreError> {
+    let SnapshotSpec {
+        resolved,
+        canonical,
+        sort_mode,
+        tag_filter,
+        author_filter,
+        refresh,
+    } = spec;
+    let filtered = tag_filter.is_some() || author_filter.is_some();
+    let key = PageKey::new(
+        ctx.scope,
+        resolved,
+        sort_mode.as_str(),
+        tag_filter.clone(),
+        author_filter.clone(),
+    );
+    let slot = ctx.cache.page(key, refresh);
+    slot.get_or_try_init(|| async {
+        let logical_dir = resolved.logical.clone();
+        let space_root = resolved.space_root.clone();
+        let space_kind = resolved.kind.clone();
+        let canonical = canonical.to_path_buf();
+        let mut entries = tokio::task::spawn_blocking(move || {
+            let mut entries = read_entries_at(&canonical, &logical_dir, &space_root, &space_kind)?;
+            sort_entries(&mut entries, sort_mode);
+            Ok::<_, CoreError>(entries)
+        })
+        .await
+        .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
+        let total = entries.len();
+        if filtered {
+            enrich(pool, ctx, &mut entries).await?;
+            entries.retain(|entry| {
+                if entry.is_dir {
+                    return false;
+                }
+                if let Some(tag) = &tag_filter {
+                    if !entry.tags.iter().any(|t| {
+                        crate::modules::files::tags::normalize_tag_input(&t.name).to_lowercase()
+                            == *tag
+                    }) {
+                        return false;
+                    }
+                }
+                if let Some(author) = &author_filter {
+                    let matches = entry
+                        .video
+                        .as_ref()
+                        .and_then(|v| v.uploader.as_deref())
+                        .map(|u| u == author)
+                        .unwrap_or(false);
+                    if !matches {
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        let previews: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (!e.is_dir && super::paths::is_previewable(&e.kind)).then_some(i))
+            .collect();
+        let video_index_cost = {
+            #[cfg(feature = "videos")]
+            {
+                entries
+                    .iter()
+                    .filter(|entry| !entry.is_dir && entry.kind == "video" && entry.size > 0)
+                    .count()
+                    * std::mem::size_of::<usize>()
+            }
+            #[cfg(not(feature = "videos"))]
+            {
+                0usize
+            }
+        };
+        let cost = entries.capacity() * std::mem::size_of::<FileEntry>()
+            + previews.capacity() * std::mem::size_of::<usize>()
+            + entries
+                .iter()
+                .map(|e| {
+                    e.name.len()
+                        + e.path.len()
+                        + e.kind.len()
+                        + e.extension.as_ref().map_or(0, String::len)
+                        + e.tags
+                            .iter()
+                            .map(|t| 48 + t.name.len() + t.color.len())
+                            .sum::<usize>()
+                        + e.video.as_ref().map_or(0, |v| {
+                            v.title.len()
+                                + v.source_id.len()
+                                + v.extractor.len()
+                                + v.uploader.as_ref().map_or(0, String::len)
+                        })
+                })
+                .sum::<usize>()
+            + video_index_cost;
+        ctx.cache.account(&slot, cost);
+        Ok::<_, CoreError>(Snapshot::new(total, entries, previews))
+    })
+    .await?;
+    Ok(slot)
+}
 pub async fn list_page(
     pool: &SqlitePool,
     ctx: &AccessContext,
@@ -606,92 +725,20 @@ pub async fn list_page(
         .map(str::to_string);
     let filtered = tag_filter.is_some() || author_filter.is_some();
 
-    let key = PageKey::new(
-        ctx.scope,
-        &resolved,
-        sort_mode.as_str(),
-        tag_filter.clone(),
-        author_filter.clone(),
-    );
-    let slot = ctx.cache.page(key, page.refresh);
-    let snapshot = slot
-        .get_or_try_init(|| async {
-            let logical_dir = resolved.logical.clone();
-            let space_root = resolved.space_root.clone();
-            let space_kind = resolved.kind.clone();
-            let mut entries = tokio::task::spawn_blocking(move || {
-                let mut entries =
-                    read_entries_at(&canonical, &logical_dir, &space_root, &space_kind)?;
-                sort_entries(&mut entries, sort_mode);
-                Ok::<_, CoreError>(entries)
-            })
-            .await
-            .map_err(|e| CoreError::bad_request(format!("读取目录失败: {e}")))??;
-            let total = entries.len();
-            if filtered {
-                enrich(pool, ctx, &mut entries).await?;
-                entries.retain(|entry| {
-                    if entry.is_dir {
-                        return false;
-                    }
-                    if let Some(tag) = &tag_filter {
-                        if !entry.tags.iter().any(|t| {
-                            crate::modules::files::tags::normalize_tag_input(&t.name).to_lowercase()
-                                == *tag
-                        }) {
-                            return false;
-                        }
-                    }
-                    if let Some(author) = &author_filter {
-                        let matches = entry
-                            .video
-                            .as_ref()
-                            .and_then(|v| v.uploader.as_deref())
-                            .map(|u| u == author)
-                            .unwrap_or(false);
-                        if !matches {
-                            return false;
-                        }
-                    }
-                    true
-                });
-            }
-            let previews: Vec<_> = entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| {
-                    (!e.is_dir && super::paths::is_previewable(&e.kind)).then_some(i)
-                })
-                .collect();
-            let cost = entries.capacity() * std::mem::size_of::<FileEntry>()
-                + previews.capacity() * std::mem::size_of::<usize>()
-                + entries
-                    .iter()
-                    .map(|e| {
-                        e.name.len()
-                            + e.path.len()
-                            + e.kind.len()
-                            + e.extension.as_ref().map_or(0, String::len)
-                            + e.tags
-                                .iter()
-                                .map(|t| 48 + t.name.len() + t.color.len())
-                                .sum::<usize>()
-                            + e.video.as_ref().map_or(0, |v| {
-                                v.title.len()
-                                    + v.source_id.len()
-                                    + v.extractor.len()
-                                    + v.uploader.as_ref().map_or(0, String::len)
-                            })
-                    })
-                    .sum::<usize>();
-            ctx.cache.account(&slot, cost);
-            Ok::<_, CoreError>(Snapshot {
-                total,
-                entries,
-                previews,
-            })
-        })
-        .await?;
+    let slot = ensure_snapshot(
+        pool,
+        ctx,
+        SnapshotSpec {
+            resolved: &resolved,
+            canonical: &canonical,
+            sort_mode,
+            tag_filter,
+            author_filter,
+            refresh: page.refresh,
+        },
+    )
+    .await?;
+    let snapshot = slot.get().expect("snapshot initialized");
     let total = snapshot.total;
     let matched = snapshot.entries.len();
     let start = page.offset.min(matched);
@@ -739,6 +786,90 @@ pub async fn list_page(
     })
 }
 
+#[cfg(feature = "videos")]
+pub async fn list_media_folder_page(
+    pool: &SqlitePool,
+    ctx: &AccessContext,
+    path: &str,
+    around: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Result<FileListing, CoreError> {
+    let limit = limit.clamp(1, 200);
+    let resolved = access::resolve_dir_path(ctx, path)?;
+    let sort_mode = SortMode::NameAsc;
+    if resolved.kind == SpaceKind::Locations {
+        return Ok(FileListing {
+            matched: 0,
+            preview_paths: None,
+            preview_index: None,
+            preview_total: None,
+            path: resolved.logical,
+            parent: resolved.parent,
+            breadcrumbs: resolved.breadcrumbs,
+            entries: Vec::new(),
+            total: access::location_entries(ctx).len(),
+            filtered: true,
+            sort: sort_mode.as_str().to_string(),
+            root_name: resolved.root_name,
+            writable: false,
+        });
+    }
+    let canonical = resolved
+        .canonical
+        .clone()
+        .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
+    let writable = access::is_writable_path(ctx, &canonical);
+    let slot = ensure_snapshot(
+        pool,
+        ctx,
+        SnapshotSpec {
+            resolved: &resolved,
+            canonical: &canonical,
+            sort_mode,
+            tag_filter: None,
+            author_filter: None,
+            refresh: false,
+        },
+    )
+    .await?;
+    let snapshot = slot.get().expect("snapshot initialized");
+    let videos = snapshot.video_indices();
+    let preview_index = around.and_then(|wanted| {
+        videos
+            .iter()
+            .position(|&index| snapshot.entries[index].path == wanted)
+    });
+    let start = preview_index.map_or(offset, |index| (index / limit) * limit);
+    let mut entries = Vec::new();
+    if start < videos.len() {
+        let end = videos.len().min(start.saturating_add(limit));
+        entries.reserve(end - start);
+        entries.extend(
+            videos[start..end]
+                .iter()
+                .map(|&index| snapshot.entries[index].clone()),
+        );
+    }
+    if !entries.is_empty() {
+        enrich(pool, ctx, &mut entries).await?;
+    }
+    Ok(FileListing {
+        matched: videos.len(),
+        preview_paths: None,
+        preview_index,
+        preview_total: None,
+        path: resolved.logical,
+        parent: resolved.parent,
+        breadcrumbs: resolved.breadcrumbs,
+        entries,
+        total: snapshot.total,
+        filtered: true,
+        sort: sort_mode.as_str().to_string(),
+        root_name: resolved.root_name,
+        writable,
+    })
+}
 pub async fn search_files(
     pool: &SqlitePool,
     root: &Path,

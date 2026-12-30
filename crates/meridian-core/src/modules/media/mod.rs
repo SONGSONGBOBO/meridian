@@ -14,6 +14,10 @@ pub mod library;
 #[cfg(feature = "library")]
 mod library_index;
 pub(crate) mod lifecycle;
+#[cfg(feature = "library")]
+mod maintenance;
+#[cfg(feature = "library")]
+mod media_watch;
 pub mod parse;
 #[cfg(feature = "downloads")]
 mod parse_diagnostics;
@@ -21,6 +25,8 @@ mod parse_diagnostics;
 mod parse_scheduler;
 #[cfg(feature = "downloads")]
 pub mod service;
+#[cfg(feature = "library")]
+pub(crate) mod sources;
 pub mod thumbs;
 #[cfg(feature = "downloads")]
 mod transfers;

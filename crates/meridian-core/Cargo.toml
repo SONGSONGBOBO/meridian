@@ -6,11 +6,12 @@ license.workspace = true
 description = "Meridian domain core: files, media metadata, queues, downloads and persistence."
 
 [features]
-default = ["downloads", "library", "clipboard", "books"]
+default = ["downloads", "library", "clipboard", "books", "videos"]
 downloads = ["dep:psl", "dep:reqwest", "dep:zip"]
-library = ["dep:reqwest"]
+library = ["dep:reqwest", "dep:notify"]
 clipboard = []
 books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
+videos = ["library"]
 
 [build-dependencies]
 cc = "1"
@@ -31,6 +32,7 @@ unicode-normalization.workspace = true
 sqlx.workspace = true
 rusqlite.workspace = true
 reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls"] }
+notify = { version = "8.2.2", optional = true }
 zip = { optional = true, version = "2", default-features = false, features = ["deflate"] }
 encoding_rs = { version = "0.8", optional = true }
 quick-xml = { version = "0.41", optional = true }

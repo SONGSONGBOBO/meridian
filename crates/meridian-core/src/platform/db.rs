@@ -216,6 +216,25 @@ const SCHEMA: &[&str] = &[
     )",
 ];
 
+const MEDIA_INDEXES: &[(&str, &str)] = &[
+    (
+        "idx_videos_order",
+        "CREATE INDEX IF NOT EXISTS idx_videos_order ON videos(last_parsed_at DESC,id DESC)",
+    ),
+    (
+        "idx_videos_video_order",
+        "CREATE INDEX IF NOT EXISTS idx_videos_video_order ON videos(last_parsed_at DESC,id DESC) WHERE media_kind='video'",
+    ),
+    (
+        "idx_library_files_time",
+        "CREATE INDEX IF NOT EXISTS idx_library_files_time ON library_files(root_id,modified_at DESC,id ASC)",
+    ),
+    (
+        "idx_library_files_category_time",
+        "CREATE INDEX IF NOT EXISTS idx_library_files_category_time ON library_files(root_id,category,modified_at DESC,id ASC)",
+    ),
+];
+
 pub async fn connect(config: &CoreConfig) -> Result<SqlitePool, sqlx::Error> {
     tokio::fs::create_dir_all(&config.data_dir).await?;
     let db_path = config.db_path();
@@ -322,17 +341,12 @@ async fn migrate_file_scope(pool: &SqlitePool, config: &CoreConfig) -> Result<()
     for sql in [
         "CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id)",
         "CREATE INDEX IF NOT EXISTS idx_file_links_path ON file_links(root_id,file_rel)",
-        "CREATE INDEX IF NOT EXISTS idx_videos_order ON videos(last_parsed_at DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS idx_file_links_video ON file_links(root_id,video_id,file_rel COLLATE NOCASE,file_rel)",
         "CREATE INDEX IF NOT EXISTS idx_library_files_category ON library_files(root_id,category)",
-        "CREATE INDEX IF NOT EXISTS idx_library_files_time ON library_files(root_id,modified_at DESC,id ASC)",
         // Backfill once on upgrade, then keep category totals in the same
         // transactions as indexed files (including pruning and journal repair).
         "CREATE TABLE IF NOT EXISTS library_counts(root_id TEXT NOT NULL,category TEXT NOT NULL,
             n INTEGER NOT NULL,PRIMARY KEY(root_id,category)) WITHOUT ROWID",
-        "INSERT INTO library_counts(root_id,category,n)
-            SELECT root_id,category,COUNT(*) FROM library_files
-            WHERE NOT EXISTS(SELECT 1 FROM library_counts) GROUP BY root_id,category",
         "CREATE TRIGGER IF NOT EXISTS library_count_add AFTER INSERT ON library_files BEGIN
             INSERT INTO library_counts VALUES(new.root_id,new.category,1)
             ON CONFLICT(root_id,category) DO UPDATE SET n=n+1; END",
@@ -347,6 +361,17 @@ async fn migrate_file_scope(pool: &SqlitePool, config: &CoreConfig) -> Result<()
         "INSERT OR IGNORE INTO root_bindings(id,path) SELECT id,path FROM remote_roots",
         "CREATE TABLE IF NOT EXISTS file_operations(id TEXT PRIMARY KEY, root_id TEXT NOT NULL, old_path TEXT NOT NULL, new_path TEXT)",
     ]{sqlx::query(sql).execute(&mut *tx).await?;}
+    let counts_exist: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_counts)")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !counts_exist {
+        sqlx::query(
+            "INSERT INTO library_counts(root_id,category,n)
+             SELECT root_id,category,COUNT(*) FROM library_files GROUP BY root_id,category",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
 }
 
@@ -369,6 +394,7 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
     ensure_download_queue_seq(pool).await?;
     ensure_download_engine(pool).await?;
     ensure_videos_media_kind(pool).await?;
+    ensure_empty_media_indexes(pool).await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_download_jobs_queue ON download_jobs(status, queue_seq)",
     )
@@ -394,6 +420,40 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
     sqlx::query("UPDATE settings SET value='2' WHERE key='schema_version' AND value='1'")
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+async fn ensure_empty_media_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM videos LIMIT 1)
+            AND NOT EXISTS(SELECT 1 FROM library_files LIMIT 1)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !empty {
+        return Ok(());
+    }
+    for (name, sql) in MEDIA_INDEXES {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?)",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await?;
+        if exists {
+            continue;
+        }
+        sqlx::query(sql).execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// Explicit maintenance upgrades missing order indexes on an existing library.
+#[cfg(any(feature = "library", test))]
+pub(crate) async fn ensure_media_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for (_, sql) in MEDIA_INDEXES {
+        sqlx::query(sql).execute(pool).await?;
+    }
     Ok(())
 }
 
@@ -739,5 +799,54 @@ mod tests {
             .map(|row| (row.get("id"), row.get("queue_seq")))
             .collect();
         assert_eq!(got_after, got);
+    }
+
+    #[tokio::test]
+    async fn populated_database_skips_optional_indexes_until_maintenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = CoreConfig::new(dir.path().join("share"), dir.path().join("data"));
+        let pool = connect(&config).await.unwrap();
+        let initial: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN
+             ('idx_videos_order','idx_videos_video_order','idx_library_files_time',
+              'idx_library_files_category_time')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(initial, 4);
+        sqlx::query(
+            "INSERT INTO videos(extractor,source_id,title,webpage_url,metadata_json,first_seen_at,last_parsed_at)
+             VALUES('demo','one','One','','{}',1,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for index in [
+            "idx_videos_order",
+            "idx_videos_video_order",
+            "idx_library_files_time",
+            "idx_library_files_category_time",
+        ] {
+            sqlx::query(&format!("DROP INDEX IF EXISTS {index}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        migrate(&pool, &config).await.unwrap();
+        let indexes = |pool: SqlitePool| async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN
+                 ('idx_videos_order','idx_videos_video_order','idx_library_files_time',
+                  'idx_library_files_category_time')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(indexes(pool.clone()).await, 0);
+        ensure_media_indexes(&pool).await.unwrap();
+        assert_eq!(indexes(pool.clone()).await, 4);
     }
 }

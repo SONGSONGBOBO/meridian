@@ -6,7 +6,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MERIDIAN_PACKAGE_FEATURES");
     let dist = if let Ok(selection) = std::env::var("MERIDIAN_PACKAGE_FEATURES") {
         let mut features = vec!["files"];
-        for feature in ["downloads", "library", "clipboard", "books"] {
+        for feature in ["downloads", "library", "clipboard", "books", "videos"] {
             if std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_some() {
                 features.push(feature);
             }

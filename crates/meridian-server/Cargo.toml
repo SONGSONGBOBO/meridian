@@ -14,14 +14,16 @@ name = "meridian-server"
 path = "src/main.rs"
 
 [features]
-default = ["downloads", "library", "clipboard", "books"]
+default = ["downloads", "library", "clipboard", "books", "videos"]
 downloads = ["meridian-core/downloads"]
 library = ["meridian-core/library"]
 clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
+videos = ["meridian-core/videos"]
 
 [dependencies]
 meridian-core = { default-features = false, path = "../meridian-core" }
+sqlx.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

@@ -112,6 +112,8 @@ pub(crate) async fn workspace_precondition(
         || path.starts_with("/api/books/")
         || path.starts_with("/api/files/")
         || path == "/api/library/scan"
+        || path == "/api/media/sources"
+        || path == "/api/media/index"
         || path.starts_with("/api/downloads/duplicates/")
         || path == "/api/downloads/start"
         || (path.starts_with("/api/downloads/")
@@ -155,13 +157,19 @@ pub(crate) async fn require_token(
         .unwrap_or(false);
     let local_only = !local
         && (path.starts_with("/api/tools/")
-            || matches!(path, "/api/downloads/storage" | "/api/downloads/policy")
+            || matches!(
+                path,
+                "/api/downloads/storage"
+                    | "/api/downloads/policy"
+                    | "/api/media/sources"
+                    | "/api/media/index"
+            )
             || (path == "/api/settings" && req.method() == Method::PATCH));
+    if local_only {
+        return forbidden();
+    }
     let default_name = if local { "本机" } else { "其他设备" };
     if path == "/api/health" || !auth.required() {
-        if local_only {
-            return forbidden();
-        }
         req.extensions_mut().insert(ClientIdentity {
             device_id: None,
             name: default_name.to_string(),
@@ -217,7 +225,7 @@ pub(crate) async fn require_token(
         auth.resolve(token)
     };
     if let Some((device_id, device_name, permissions)) = identity {
-        if local_only || permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
+        if permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
             return forbidden();
         }
         if let Some(session) = delegation {

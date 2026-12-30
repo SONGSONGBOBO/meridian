@@ -2848,13 +2848,36 @@ async fn background_library_scans_return_a_snapshot_and_share_one_worker() {
     let server = start_server(None, 0).await;
     let root = &server.root;
     std::fs::write(root.join("old.txt"), "old").unwrap();
+    let listing = format!("{}/api/library?background=true&overview=true", server.base);
+    let before_scan: Value = server
+        .client
+        .get(&listing)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before_scan["total"], 0);
+    assert_eq!(before_scan["scan"]["running"], false);
+    assert_eq!(before_scan["scan"]["runId"], 0);
     server.service.scan_library().await.unwrap();
     for i in 0..235 {
         std::fs::write(root.join(format!("new-{i}.jpg")), "new").unwrap();
     }
     let scan_url = format!("{}/api/library/scan", server.base);
     let background = format!("{scan_url}?background=true");
-    let listing = format!("{}/api/library?background=true&overview=true", server.base);
+    let untouched: Value = server
+        .client
+        .get(&listing)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(untouched["total"], 1);
+    assert_eq!(untouched["scan"]["running"], false);
     let bad = Client::new().post(&background).send().await.unwrap();
     assert_eq!(bad.status(), StatusCode::CONFLICT);
     // A writer delays the first batch. Neither starting the scan nor reading
@@ -2938,6 +2961,68 @@ async fn background_library_scans_return_a_snapshot_and_share_one_worker() {
         .unwrap();
     assert_eq!(after["total"], 236);
     assert_eq!(after["scan"], done);
+    server.service.shutdown().await;
+}
+
+#[tokio::test]
+async fn library_reads_are_snapshot_only_and_remote_cannot_control_media_sources() {
+    let server = start_server_with_access(Some("read-secret"), 0, Some(AccessScope::Remote)).await;
+    std::fs::write(server.root.join("snapshot.mp4"), b"video").unwrap();
+    std::fs::write(server.root.join("snapshot.jpg"), b"image").unwrap();
+
+    for path in ["/api/library", "/api/library?background=true&overview=true"] {
+        let response = server
+            .with_auth(server.client.get(format!("{}{path}", server.base)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["total"], 0);
+        assert_eq!(body["scan"]["running"], false);
+        assert_eq!(body["scan"]["runId"], 0);
+    }
+    let missing = server
+        .with_auth(server.client.get(format!("{}/api/library/-1", server.base)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_files")
+        .fetch_one(server.service.pool())
+        .await
+        .unwrap();
+    assert_eq!(indexed, 0);
+    assert!(!server.service.library_scan_progress().running);
+
+    for (method, path, body) in [
+        ("GET", "/api/media/sources", None),
+        ("PUT", "/api/media/sources", Some(json!({"paths": []}))),
+        ("POST", "/api/media/index", Some(json!({"action": "scan"}))),
+    ] {
+        let mut request = server.with_auth(
+            server
+                .client
+                .request(method.parse().unwrap(), format!("{}{path}", server.base)),
+        );
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    server.service.scan_library().await.unwrap();
+    let snapshot: Value = server
+        .with_auth(server.client.get(format!("{}/api/library", server.base)))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snapshot["total"], 2);
+    assert_eq!(snapshot["scan"]["running"], false);
     server.service.shutdown().await;
 }
 

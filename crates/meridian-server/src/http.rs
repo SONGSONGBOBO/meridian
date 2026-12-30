@@ -6,6 +6,10 @@ use crate::middleware::{cors_layer, inject_access_scope, require_token, AuthStat
 use crate::routes::clipboard;
 #[cfg(feature = "library")]
 use crate::routes::library;
+#[cfg(feature = "videos")]
+use crate::routes::media;
+#[cfg(any(feature = "library", feature = "videos"))]
+use crate::routes::sources;
 #[cfg(feature = "downloads")]
 use crate::routes::{downloads, history, parse};
 use crate::routes::{files, system};
@@ -134,6 +138,7 @@ pub fn build_router(
         .route("/api/files/search", get(files::search_files))
         .route("/api/files/facets", get(files::file_facets))
         .route("/api/files/raw", get(files::raw_file))
+        .route("/api/media/info", get(files::media_info))
         .route("/api/files/thumb", get(files::file_thumbnail))
         .route("/api/files/tags/add", post(files::add_file_tag))
         .route("/api/files/tags/remove", post(files::remove_file_tag));
@@ -210,6 +215,17 @@ pub fn build_router(
             get(library::scan_status).post(library::scan_library),
         )
         .route("/api/library/{id}", get(library::get_library));
+    #[cfg(feature = "videos")]
+    let api = api
+        .route("/api/media/videos", get(media::list_videos))
+        .route("/api/media/folder", get(media::list_folder));
+    #[cfg(any(feature = "library", feature = "videos"))]
+    let api = api
+        .route(
+            "/api/media/sources",
+            get(sources::media_source_status).put(sources::save_media_sources),
+        )
+        .route("/api/media/index", post(sources::media_index_action));
     #[cfg(feature = "clipboard")]
     let api = api
         .route(

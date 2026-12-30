@@ -9,11 +9,12 @@ description = "Meridian desktop shell for Windows and macOS, powered by Tauri 2.
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["downloads", "library", "clipboard", "books"]
+default = ["downloads", "library", "clipboard", "books", "videos"]
 downloads = ["meridian-core/downloads", "meridian-server/downloads"]
 library = ["meridian-core/library", "meridian-server/library"]
 clipboard = ["meridian-core/clipboard", "meridian-server/clipboard"]
 books = ["meridian-core/books", "meridian-server/books"]
+videos = ["meridian-core/videos", "meridian-server/videos"]
 
 [dependencies]
 tauri = { version = "2", features = [] }

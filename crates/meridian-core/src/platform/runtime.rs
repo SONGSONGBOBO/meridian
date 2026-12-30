@@ -67,6 +67,8 @@ pub(crate) struct AppInner {
     pub(crate) library_scan_lock: Mutex<()>,
     #[cfg(feature = "library")]
     pub(crate) library_scan: tokio::sync::watch::Sender<crate::models::LibraryScanProgress>,
+    #[cfg(feature = "library")]
+    pub(crate) media: crate::modules::media::sources::MediaControl,
     #[cfg(feature = "downloads")]
     pub(crate) probe_cache: ProbeCache,
 }

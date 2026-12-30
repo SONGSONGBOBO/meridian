@@ -102,6 +102,16 @@ impl AppService {
         } else {
             Default::default()
         };
+        #[cfg(feature = "library")]
+        let media_bootstrap = crate::modules::media::sources::bootstrap(&pool, &root).await?;
+        #[cfg(feature = "library")]
+        let (media_control, media_scan, library_dirty) = (
+            media_bootstrap.control,
+            media_bootstrap.scan,
+            media_bootstrap.dirty,
+        );
+        #[cfg(not(feature = "library"))]
+        let library_dirty = true;
         let inner = AppInner {
             config,
             workspace_id: uuid::Uuid::new_v4().to_string(),
@@ -144,9 +154,11 @@ impl AppService {
             #[cfg(feature = "books")]
             book_imports: Arc::new(tokio::sync::Semaphore::new(2)),
             library_scan_lock: Mutex::new(()),
+            library_dirty: AtomicBool::new(library_dirty),
             #[cfg(feature = "library")]
-            library_scan: tokio::sync::watch::channel(Default::default()).0,
-            library_dirty: AtomicBool::new(true),
+            library_scan: tokio::sync::watch::channel(media_scan).0,
+            #[cfg(feature = "library")]
+            media: media_control,
             #[cfg(feature = "downloads")]
             probe_cache: ProbeCache::default(),
         };

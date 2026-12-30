@@ -16,8 +16,8 @@ pub(crate) struct LibraryQuery {
     q: Option<String>,
     #[serde(default)]
     overview: bool,
-    #[serde(default)]
-    background: bool,
+    #[serde(default, rename = "playableOnly")]
+    playable_only: bool,
     #[serde(default)]
     uploader: Option<String>,
     #[serde(default)]
@@ -40,18 +40,16 @@ pub(crate) async fn list_library(
         query.limit.unwrap_or(24).max(1)
     };
     let service = &state.service;
-    if query.background {
-        service.request_library_scan(false)?;
-    } else {
-        service.ensure_library_scanned().await?;
-    }
     Ok(Json(
         service
-            .library_snapshot(
-                query.q.as_deref(),
-                query.uploader.as_deref(),
-                query.extractor.as_deref(),
-                query.category.as_deref(),
+            .library_snapshot_filtered(
+                LibraryFilter {
+                    q: query.q.as_deref(),
+                    uploader: query.uploader.as_deref(),
+                    extractor: query.extractor.as_deref(),
+                    category: query.category.as_deref(),
+                    playable_only: query.playable_only,
+                },
                 limit,
                 query.offset.unwrap_or(0),
             )

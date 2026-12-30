@@ -6,6 +6,7 @@ use crate::models::{
 };
 use crate::modules::files::access;
 use crate::service::AppService;
+use sqlx::QueryBuilder;
 
 pub(crate) fn display_path(path: &std::path::Path) -> String {
     let text = path.to_string_lossy().to_string();
@@ -270,9 +271,41 @@ impl AppService {
                 .execute(&mut *tx)
                 .await?;
             }
-            sqlx::query("DELETE FROM library_files WHERE substr(path,1,6)='@root/' AND NOT EXISTS
-                (SELECT 1 FROM remote_roots r WHERE substr(library_files.path,1,7+length(r.id))='@root/'||r.id||'/')")
-                .execute(&mut *tx).await?;
+            let remote_ids: Vec<String> =
+                sqlx::query_scalar("SELECT id FROM remote_roots ORDER BY id")
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let root_ids: Vec<String> =
+                sqlx::query_scalar("SELECT DISTINCT root_id FROM library_counts ORDER BY root_id")
+                    .fetch_all(&mut *tx)
+                    .await?;
+            // The unique (root_id,path) index serves these prefix ranges; the
+            // previous per-row substr check scanned every stored path.
+            for root_id in root_ids {
+                let mut delete = QueryBuilder::new("DELETE FROM library_files WHERE root_id=");
+                delete
+                    .push_bind(root_id)
+                    .push(" AND path >= ")
+                    .push_bind("@root/")
+                    .push(" AND path < ")
+                    .push_bind("@root0");
+                if !remote_ids.is_empty() {
+                    delete.push(" AND NOT (");
+                    for (index, id) in remote_ids.iter().enumerate() {
+                        if index > 0 {
+                            delete.push(" OR ");
+                        }
+                        delete
+                            .push("(path >= ")
+                            .push_bind(format!("@root/{id}/"))
+                            .push(" AND path < ")
+                            .push_bind(format!("@root/{id}0"))
+                            .push(")");
+                    }
+                    delete.push(")");
+                }
+                delete.build().execute(&mut *tx).await?;
+            }
             sqlx::query("DELETE FROM settings WHERE key = 'remote_roots'")
                 .execute(&mut *tx)
                 .await?;
@@ -356,5 +389,99 @@ impl AppService {
                 .unwrap_or_else(|error| error.into_inner().clone()),
             server: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::models::{SettingsPatch, SharedRootInput};
+    use crate::{AppService, CoreConfig};
+
+    #[tokio::test]
+    async fn revoking_remote_roots_removes_virtual_paths_across_root_scopes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let keep = tmp.path().join("keep");
+        let drop = tmp.path().join("drop");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::create_dir_all(&drop).unwrap();
+        let mut config = CoreConfig::new(tmp.path().join("share"), tmp.path().join("state"));
+        config.discover_tools = false;
+        let service = AppService::new(config).await.unwrap();
+        service
+            .update_settings(SettingsPatch {
+                remote_roots: Some(vec![
+                    SharedRootInput {
+                        id: Some("keep".into()),
+                        name: Some("Keep".into()),
+                        path: keep.to_string_lossy().into_owned(),
+                    },
+                    SharedRootInput {
+                        id: Some("drop".into()),
+                        name: Some("Drop".into()),
+                        path: drop.to_string_lossy().into_owned(),
+                    },
+                ]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        for (root, path) in [
+            ("(SELECT id FROM active_root)", "plain.txt"),
+            ("(SELECT id FROM active_root)", "@root/keep/one.mp4"),
+            ("(SELECT id FROM active_root)", "@root/drop/two.mp4"),
+            ("'other-root'", "other.txt"),
+            ("'other-root'", "@root/keep/three.mp4"),
+            ("'other-root'", "@root/drop/four.mp4"),
+        ] {
+            sqlx::query(&format!(
+                "INSERT INTO library_files(root_id,path,file_name,category,file_kind,size,modified_at,scanned_at,search_text)
+                 VALUES({root},?1,?1,'video','video',1,1,1,?1)"
+            ))
+            .bind(path)
+            .execute(service.pool())
+            .await
+            .unwrap();
+        }
+
+        service
+            .update_settings(SettingsPatch {
+                remote_roots: Some(vec![SharedRootInput {
+                    id: Some("keep".into()),
+                    name: Some("Keep".into()),
+                    path: keep.to_string_lossy().into_owned(),
+                }]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let paths: Vec<String> = sqlx::query_scalar(
+            "SELECT path FROM library_files WHERE path NOT LIKE '@root/%' OR path LIKE '@root/keep/%' ORDER BY path",
+        )
+        .fetch_all(service.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            paths,
+            vec![
+                "@root/keep/one.mp4",
+                "@root/keep/three.mp4",
+                "other.txt",
+                "plain.txt",
+            ]
+        );
+
+        service
+            .update_settings(SettingsPatch {
+                remote_roots: Some(vec![]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM library_files ORDER BY path")
+            .fetch_all(service.pool())
+            .await
+            .unwrap();
+        assert_eq!(paths, vec!["other.txt", "plain.txt"]);
+        service.shutdown().await;
     }
 }

@@ -24,6 +24,8 @@ impl AppService {
             tokio::spawn(self.clone().parse_scheduler_loop()),
             #[cfg(feature = "downloads")]
             tokio::spawn(self.clone().download_scheduler_loop()),
+            #[cfg(feature = "library")]
+            tokio::spawn(self.clone().media_watch_loop()),
         ];
         self.publish("refresh");
         Workers { lease, tasks }

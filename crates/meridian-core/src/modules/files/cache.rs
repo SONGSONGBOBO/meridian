@@ -26,6 +26,33 @@ pub(super) struct Snapshot {
     pub total: usize,
     pub entries: Vec<FileEntry>,
     pub previews: Vec<usize>,
+    #[cfg(feature = "videos")]
+    video_indices: std::sync::OnceLock<Vec<usize>>,
+}
+
+impl Snapshot {
+    pub(super) fn new(total: usize, entries: Vec<FileEntry>, previews: Vec<usize>) -> Self {
+        Self {
+            total,
+            entries,
+            previews,
+            #[cfg(feature = "videos")]
+            video_indices: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[cfg(feature = "videos")]
+    pub(super) fn video_indices(&self) -> &[usize] {
+        self.video_indices.get_or_init(|| {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    (!entry.is_dir && entry.kind == "video" && entry.size > 0).then_some(index)
+                })
+                .collect()
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -94,7 +121,7 @@ impl<K: PartialEq, V> Pool<K, V> {
     }
 }
 
-type PageSlot = OnceCell<Snapshot>;
+pub(super) type PageSlot = OnceCell<Snapshot>;
 type NamePool = Pool<PathBuf, Vec<SearchName>>;
 
 pub(crate) struct BrowseCache {
