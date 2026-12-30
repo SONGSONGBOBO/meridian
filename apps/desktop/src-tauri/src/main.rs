@@ -5,6 +5,7 @@
 //! listener use separate tokens and access scopes.
 
 mod groups;
+mod startup;
 #[cfg(windows)]
 mod tasks;
 
@@ -51,6 +52,7 @@ struct DesktopState {
     share_devices: Arc<ShareDeviceStore>,
     discover_tools: bool,
     auto_import_legacy: bool,
+    network_share_disabled: bool,
     /// Serializes runtime switches so only one dialog / service rebuild can run at a time.
     switch_lock: tokio::sync::Mutex<()>,
 }
@@ -188,9 +190,7 @@ impl DesktopState {
                             .unwrap_or_else(|error| error.into_inner()) = Some(handle);
                     }
                     Err(error) => {
-                        eprintln!(
-                            "[meridian-desktop] warning: 网络共享在切换共享目录后未能重启：{error}"
-                        );
+                        eprintln!("[meridian-desktop] warning: network-share-restart-failed");
                         self.set_lan_error(Some(error));
                     }
                 }
@@ -217,6 +217,9 @@ impl DesktopState {
     }
 
     async fn restore_network_share(&self, port: u16, fallback_root: bool) {
+        if self.network_share_disabled {
+            return;
+        }
         let result = match desktop_share_enabled(&self.data_dir) {
             Ok(false) => return,
             Ok(true) if fallback_root => {
@@ -226,7 +229,7 @@ impl DesktopState {
             Err(error) => Err(error),
         };
         if let Err(error) = result {
-            eprintln!("[meridian-desktop] {error}");
+            eprintln!("[meridian-desktop] network-share-start-failed");
             self.set_lan_error(Some(error));
         }
     }
@@ -268,6 +271,9 @@ impl DesktopState {
     }
 
     async fn enable_network_share_on(&self, port: u16) -> Result<NetworkShareState, String> {
+        if self.network_share_disabled {
+            return Err("当前运行已禁用网络共享".to_string());
+        }
         {
             let guard = self
                 .lan_server
@@ -536,6 +542,7 @@ fn pairing_code(state: State<'_, DesktopState>, id: String) -> Result<String, St
 fn list_pair_requests(state: State<'_, DesktopState>) -> Result<impl Serialize, String> {
     Ok(state.lan_access()?.pending_pair_requests())
 }
+
 #[tauri::command]
 async fn approve_pair_request(
     state: State<'_, DesktopState>,
@@ -544,10 +551,12 @@ async fn approve_pair_request(
     let _guard = state.switch_lock.lock().await;
     state.lan_access()?.approve_pair_request(&id)
 }
+
 #[tauri::command]
 fn reject_pair_request(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
     state.lan_access()?.reject_pair_request(&id)
 }
+
 #[tauri::command]
 async fn share_file(
     state: State<'_, DesktopState>,
@@ -823,7 +832,10 @@ async fn pick_folder(_app: &AppHandle) -> Result<Option<PathBuf>, String> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    #[cfg(windows)]
+    startup::guard_windows_startup();
+
+    let builder = tauri::Builder::default()
         .setup(|app| {
             let document_default = app
                 .path()
@@ -835,17 +847,20 @@ fn main() {
                     .app_data_dir()
                     .unwrap_or_else(|_| PathBuf::from("meridian-data"))
             });
-            fs::create_dir_all(&data_dir)
-                .map_err(|error| format!("无法创建数据目录 {}：{error}", data_dir.display()))?;
+            fs::create_dir_all(&data_dir).map_err(|error| startup::stage_error("data", error))?;
             let env_root = env_path("MERIDIAN_ROOT");
             let saved_root = load_desktop_root(&data_dir);
             let mut default_root = document_default.clone();
             let mut legacy_root_detected = false;
+            let disable_legacy_import = startup::env_flag("MERIDIAN_DISABLE_LEGACY_IMPORT");
+            let auto_import_legacy = !disable_legacy_import;
             if cfg!(any(feature = "library", feature = "downloads"))
                 && env_root.is_none()
                 && matches!(&saved_root, Ok(None))
+                && auto_import_legacy
             {
-                let probe_config = config_for_root(&document_default, &data_dir, true, true);
+                let probe_config =
+                    config_for_root(&document_default, &data_dir, true, auto_import_legacy);
                 if let Some(legacy_path) = legacy::find_legacy_db(&probe_config) {
                     if let Some(detected) = tauri::async_runtime::block_on(
                         legacy::detect_legacy_share_root(&legacy_path),
@@ -860,13 +875,13 @@ fn main() {
             let startup = resolve_startup_root(env_root, saved_root, default_root, |saved| {
                 validate_saved_root(saved, &data_dir)
             });
-            for warning in &startup.warnings {
-                eprintln!("[meridian-desktop] warning: {warning}");
+            for _ in &startup.warnings {
+                eprintln!("[meridian-desktop] warning: startup-root-fallback");
             }
             let root_dir = startup.path;
             if matches!(startup.source, RootSource::Env | RootSource::Default) {
                 fs::create_dir_all(&root_dir)
-                    .map_err(|error| format!("无法创建共享目录 {}：{error}", root_dir.display()))?;
+                    .map_err(|error| startup::stage_error("share", error))?;
             }
 
             // Friendly first-run note: only for the untouched default share directory.
@@ -886,13 +901,15 @@ fn main() {
                 let _ = fs::write(root_dir.join("欢迎使用 Meridian.txt"), welcome);
             }
 
-            let config = config_for_root(&root_dir, &data_dir, true, true);
+            let config = config_for_root(&root_dir, &data_dir, true, auto_import_legacy);
             let service = tauri::async_runtime::block_on(async {
-                let service = AppService::new(config).await.map_err(|e| e.to_string())?;
+                let service = AppService::new(config)
+                    .await
+                    .map_err(|error| startup::stage_error("service", error))?;
                 service
                     .start_background()
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| startup::stage_error("service", error))?;
                 Ok::<AppService, String>(service)
             })?;
             let effective_root = service.root().to_path_buf();
@@ -913,7 +930,7 @@ fn main() {
                 service.clone(),
                 ServerOptions::embedded(token.clone()),
             ))
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| startup::stage_error("service", error))?;
             let runtime = RuntimeInfo {
                 api_base: server.base_url.clone(),
                 token: Some(token.clone()),
@@ -921,10 +938,11 @@ fn main() {
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 platform: std::env::consts::OS.to_string(),
             };
-            if legacy_root_detected && startup.source == RootSource::Default {
-                if let Err(error) = save_desktop_root(&data_dir, service.root()) {
-                    eprintln!("[meridian-desktop] warning: {error}");
-                }
+            if legacy_root_detected
+                && startup.source == RootSource::Default
+                && save_desktop_root(&data_dir, service.root()).is_err()
+            {
+                eprintln!("[meridian-desktop] warning: save-desktop-root-failed");
             }
             let state = DesktopState {
                 runtime: RwLock::new(runtime),
@@ -937,7 +955,8 @@ fn main() {
                 token,
                 share_devices,
                 discover_tools: true,
-                auto_import_legacy: true,
+                auto_import_legacy,
+                network_share_disabled: startup::env_flag("MERIDIAN_DISABLE_NETWORK_SHARE"),
                 switch_lock: tokio::sync::Mutex::new(()),
             };
             tauri::async_runtime::block_on(
@@ -950,55 +969,57 @@ fn main() {
             // Local clipboard history watcher. Captured entries are local-only
             // by default; sharing with remote devices is an explicit action.
             #[cfg(feature = "clipboard")]
-            let watcher_app = app.handle().clone();
-            #[cfg(feature = "clipboard")]
-            tauri::async_runtime::spawn(async move {
-                use std::hash::{Hash, Hasher};
-                let mut last_hash: Option<u64> = None;
-                #[cfg(target_os = "macos")]
-                let mut last_change = None;
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-                    let service = {
-                        let state = watcher_app.state::<DesktopState>();
-                        let guard = state
-                            .service
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        guard.clone()
-                    };
-                    let Some(service) = service else {
-                        continue;
-                    };
-                    if !service.clipboard_auto_capture_enabled().await {
-                        continue;
-                    }
+            if !startup::env_flag("MERIDIAN_DISABLE_CLIPBOARD") {
+                let watcher_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    use std::hash::{Hash, Hasher};
+                    let mut last_hash: Option<u64> = None;
                     #[cfg(target_os = "macos")]
-                    {
-                        let current =
-                            objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
-                        if last_change == Some(current) {
+                    let mut last_change = None;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                        let service = {
+                            let state = watcher_app.state::<DesktopState>();
+                            let guard = state
+                                .service
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            guard.clone()
+                        };
+                        let Some(service) = service else {
+                            continue;
+                        };
+                        if !service.clipboard_auto_capture_enabled().await {
                             continue;
                         }
-                        last_change = Some(current);
+                        #[cfg(target_os = "macos")]
+                        {
+                            let current =
+                                objc2_app_kit::NSPasteboard::generalPasteboard().changeCount();
+                            if last_change == Some(current) {
+                                continue;
+                            }
+                            last_change = Some(current);
+                        }
+                        let text =
+                            tauri::async_runtime::spawn_blocking(|| read_clipboard_text().ok())
+                                .await
+                                .ok()
+                                .flatten();
+                        let Some(text) = text else {
+                            continue;
+                        };
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        text.hash(&mut hasher);
+                        let hash = hasher.finish();
+                        if last_hash == Some(hash) {
+                            continue;
+                        }
+                        last_hash = Some(hash);
+                        let _ = service.capture_clipboard_local(&text).await;
                     }
-                    let text = tauri::async_runtime::spawn_blocking(|| read_clipboard_text().ok())
-                        .await
-                        .ok()
-                        .flatten();
-                    let Some(text) = text else {
-                        continue;
-                    };
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    text.hash(&mut hasher);
-                    let hash = hasher.finish();
-                    if last_hash == Some(hash) {
-                        continue;
-                    }
-                    last_hash = Some(hash);
-                    let _ = service.capture_clipboard_local(&text).await;
-                }
-            });
+                });
+            }
 
             #[cfg(target_os = "macos")]
             {
@@ -1039,23 +1060,33 @@ fn main() {
             #[cfg(any(feature = "downloads", feature = "clipboard"))]
             read_clipboard_text,
             write_clipboard_text
-        ])
-        .build(tauri::generate_context!())
-        .expect("failed to build Meridian desktop application")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                if let Some(state) = app.try_state::<DesktopState>() {
-                    let service = state
-                        .service
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner())
-                        .clone();
-                    if let Some(service) = service {
-                        tauri::async_runtime::block_on(service.shutdown());
-                    }
+        ]);
+    let app = match builder.build(tauri::generate_context!()) {
+        Ok(app) => app,
+        Err(error) => {
+            startup::report_build_error(&error);
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Ready) {
+            startup::mark_startup_complete();
+        }
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(state) = app.try_state::<DesktopState>() {
+                // Withdraw the LAN advertisement before shutting down the workspace.
+                let _ = tauri::async_runtime::block_on(state.disable_network_share());
+                let service = state
+                    .service
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .clone();
+                if let Some(service) = service {
+                    tauri::async_runtime::block_on(service.shutdown());
                 }
             }
-        });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1291,6 +1322,7 @@ mod tests {
             share_devices,
             discover_tools: false,
             auto_import_legacy: false,
+            network_share_disabled: false,
             switch_lock: tokio::sync::Mutex::new(()),
         }
     }
