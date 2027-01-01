@@ -273,6 +273,7 @@ class TrainingOrchestrationTests(unittest.TestCase):
         )
         self.assertIsNotNone(fake_model.kwargs)
         self.assertEqual(fake_model.kwargs["workers"], 0)
+        self.assertNotIn("fliplr", fake_model.kwargs)
         self.assertFalse(fake_model.kwargs["amp"])
         self.assertFalse(fake_model.kwargs["plots"])
         self.assertFalse(fake_model.kwargs["pretrained"])
@@ -285,6 +286,7 @@ class TrainingOrchestrationTests(unittest.TestCase):
 
     def test_previous_weights_select_finetune_mode(self) -> None:
         body = _build_project(self.run_dir)
+        body["project"]["classes"].extend(["facing_left", "facing_right"])
         previous = self.run_dir / "previous.pt"
         previous.write_bytes(b"previous-model")
         body["options"]["base"] = "previous"
@@ -305,6 +307,7 @@ class TrainingOrchestrationTests(unittest.TestCase):
         )
         self.assertEqual(record["weights_path"], previous.resolve())
         self.assertTrue(fake_model.kwargs["pretrained"])
+        self.assertEqual(fake_model.kwargs["fliplr"], 0.0)
 
     def test_missing_best_model_fails_without_done(self) -> None:
         body = _build_project(self.run_dir)

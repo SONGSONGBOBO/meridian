@@ -228,6 +228,12 @@ def run_training_job(
         "seed": 0,
         "resume": False,
     }
+    # Horizontal flips keep class ids unchanged, which corrupts left/right labels.
+    if any(label.strip().lower() in {
+        "facing_left", "facing_right", "player_left", "player_right",
+        "player_facing_left", "player_facing_right", "朝左", "朝右", "角色朝左", "角色朝右",
+    } for label in config.classes):
+        train_kwargs["fliplr"] = 0.0
     try:
         model.train(**train_kwargs)
     except Exception as exc:
