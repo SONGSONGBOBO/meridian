@@ -7,7 +7,7 @@ import { visionProfileRequiresRuntime } from './vision-profiles.mjs';
 
 const modules = {
   files: '文件管理', downloads: '下载', library: '资料库', clipboard: '剪贴板',
-  books: '书架', videos: '视频播放', vision: '视觉', everything: 'Everything 适配',
+  mail: '邮箱（仅桌面端）', books: '书架', videos: '视频播放', vision: '视觉', everything: 'Everything 适配',
 };
 const profiles = {
   full: '全部（标注、训练、识别）', runtime: '仅识别', label: '仅标注',
@@ -90,7 +90,8 @@ export async function promptRelease(flags, {
   try {
     const recipes = releasePresets(platform);
     const ids = [...recipes.map(item => item.id), 'custom'];
-    const featureIds = availableFeatures(platform);
+    // Keep the existing numbered shortcuts for Vision and Everything.
+    const featureIds = [...availableFeatures(platform).filter(key => key !== 'mail'), 'mail'];
     const local = platform === 'win32' && existsSync(runtimeDir);
     for (;;) {
       print('\nMeridian 发布打包    任一步输入 0 退出\n\n' + presetList(platform));

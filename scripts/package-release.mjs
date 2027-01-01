@@ -471,7 +471,7 @@ function printHelp() {
     '  --list            查看全部方案',
     '  --preset <名称>   选择一个方案，预设默认构建便携桌面版',
     presetList(),
-    '  --features <组合> 自定义 files,downloads,library,clipboard,books,videos,vision,everything',
+    '  --features <组合> 自定义 files,downloads,library,clipboard,books,videos,mail,vision,everything',
     '                    all 等价于 --preset all，full 是旧版标准功能，可追加 vision-full,everything',
     '                    单选 vision 或 vision-* 生成独立版，和其他功能组合时集成进主程序',
     '                    vision 未指定配置时保持传统 Python 功能',

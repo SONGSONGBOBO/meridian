@@ -3,6 +3,7 @@
 declare const __DOWNLOADS__: boolean;
 declare const __LIBRARY__: boolean;
 declare const __CLIPBOARD__: boolean;
+declare const __MAIL__: boolean;
 declare const __BOOKS__: boolean;
 declare const __VIDEOS__: boolean;
 declare const __VISION__: boolean;

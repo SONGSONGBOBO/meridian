@@ -1,7 +1,11 @@
+import { useNavigate } from 'react-router-dom';
+import { hasMail } from '../../../lib/runtime';
+import { toast } from 'sonner';
 import type { MouseEvent } from 'react';
 import {
   SquareArrowOutUpRight,
   BookPlus,
+  MailPlus,
   Copy,
   Download,
   FilePenLine,
@@ -96,6 +100,7 @@ export function FileRowActions({
       <BookPlus size={14} aria-hidden="true" />加入书架
     </DropdownMenuItem>
   );
+  const navigate = useNavigate();
   const openTabButton = entry.isDir && (
     <IconButton label={`在新标签页打开 ${entry.name}`} size="sm" onClick={() => onOpenTab(entry.path)}>
       <SquareArrowOutUpRight size={15} aria-hidden="true" />
@@ -161,6 +166,17 @@ export function FileRowActions({
               <DropdownMenuSeparator />
             </>
           ) : null}
+          {__MAIL__ && hasMail() && !entry.isDir && (
+            <DropdownMenuItem onSelect={async () => {
+              try {
+                const { attachFile } = await import('../../mail/files');
+                await attachFile(entry);
+                navigate('/mail');
+              } catch (e) { toast.error(e instanceof Error ? e.message : '读取附件失败'); }
+            }}>
+              <MailPlus size={14} />作为邮件附件
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => onCopyPath(entry)}>
             <Copy size={14} aria-hidden="true" />
             复制路径

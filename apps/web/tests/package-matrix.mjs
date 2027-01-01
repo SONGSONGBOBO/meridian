@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 delete process.env.MERIDIAN_VISION_PROFILE;
 const uiFeatures = [...optionalFeatures, ...optInUiFeatures];
 const pages = {
+  mail: ['MailPage'],
   books: ['BooksPage'],
   library: ['LibraryPage'],
   downloads: ['DownloadsPage'],

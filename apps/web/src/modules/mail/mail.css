@@ -1,0 +1,68 @@
+.mail-root {
+  container: mail / inline-size;
+}
+
+.mail-setup {
+  display: grid;
+  align-items: start;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1.15fr) minmax(16rem, 1fr);
+}
+
+.mail-help {
+  border-left: 1px solid var(--border);
+  padding-inline-start: 1.5rem;
+  align-self: stretch;
+}
+
+.mail-label {
+  display: grid;
+  gap: .45rem;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.mail-select {
+  min-width: 0;
+  height: 2.25rem;
+  border: 1px solid var(--border);
+  border-radius: .375rem;
+  padding-inline: .65rem;
+  background: var(--card);
+  color: var(--foreground);
+  text-overflow: ellipsis;
+}
+.mail-select:focus-visible { outline: 2px solid var(--ring); }
+.mail-select:disabled { color: var(--muted-foreground); }
+
+.mail-inbox {
+  display: grid;
+  grid-template-columns: 150px minmax(250px, 30%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: max(365px, calc(100dvh - 226px));
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: .625rem;
+}
+.mail-inbox.mail-library { grid-template-columns: minmax(290px, 36%) minmax(0, 1fr); }
+.mail-folders, .mail-list { border-right: 1px solid var(--border); }
+.mail-folder-picker { display: none; }
+.mail-compose-row { display: grid; align-items: center; grid-template-columns: 4rem minmax(0, 1fr); }
+
+@container mail (max-width: 915px) {
+  .mail-inbox { grid-template-columns: minmax(250px, 38%) minmax(0, 1fr); }
+  .mail-folders, .mail-folder-name { display: none; }
+  .mail-folder-picker { display: block; height: 2rem; }
+}
+@container mail (max-width: 660px) {
+  .mail-inbox, .mail-inbox.mail-library { grid-template-columns: minmax(0, 1fr); height: max(360px, calc(100dvh - 325px)); }
+  .mail-reading .mail-list, .mail-empty { display: none; }
+  .mail-list { border-right: none; }
+  .mail-setup { grid-template-columns: minmax(0, 1fr); }
+  .mail-help { border-left: none; border-top: 1px solid var(--border); padding: 1rem 0 0; }
+}
+@media (max-width: 680px) {
+  .mail-setup { grid-template-columns: minmax(0, 1fr); }
+  .mail-help { border-left: none; border-top: 1px solid var(--border); padding: 1rem 0 0; }
+}

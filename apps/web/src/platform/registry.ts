@@ -1,5 +1,6 @@
 import {
   Activity,
+  Mail,
   Network,
   BookOpen,
   CirclePlay,
@@ -16,7 +17,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
-import { hasTaskManager } from '../lib/runtime.ts';
+import { hasMail, hasTaskManager } from '../lib/runtime.ts';
 
 // Node tests may import this module without Vite's compile-time globals.
 const VISION_COMPILED = typeof __VISION__ !== 'undefined' && __VISION__;
@@ -227,7 +228,14 @@ const PLATFORM_NAV_ITEMS: NavItem[] = [
 ];
 
 export function platformNavItems(): NavItem[] {
-  return hasTaskManager() ? [TASK_MANAGER, ...PLATFORM_NAV_ITEMS] : PLATFORM_NAV_ITEMS;
+  const items = hasTaskManager() ? [TASK_MANAGER, ...PLATFORM_NAV_ITEMS] : [...PLATFORM_NAV_ITEMS];
+  if (hasMail()) {
+    items.unshift({
+      id: 'mail', label: '邮箱', shortLabel: '邮箱', to: '/mail', icon: Mail,
+      description: '本机邮箱账号、收件箱与写信', groupId: 'platform',
+    });
+  }
+  return items;
 }
 
 export function visionVisible(system: {

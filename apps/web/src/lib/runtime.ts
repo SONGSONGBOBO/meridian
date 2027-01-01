@@ -2,6 +2,7 @@ export interface RuntimeBoot {
   apiBase: string;
   token: string;
   desktop: boolean;
+  mailEnabled?: boolean;
   platform?: string;
 }
 
@@ -122,15 +123,17 @@ let runtime: RuntimeBoot = { apiBase: '', token: '', desktop: false };
  */
 export async function initRuntime(): Promise<RuntimeBoot> {
   let desktop = false;
+  let mailEnabled = false;
   let platform: string | undefined;
   let apiBase = '';
   let token = '';
   if (typeof window !== 'undefined' && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const value = await invoke<{ apiBase: string; token?: string | null; desktop?: boolean; platform?: string }>('get_runtime');
+      const value = await invoke<{ apiBase: string; token?: string | null; desktop?: boolean; mailEnabled?: boolean; platform?: string }>('get_runtime');
       apiBase = value.apiBase ?? '';
       token = value.token ?? '';
+      mailEnabled = value.mailEnabled === true;
       platform = value.platform;
       desktop = true;
     } catch (error) {
@@ -167,6 +170,7 @@ export async function initRuntime(): Promise<RuntimeBoot> {
     apiBase: apiBase.replace(/\/+$/, ''),
     token,
     desktop,
+    mailEnabled,
     platform,
   };
   return runtime;
@@ -195,6 +199,10 @@ export function setAccessToken(token: string, remember = true): void {
 
 export function isDesktop(): boolean {
   return runtime.desktop;
+}
+
+export function hasMail(): boolean {
+  return typeof __MAIL__ !== 'undefined' && __MAIL__ && runtime.desktop && runtime.mailEnabled === true;
 }
 
 export function hasTaskManager(): boolean {

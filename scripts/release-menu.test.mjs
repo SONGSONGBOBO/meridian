@@ -47,7 +47,7 @@ test('all builds a single integrated desktop by default and keeps custom combina
   assert.equal(releaseChannel(plan), 'app');
   assert.deepEqual(cargoFeatures(plan.features, plan.visionProfile), [
     '--no-default-features', '--features',
-    'downloads,library,clipboard,books,videos,vision,vision-onnx,vision-burn,everything',
+    'downloads,library,clipboard,books,videos,mail,vision,vision-onnx,vision-burn,everything',
   ]);
   assert.deepEqual(plan, parse(['-Preset', 'all']));
   assert.deepEqual(plan, parse(['--features', 'all']));

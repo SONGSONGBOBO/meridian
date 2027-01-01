@@ -9,7 +9,7 @@ import {
 } from 'react-router-dom';
 import { Skeleton } from '../components/ui/skeleton';
 import type { SystemInfo } from '../lib/types';
-import { hasTaskManager } from '../lib/runtime';
+import { hasMail, hasTaskManager } from '../lib/runtime';
 import { visionVisible } from '../platform/registry';
 import { AppShell } from '../platform/shell/AppShell';
 import {
@@ -26,6 +26,7 @@ const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/
 const VideosPage = __VIDEOS__ ? lazy(() => import('../modules/videos/VideosPage')) : null;
 const WatchPage = __VIDEOS__ ? lazy(() => import('../modules/videos/WatchPage')) : null;
 const VisionPage = __VISION__ ? lazy(() => import('../modules/vision/VisionPage')) : null;
+const MailPage = __MAIL__ ? lazy(() => import('../modules/mail/MailPage')) : null;
 const GroupsPage = lazy(() => import('../modules/groups/GroupsPage'));
 const TaskManagerPage = lazy(() => import('../modules/tasks/TaskManagerPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
@@ -73,6 +74,9 @@ function MainRoutes({
       {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
       <Route element={<AppShell system={system} inactive={inactive} />}>
         <Route path="groups" element={<Suspended><GroupsPage /></Suspended>} />
+        {MailPage && hasMail() && (
+          <Route path="mail" element={<Suspended><MailPage /></Suspended>} />
+        )}
         {hasTaskManager() && (
           <Route path="tasks" element={<Suspended><TaskManagerPage /></Suspended>} />
         )}

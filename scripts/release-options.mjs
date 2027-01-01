@@ -12,7 +12,7 @@ import {
   visionRuntimeManifest,
 } from './vision-profiles.mjs';
 
-export const optionalFeatures = ['downloads', 'library', 'clipboard', 'books', 'videos'];
+export const optionalFeatures = ['downloads', 'library', 'clipboard', 'books', 'videos', 'mail'];
 export const optInUiFeatures = ['vision'];
 export const backendFeatures = ['everything'];
 const uiFeatureOrder = [...optionalFeatures, ...optInUiFeatures];
