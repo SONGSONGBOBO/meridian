@@ -87,6 +87,8 @@ export interface Job {
 }
 
 export interface Observation {
+  /** Set locally by the profile matcher on this exact detection list. */
+  selfIndex?: number;
   /** Local wall clock at acquisition, before capture, upload and model loading. */
   capturedAt?: number;
   detections: Detection[];
