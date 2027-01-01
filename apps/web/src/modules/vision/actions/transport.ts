@@ -6,9 +6,10 @@ import {
   encodeFrame,
   validateActionFramePayload,
   validateFramePayload,
+  validatePointClick,
   validateSafeGameAction,
 } from './protocol.ts';
-import type { ProtocolFrame, SafeGameAction } from './protocol.ts';
+import type { Capability, DeviceAction, ProtocolFrame } from './protocol.ts';
 
 export const SERIAL_BAUD_RATE = 115200;
 
@@ -20,13 +21,14 @@ export interface SerialChannel {
   readonly label: string;
   write(bytes: Uint8Array): Promise<void>;
   subscribe(handler: (chunk: Uint8Array) => void): () => void;
+  onDisconnect?(handler: () => void): () => void;
   close(): Promise<void>;
 }
 
 export interface PicoDeviceInfo {
   device: string;
   firmware: string;
-  capabilities: readonly ('keyTap' | 'mouseClick')[];
+  capabilities: readonly Capability[];
   session: string;
   nonce: string;
 }
@@ -42,7 +44,9 @@ export class MockPicoChannel implements SerialChannel {
     frame: ProtocolFrame;
     bytes: Uint8Array;
   }[] = [];
-  acceptedActions: SafeGameAction[] = [];
+  acceptedActions: DeviceAction[] = [];
+  private supported: readonly Capability[];
+  private disconnectHandlers = new Set<() => void>();
   deviceInfo: PicoDeviceInfo | null = null;
 
   now: Clock;
@@ -54,8 +58,19 @@ export class MockPicoChannel implements SerialChannel {
   handlers = new Set<(chunk: Uint8Array) => void>();
   decoder = new FrameDecoder();
 
-  constructor(options: { now?: Clock } = {}) {
+  constructor(options: { now?: Clock; capabilities?: readonly Capability[] } = {}) {
     this.now = options.now ?? (() => Date.now());
+    this.supported = options.capabilities ?? ['keyTap', 'mouseClick', 'pointClick'];
+  }
+
+  onDisconnect(handler: () => void) {
+    this.disconnectHandlers.add(handler);
+    return () => this.disconnectHandlers.delete(handler);
+  }
+
+  status(state: 'ready' | 'busy' | 'fault', seq: number) {
+    const bytes = encodeFrame('status', seq, { protocol: PROTOCOL_VERSION, session: this.session, state });
+    for (const handler of this.handlers) handler(bytes);
   }
 
   subscribe(handler: (chunk: Uint8Array) => void): () => void {
@@ -96,7 +111,9 @@ export class MockPicoChannel implements SerialChannel {
       this.lastSeq = 0;
       this.usedTokens.clear();
       this.acceptedActions = [];
-      const capabilities = ['keyTap', 'mouseClick'] as const;
+      const requested = frame.payload.capabilities as string[];
+      const capabilities = this.supported.filter((c) => c === 'status' || requested.includes(c));
+      if (!capabilities.length) return null;
       this.deviceInfo = {
         device: 'pico2-mock',
         firmware: 'sim-1',
@@ -113,7 +130,7 @@ export class MockPicoChannel implements SerialChannel {
         capabilities: [...capabilities],
       });
     }
-    if (frame.type !== 'action') return null;
+    if (frame.type !== 'action' && frame.type !== 'point') return null;
     const payload = frame.payload;
     const token = typeof payload.token === 'string' && HEX_TOKEN_PATTERN.test(payload.token)
       ? payload.token
@@ -139,10 +156,9 @@ export class MockPicoChannel implements SerialChannel {
     if (now > notAfter || notAfter - now > MAX_ACTION_TTL_MS || now < issuedAt - 250) {
       return reject('expired');
     }
-    const action = validateSafeGameAction(payload.action);
+    const action = frame.type === 'point' ? validatePointClick(payload.action) : validateSafeGameAction(payload.action);
     if (!action) return reject('invalid_action');
-    const capability = action.kind === 'keyTap' ? 'keyTap' : 'mouseClick';
-    if (!this.deviceInfo?.capabilities.includes(capability)) return reject('unsupported_action');
+    if (!this.deviceInfo?.capabilities.includes(action.kind)) return reject('unsupported_action');
     this.lastSeq = frame.seq;
     this.usedTokens.add(token);
     this.acceptedActions.push(action);
@@ -156,8 +172,11 @@ export class MockPicoChannel implements SerialChannel {
   }
 
   async close(): Promise<void> {
+    if (this.closed) return;
     this.closed = true;
     this.handlers.clear();
+    for (const handler of this.disconnectHandlers) handler();
+    this.disconnectHandlers.clear();
   }
 }
 
@@ -196,6 +215,8 @@ export class WebSerialChannel implements SerialChannel {
   writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   handlers = new Set<(chunk: Uint8Array) => void>();
   closed = false;
+  private lost = false;
+  private disconnectHandlers = new Set<() => void>();
   closePromise: Promise<void> | null = null;
 
   constructor(port: WebSerialPortLike) {
@@ -214,14 +235,35 @@ export class WebSerialChannel implements SerialChannel {
     const port = await serial.requestPort();
     await port.open({ baudRate: SERIAL_BAUD_RATE });
     const channel = new WebSerialChannel(port);
-    await channel.startReading();
+    try {
+      await channel.startReading();
+    } catch (error) {
+      await channel.close();
+      throw error;
+    }
     return channel;
+  }
+
+  onDisconnect(handler: () => void) {
+    this.disconnectHandlers.add(handler);
+    if (this.lost || this.closed) queueMicrotask(() => {
+      if (this.disconnectHandlers.has(handler)) handler();
+    });
+    return () => this.disconnectHandlers.delete(handler);
+  }
+
+  private lostConnection() {
+    if (this.lost || this.closed) return;
+    this.lost = true;
+    for (const handler of this.disconnectHandlers) handler();
+    void this.close();
   }
 
   async startReading(): Promise<void> {
     if (!this.port.readable || !this.port.writable) throw new Error('串口未提供可读写流');
     this.reader = this.port.readable.getReader();
     this.writer = this.port.writable.getWriter();
+    void this.writer.closed.then(() => this.lostConnection(), () => this.lostConnection());
     const activeReader = this.reader;
     const pump = async () => {
       try {
@@ -233,7 +275,9 @@ export class WebSerialChannel implements SerialChannel {
           }
         }
       } catch {
-        return;
+        // End-of-stream and failed reads both invalidate this connection.
+      } finally {
+        this.lostConnection();
       }
     };
     void pump();
@@ -253,6 +297,7 @@ export class WebSerialChannel implements SerialChannel {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.handlers.clear();
+    this.disconnectHandlers.clear();
     this.closePromise = (async () => {
       try {
         await this.reader?.cancel();

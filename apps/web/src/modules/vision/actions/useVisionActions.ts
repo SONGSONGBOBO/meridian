@@ -665,7 +665,14 @@ export function useVisionActions({
       }
       return;
     }
-    const session = new SerialProtocolSession(channel);
+    const session = new SerialProtocolSession(channel, {
+      onDisconnect: () => {
+        if (sessionRef.current === session) disconnectSession('设备已断开，请重新连接');
+      },
+      onStatus: (state) => {
+        if (state !== 'ready' && sessionRef.current === session) disconnectSession('设备忙碌或故障，已断开连接');
+      },
+    });
     sessionRef.current = session;
     setConnectionState('handshaking');
     setSerialMessage('正在握手；设备必须声明 keyTap/mouseClick 受限能力。');

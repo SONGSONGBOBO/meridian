@@ -67,6 +67,17 @@ export interface MouseClickAction {
 
 export type SafeGameAction = KeyTapAction | MouseClickAction;
 
+// Only the factory driver can resolve an observed target into this separate
+// wire command. Rule files and workflow drafts never accept raw positions.
+export const ABSOLUTE_MAX = 32767;
+export interface PointClick extends Omit<MouseClickAction, 'kind'> {
+  kind: 'pointClick';
+  x: number;
+  y: number;
+}
+export type DeviceAction = SafeGameAction | PointClick;
+export type Capability = DeviceAction['kind'] | 'status';
+
 const GAME_KEY_SET = new Set<string>(ALLOWED_GAME_KEYS);
 const MOUSE_BUTTON_SET = new Set<string>(ALLOWED_MOUSE_BUTTONS);
 const HEX_TOKEN_PATTERN = /^[0-9a-f]{32}$/;
@@ -82,6 +93,8 @@ export const FRAME_TYPE_CODES = {
   action: 0x10,
   ack: 0x11,
   nack: 0x12,
+  point: 0x13,
+  status: 0x20,
 } as const;
 
 export type FrameTypeName = keyof typeof FRAME_TYPE_CODES;
@@ -126,6 +139,14 @@ export function validateSafeGameAction(value: unknown): SafeGameAction | null {
     };
   }
   return null;
+}
+
+export function validatePointClick(value: unknown): PointClick | null {
+  if (!isRecord(value) || !hasExactKeys(value, ['kind', 'button', 'holdMs', 'x', 'y']) ||
+      value.kind !== 'pointClick' || typeof value.button !== 'string' || !MOUSE_BUTTON_SET.has(value.button) ||
+      !boundedInteger(value.holdMs, ACTION_MIN_HOLD_MS, ACTION_MAX_HOLD_MS) ||
+      !boundedInteger(value.x, 0, ABSOLUTE_MAX) || !boundedInteger(value.y, 0, ABSOLUTE_MAX)) return null;
+  return { kind: 'pointClick', button: value.button as AllowedMouseButton, holdMs: value.holdMs, x: value.x, y: value.y };
 }
 
 export function describeSafeAction(action: SafeGameAction): string {
@@ -229,13 +250,23 @@ export function validateActionFramePayload(frame: ProtocolFrame): string | null 
   if (notAfter <= issuedAt || notAfter - issuedAt > MAX_ACTION_TTL_MS) {
     return '动作有效期超过限制';
   }
-  if (validateSafeGameAction(payload.action) === null) return '动作不在受限白名单内';
+  const valid = frame.type === 'point' ? validatePointClick(payload.action) : validateSafeGameAction(payload.action);
+  if (!valid) return '动作不在受限白名单内';
   return null;
 }
 
 export function validateFramePayload(frame: ProtocolFrame): string | null {
   const payload = frame.payload;
-  if (frame.type === 'action') return validateActionFramePayload(frame);
+  if (frame.type === 'action' || frame.type === 'point') return validateActionFramePayload(frame);
+  if (frame.type === 'status') {
+    if (!hasExactKeys(payload, ['protocol', 'session', 'state']) || payload.protocol !== PROTOCOL_VERSION ||
+        typeof payload.session !== 'string' || !SAFE_NAME_PATTERN.test(payload.session) ||
+        !boundedInteger(frame.seq, 1, 0xffff) ||
+        (payload.state !== 'ready' && payload.state !== 'busy' && payload.state !== 'fault')) {
+      return '设备状态无效';
+    }
+    return null;
+  }
   if (frame.type === 'hello') {
     if (!hasExactKeys(payload, ['protocol', 'session', 'nonce', 'capabilities'])) {
       return '握手帧包含未允许字段';
@@ -250,7 +281,7 @@ export function validateFramePayload(frame: ProtocolFrame): string | null {
     if (!Array.isArray(payload.capabilities) || payload.capabilities.length === 0) {
       return '能力列表为空';
     }
-    if (!payload.capabilities.every((item) => item === 'keyTap' || item === 'mouseClick')) {
+    if (!payload.capabilities.every((item) => item === 'keyTap' || item === 'mouseClick' || item === 'pointClick')) {
       return '包含未允许能力';
     }
     return null;
@@ -275,7 +306,8 @@ export function validateFramePayload(frame: ProtocolFrame): string | null {
     if (!Array.isArray(payload.capabilities) || payload.capabilities.length === 0) {
       return '能力列表为空';
     }
-    if (!payload.capabilities.every((item) => item === 'keyTap' || item === 'mouseClick')) {
+    if (!payload.capabilities.every((item) => item === 'keyTap' || item === 'mouseClick' ||
+        item === 'pointClick' || item === 'status')) {
       return '包含未允许能力';
     }
     return null;
