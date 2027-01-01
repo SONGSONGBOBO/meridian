@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>开启网络共享后，在局域网发布这台电脑，供你批准的设备浏览共享文件和播放媒体。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_meridian._tcp</string>
+    </array>
+</dict>
+</plist>

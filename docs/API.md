@@ -8,9 +8,9 @@
 - `X-Meridian-Token: <token>`
 - 仅 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb` 与 `GET /api/events` 额外接受 `?token=<token>`（用于 `<img>/<video>/<iframe>` 与 `EventSource`）；列表、设置和其它所有写请求**不接受**查询令牌，必须使用上方请求头。
 
-### Android TV
+### Android TV 与 Apple 原生客户端
 
-电视与手机共用设备授权模型。以下配对申请仅在桌面端共享监听器提供，普通客户端不能通过 HTTP 批准配对。原先的扫码配对保持兼容。
+Android TV 与 Apple TV、iPhone、iPad、Mac 上的 Meridian Viewer 共用设备授权模型。以下配对申请仅在桌面端共享监听器提供，普通客户端不能通过 HTTP 批准配对。原先的扫码配对保持兼容。
 
 - `POST /api/pair/request` 提交 `{"name":"客厅电视"}`，返回 `{code, secret, expiresIn}`。code 是六位字符串，保留前导零，仅用于人工核对。secret 是申请者的临时高熵凭据，禁止放进 URL 或日志。有效期 300 秒，同一监听器最多同时保留 16 份申请。每个来源 IP 每 30 秒最多申请 5 次、轮询 90 次。
 - 桌面命令 `list_pair_requests` 列出待确认申请。用户通过 `approve_pair_request` 或 `reject_pair_request` 按申请 ID 批准或拒绝。批准会新建独立只读设备。若设备未领取凭据，可从授权设备列表吊销。

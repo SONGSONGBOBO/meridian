@@ -5,6 +5,16 @@ permissions:
   contents: read
 
 jobs:
+  apple:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify the native viewer against the LAN service
+        run: apps/apple/check.sh live
+      - name: Build Apple targets and check the Watch companion bundle
+        run: apps/apple/check.sh xcode
+
   verify:
     strategy:
       fail-fast: false

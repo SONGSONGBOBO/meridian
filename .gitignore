@@ -29,3 +29,7 @@ resources/bin/*
 !resources/bin/README.md
 apps/desktop/src-tauri/gen/
 apps/desktop/src-tauri/target/
+
+# Per-user Xcode state
+apps/apple/**/xcuserdata/
+apps/apple/DerivedData/

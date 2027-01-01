@@ -26,7 +26,7 @@ import { Input } from '../../components/ui/input';
 import { Select, type SelectOption } from '../../components/ui/select';
 import { Spinner } from '../../components/ui/spinner';
 import { StatusPill } from '../../components/ui/status-pill';
-import { TvPairRequests } from './TvPairRequests';
+import { DevicePairRequests } from './DevicePairRequests';
 
 function errorText(error: unknown): string {
   if (typeof error === 'string') return error;
@@ -150,14 +150,14 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
         const device = await invoke<ShareDevice>('approve_pair_request', { id });
         setDevices((current) => [...current.filter((item) => item.id !== device.id), device]);
         toast.success(`已批准「${device.name}」只读访问`, {
-          description: '可在共享组中勾选这台电视。',
+          description: '请在发起申请的设备上完成连接。',
         });
       } else {
         await invoke('reject_pair_request', { id });
-        toast.success('已拒绝电视配对申请');
+        toast.success('已拒绝设备配对申请');
       }
     } catch (error) {
-      toast.error('处理电视配对申请失败', { description: errorText(error) });
+      toast.error('处理设备配对申请失败', { description: errorText(error) });
     } finally {
       setBusyAction(null);
     }
@@ -289,7 +289,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
             <div>
               <h2 className="text-sm font-semibold text-foreground">授权设备</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                每台设备使用独立令牌。手机和电脑可扫码配对，电视需先发起申请，再在这里核对并批准。
+                每台设备使用独立令牌。浏览器可扫码配对。Apple 客户端和 Android TV 可主动申请配对，请在这里核对并批准。
               </p>
             </div>
           </div>
@@ -345,7 +345,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                 <span className="text-[11px] text-muted-foreground">
                   {shareState?.enabled
                     ? `启动时自动开启 · 端口 ${shareState.port} · 可用地址 ${shareUrls.length} 个`
-                    : (shareState?.error || '手动关闭后，下次启动仍保持关闭。开启后可扫码或接收电视配对申请。')}
+                    : (shareState?.error || '手动关闭后，下次启动仍保持关闭。开启后可扫码或接收设备配对申请。')}
                 </span>
               </div>
               <Button
@@ -367,7 +367,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
             </div>
 
             {shareState?.enabled && (
-              <TvPairRequests
+              <DevicePairRequests
                 address={activeShareUrl}
                 disabled={Boolean(busyAction) || creating}
                 onDecision={decidePairRequest}

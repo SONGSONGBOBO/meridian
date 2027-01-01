@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { invoke } from '@tauri-apps/api/core';
-import { Tv } from 'lucide-react';
+import { MonitorSmartphone } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 
 type PairRequest = {
@@ -16,7 +16,7 @@ type Props = {
   onDecision: (id: string, approve: boolean) => Promise<void>;
 };
 
-export function TvPairRequests({ address, disabled, onDecision }: Props) {
+export function DevicePairRequests({ address, disabled, onDecision }: Props) {
   const { data: requests = [], error, refetch } = useQuery({
     queryKey: ['pair-requests'],
     queryFn: () => invoke<PairRequest[]>('list_pair_requests'),
@@ -34,16 +34,16 @@ export function TvPairRequests({ address, disabled, onDecision }: Props) {
   }
 
   return (
-    <section aria-label="电视配对" className="space-y-2 text-xs">
+    <section aria-label="设备配对申请" className="space-y-2 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h3 className="flex items-center gap-1.5 font-medium">
-          <Tv size={15} aria-hidden="true" />
-          电视配对
+          <MonitorSmartphone size={15} aria-hidden="true" />
+          设备配对申请
         </h3>
         <p role="status" className="text-muted-foreground">
           {error ? '暂时无法读取配对申请，正在重试…' : requests.length
-            ? '请核对电视上的 6 位数字。只有完全一致时才批准。'
-            : '在电视上发起配对，申请将自动显示在这里。'}
+            ? '请核对申请设备上的 6 位数字。只有完全一致时才批准。'
+            : '在 Apple 客户端或 Android TV 上申请配对，申请会显示在这里。'}
         </p>
         {address && <span className="ml-auto break-all text-muted-foreground">{address}</span>}
       </div>

@@ -545,3 +545,62 @@ async fn tv_roundtrip() {
     .unwrap();
     assert!(result.success() && paired);
 }
+
+/// The Swift probe creates a silent movie with AVFoundation, then exercises
+/// the same read-only approval flow used by the desktop LAN listener.
+#[cfg(all(target_os = "macos", feature = "library"))]
+#[tokio::test]
+#[ignore = "run via apps/apple/check.sh live"]
+async fn apple_roundtrip() {
+    use std::time::Duration;
+    let probe = std::env::var_os("MERIDIAN_APPLE_TEST").expect("run apps/apple/check.sh live");
+    let host = Node::start("Meridian").await;
+    let root = host.data.path().join("files");
+    for i in 0..125 {
+        std::fs::write(root.join(format!("file {i}.txt")), "Meridian").unwrap();
+    }
+    let path = root.join("星空 + 海 #1.mp4");
+    assert!(tokio::process::Command::new(&probe)
+        .arg("--movie")
+        .arg(&path)
+        .status()
+        .await
+        .unwrap()
+        .success());
+    host.service.scan_library().await.unwrap();
+    // Keep the large directory outside the library scan. The viewer should
+    // fetch only the requested slice, including after a jump to a deep page.
+    let large = root.join("large");
+    std::fs::create_dir(&large).unwrap();
+    for i in 0..2_000 {
+        std::fs::write(large.join(format!("item{i}.txt")), "x").unwrap();
+    }
+
+    let mut client = tokio::process::Command::new(probe)
+        .arg("--live")
+        .arg(&host.server.base_url)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let lan = host.server.lan.as_ref().unwrap();
+    let mut approved = false;
+    let result = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if let Some(status) = client.try_wait().unwrap() {
+                break status;
+            }
+            if let Some(request) = lan.pending_pair_requests().first() {
+                assert_eq!(request.name, "Meridian Apple probe");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let device = lan.approve_pair_request(&request.id).unwrap();
+                assert_eq!(device.permissions, DevicePermissions::default());
+                approved = true;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(result.success() && approved);
+    host.server.shutdown().await;
+}

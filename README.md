@@ -2,13 +2,25 @@
 
 > 把散落的文件与媒体，收进一个安静、优雅的工作台。
 
-Meridian 是一个面向 **Web、Windows / macOS 桌面端与 Android TV** 的工具集成平台。首个集成的工具来自历史会话 `session-75ca9c17-d1db-442b-bcf6-c2ea4951fd26`：**局域网文件浏览器 + yt-dlp 视频下载工作台**。我们把原会话里逐步长出来的能力重新梳理、补齐并平台化：文件只读浏览、同页预览、自然排序、标签与作者筛选、路径记忆、解析队列、下载队列、重复下载确认、SQLite 元数据档案、历史队列 Tab、以及下载后的完整性校验。
+Meridian 支持 **Web、Windows / macOS 桌面端与 Android TV**，并提供 **Apple TV、iPhone、iPad 和 Mac 原生客户端预览版**。首个集成的工具来自历史会话 `session-75ca9c17-d1db-442b-bcf6-c2ea4951fd26`：**局域网文件浏览器 + yt-dlp 视频下载工作台**。我们把原会话里逐步长出来的能力重新梳理、补齐并平台化：文件只读浏览、同页预览、自然排序、标签与作者筛选、路径记忆、解析队列、下载队列、重复下载确认、SQLite 元数据档案、历史队列 Tab、以及下载后的完整性校验。
 
 核心逻辑用 **Rust** 编写一次，Web 端由 **Axum** 提供 HTTP / SSE 服务，桌面端由 **Tauri 2** 封装并内嵌同一套核心服务（本机回环使用独立令牌，默认开启局域网设备授权访问）。前端采用 **React 19 + TypeScript + Vite 8 + Tailwind CSS 4**，以 shadcn/ui 风格（Radix 无头原语 + CVA + cmdk）和低饱和冷灰语义令牌构建精密工具感界面：默认跟随系统主题（可切换浅色 / 深色 / 跟随系统）、可折叠侧栏、48px 顶栏、移动端底部导航、命令面板与路由懒加载。
 
 ![Meridian 文件页](docs/screenshots/v2-files.png)
 
 <img src="docs/screenshots/v2-app-icon.png" width="96" alt="Meridian 黑白应用图标" />
+
+## Apple 原生客户端
+
+[五端适配计划](apps/apple/PLAN.md)涵盖 iPhone、iPad、Mac、Apple TV 和 Apple Watch。watchOS 10+ 伴侣端可遥控 iPhone 前台播放，支持播放、暂停和前后跳转 10 秒。[构建与配对说明](apps/apple/README.md)。
+
+Meridian Viewer 使用 SwiftUI 和系统播放器，面向 tvOS 17、iOS / iPadOS 17、macOS 14 及以上。Mac 上的 Meridian 桌面工作台负责共享，Viewer 可以从另一台电脑只读访问文件、照片、文本、音乐和影片。
+
+1. 在电脑端 Meridian 打开「设置与系统 → 授权设备」，开启网络共享。
+2. 在 Viewer 允许本地网络访问，选择发现的电脑或填写局域网 IPv4 和端口，点击「申请配对」。在电脑上核对六位数字并批准只读访问。
+3. 从「文件」进入共享位置。要使用「资料库」，先在电脑端扫描媒体来源。收藏和续播记录保存在当前设备。
+
+仅限可信局域网，HTTP 传输未加密。Mac 可以运行 `apps/apple/check.sh mac` 构建 Viewer。其他设备请使用 [Xcode 工程](apps/apple/Meridian.xcodeproj) 和 [构建与验收说明](apps/apple/README.md)。
 
 ## Android TV 快速使用
 
@@ -21,7 +33,7 @@ Meridian 是一个面向 **Web、Windows / macOS 桌面端与 Android TV** 的�
 
 仅在可信局域网使用。当前使用 HTTP，原片格式、音轨和 HDR 支持取决于电视。详见 [电视端构建、联调和验收](apps/android-tv/README.md)。
 
-## Mac 与 iPhone 快速使用
+## Mac 与 iPhone 浏览器快速使用
 
 1. 在 Mac 上打开 Meridian，确认共享目录。在「设置与系统 → 授权设备」添加 iPhone，选择同一 Wi-Fi 下的 Mac 地址。用手机扫码打开，配对码 5 分钟内可使用一次。需要再次扫码时点击「重新生成二维码」。
 2. 手机默认只读。需要上传时，在 Mac 单独勾选写入权限。文件页点「＋」上传或新建，点「更多」管理文件。单文件上限 32 GiB。超过 8 MiB 的文件可暂停、续传或取消。上传时保持 Safari 打开，刷新后可在 24 小时内用同一设备授权回到原目录并重选原文件。
