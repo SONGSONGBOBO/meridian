@@ -371,6 +371,7 @@ test('local-only media settings stay hidden from LAN shortcuts and command palet
     __CLIPBOARD__: true,
     __BOOKS__: true,
     __VIDEOS__: true,
+    __VISION__: false,
   });
   const registry = await import('../src/platform/registry.ts?media-sources=enabled');
   const section = registry.SETTINGS_SECTIONS.find((item) => item.id === 'media-sources');

@@ -35,7 +35,7 @@ import {
   DialogTitle,
 } from '../../components/ui/dialog';
 import { Spinner } from '../../components/ui/spinner';
-import { primaryNav, settingsSectionsFor } from '../registry';
+import { primaryNav, settingsSectionsFor, visionVisible } from '../registry';
 import { useOpenVideo, videoItemFromFileEntry } from '../../modules/videos/navigation';
 import { useFileSearchEngine } from '../../modules/file-search/useFileSearchEngine';
 import { useEffectiveFileSearchEngine } from '../../modules/file-search/useEffectiveFileSearchEngine';
@@ -177,13 +177,14 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
 
   const lanTarget = system.localAccess ? system.server?.lanUrls[0] : location.origin;
   const trimmed = query.trim().toLowerCase();
+  const visionEnabled = visionVisible(system);
   const settingsDescription = settingsSectionsFor(system.localAccess === true)
     .map((section) => section.label)
     .join('、');
 
   const pageEntries = useMemo<PaletteEntry[]>(
     () =>
-      primaryNav().filter(item =>
+      primaryNav({ visionEnabled }).filter(item =>
         (item.id !== 'downloads' || system.permissions?.downloads !== false) &&
         (item.id !== 'clipboard' || system.permissions?.clipboard !== false)
       ).filter((item) =>
@@ -198,7 +199,7 @@ export function CommandPalette({ open, onOpenChange, system }: CommandPalettePro
           run: () => navigate(item.to),
         };
       }),
-    [settingsDescription, trimmed, navigate, system.permissions],
+    [settingsDescription, trimmed, navigate, system.permissions, visionEnabled],
   );
 
   const actionEntries = useMemo<PaletteEntry[]>(() => {

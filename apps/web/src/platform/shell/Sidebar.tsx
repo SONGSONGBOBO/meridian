@@ -17,6 +17,7 @@ interface SidebarProps {
   sseStatus: ServerEventsStatus;
   pendingBadge: string | null;
   runningCount: number;
+  visionEnabled?: boolean;
 }
 
 function SidebarLink({
@@ -80,7 +81,14 @@ function GroupLabel({ label, collapsed }: { label: string; collapsed: boolean })
   );
 }
 
-export function Sidebar({ permissions, collapsed, sseStatus, pendingBadge, runningCount }: SidebarProps) {
+export function Sidebar({
+  permissions,
+  collapsed,
+  sseStatus,
+  pendingBadge,
+  runningCount,
+  visionEnabled = false,
+}: SidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const statusLabel =
@@ -115,7 +123,8 @@ export function Sidebar({ permissions, collapsed, sseStatus, pendingBadge, runni
             <GroupLabel label={module.name} collapsed={collapsed} />
             {module.navItems.filter(item =>
               (item.id !== 'downloads' || permissions?.downloads !== false) &&
-              (item.id !== 'clipboard' || permissions?.clipboard !== false)
+              (item.id !== 'clipboard' || permissions?.clipboard !== false) &&
+              (item.id !== 'vision' || visionEnabled)
             ).map((item) => (
               <SidebarLink
                 key={item.id}

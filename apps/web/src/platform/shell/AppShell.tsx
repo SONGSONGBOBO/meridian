@@ -7,7 +7,7 @@ import type { SystemInfo } from '../../lib/types';
 import { usePreferences } from '../../lib/store';
 import { ServerEventsContext, useServerEvents } from '../../hooks/useServerEvents';
 import { useDownloadDefaultsSync } from '../../modules/media-vault/hooks';
-import { findNavItem } from '../registry';
+import { findNavItem, visionVisible } from '../registry';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { MobileNav } from './MobileNav';
@@ -35,7 +35,8 @@ export function AppShell({
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const collapsed = usePreferences((state) => state.sidebarCollapsed);
   const toggleSidebar = usePreferences((state) => state.toggleSidebar);
-  const activeItem = findNavItem(location.pathname);
+  const visionEnabled = visionVisible(system);
+  const activeItem = findNavItem(location.pathname, { visionEnabled });
   const { data: membership } = useQuery({
     queryKey: ['group-shortcut'],
     enabled: !isDesktop() && !!system.permissions,
@@ -106,6 +107,7 @@ export function AppShell({
           sseStatus={sseStatus}
           pendingBadge={badge}
           runningCount={runningCount}
+          visionEnabled={visionEnabled}
         />
         <div className="flex min-w-0 flex-1 flex-col">
           <Topbar
@@ -127,7 +129,7 @@ export function AppShell({
             </div>
           </main>
         </div>
-        <MobileNav badge={badge} permissions={system.permissions} />
+        <MobileNav badge={badge} permissions={system.permissions} visionEnabled={visionEnabled} />
         <Suspense fallback={null}>
           {!inactive && commandOpen && <CommandPalette open onOpenChange={setCommandOpen} system={system} />}
           {!inactive && QuickClipboardDialog && clipboardOpen && (system.permissions?.clipboard ?? true) && <QuickClipboardDialog open onOpenChange={setClipboardOpen} canParse={system.permissions?.downloads !== false} />}

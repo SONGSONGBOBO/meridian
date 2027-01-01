@@ -576,6 +576,7 @@ test('settings expose a local-only lazy index section with the simplified empty 
     __CLIPBOARD__: true,
     __BOOKS__: true,
     __VIDEOS__: true,
+    __VISION__: false,
   });
   const registry = await import('../src/platform/registry.ts?file-index=enabled');
   const section = registry.SETTINGS_SECTIONS.find((item) => item.id === 'file-index');

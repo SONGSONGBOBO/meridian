@@ -10,6 +10,7 @@ import {
 import { Skeleton } from '../components/ui/skeleton';
 import type { SystemInfo } from '../lib/types';
 import { hasTaskManager } from '../lib/runtime';
+import { visionVisible } from '../platform/registry';
 import { AppShell } from '../platform/shell/AppShell';
 import {
   isWatchBackgroundLocation,
@@ -24,6 +25,7 @@ const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage'))
 const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
 const VideosPage = __VIDEOS__ ? lazy(() => import('../modules/videos/VideosPage')) : null;
 const WatchPage = __VIDEOS__ ? lazy(() => import('../modules/videos/WatchPage')) : null;
+const VisionPage = __VISION__ ? lazy(() => import('../modules/vision/VisionPage')) : null;
 const GroupsPage = lazy(() => import('../modules/groups/GroupsPage'));
 const TaskManagerPage = lazy(() => import('../modules/tasks/TaskManagerPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
@@ -65,6 +67,7 @@ function MainRoutes({
   inactive?: boolean;
   location?: Location;
 }) {
+  const visionEnabled = visionVisible(system);
   return (
     <Routes location={location}>
       {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
@@ -93,6 +96,9 @@ function MainRoutes({
         )}
         {ClipboardPage && (
           <Route path="clipboard" element={<Suspended><ClipboardPage /></Suspended>} />
+        )}
+        {VisionPage && visionEnabled && (
+          <Route path="vision" element={<Suspended><VisionPage /></Suspended>} />
         )}
         <Route
           path="settings"

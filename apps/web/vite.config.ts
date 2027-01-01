@@ -4,12 +4,101 @@ import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { featuresFor, optionalFeatures, uiFeatures } from '../../scripts/release-options.mjs';
+import {
+  VISION_PROFILES,
+  isVisionProfile,
+  parseVisionProfile,
+  visionPanelsFor,
+} from './src/modules/vision/profile.ts';
 
-const selection = process.env.MERIDIAN_PACKAGE_FEATURES;
+const selection = process.env.MERIDIAN_PACKAGE_FEATURES
+  ?? (process.env.MERIDIAN_DEV_VISION === '1' ? 'vision' : undefined);
 const features = featuresFor(selection);
+const standaloneVision = Boolean(selection)
+  && features.length === 1
+  && features[0] === 'vision';
+const regularWebBuild = !selection;
+const rawVisionProfile = process.env.MERIDIAN_VISION_PROFILE?.trim();
+if (rawVisionProfile && !isVisionProfile(rawVisionProfile)) {
+  throw new Error(
+    `MERIDIAN_VISION_PROFILE 无效「${rawVisionProfile}」，可选 ${VISION_PROFILES.join(', ')}`,
+  );
+}
+const visionProfile = parseVisionProfile(rawVisionProfile);
+const visionPanels = visionPanelsFor(visionProfile);
+
+const visionPanelModules = [
+  {
+    panel: 'annotate',
+    source: './annotation/AnnotationWorkspace',
+    exportName: 'AnnotationWorkspace',
+    virtualId: '\0meridian-vision-disabled-annotate',
+  },
+  {
+    panel: 'train',
+    source: './training/TrainingPanel',
+    exportName: 'TrainingPanel',
+    virtualId: '\0meridian-vision-disabled-train',
+  },
+  {
+    panel: 'recognize',
+    source: './recognition/RecognitionPanel',
+    exportName: 'RecognitionPanel',
+    virtualId: '\0meridian-vision-disabled-recognize',
+  },
+] as const;
+
+function visionProfilePrunePlugin() {
+  return {
+    name: 'vision-profile-prune',
+    enforce: 'pre' as const,
+    resolveId(source: string, importer?: string) {
+      if (!importer) return null;
+      const normalizedImporter = importer.split('?')[0].replace(/\\/g, '/');
+      if (!normalizedImporter.endsWith('/modules/vision/VisionPage.tsx')) return null;
+      const entry = visionPanelModules.find(
+        (item) => item.source === source && !visionPanels.includes(item.panel),
+      );
+      return entry?.virtualId ?? null;
+    },
+    load(id: string) {
+      const entry = visionPanelModules.find((item) => item.virtualId === id);
+      return entry ? `export const ${entry.exportName} = () => null;` : null;
+    },
+  };
+}
+
+function standaloneIndexHtml(html: string): string {
+  const replacements: [string, string][] = [
+    ['src="/src/main.tsx"', 'src="/src/vision-main.tsx"'],
+    ['<title>Meridian</title>', '<title>Meridian Vision</title>'],
+    ['<div class="boot-title">Meridian</div>', '<div class="boot-title">Meridian Vision</div>'],
+  ];
+  let result = html;
+  for (const [from, to] of replacements) {
+    if (!result.includes(from)) {
+      throw new Error(`index.html 中未找到 ${from}`);
+    }
+    result = result.replace(from, to);
+  }
+  const description = /<meta\s+name="description"\s+content="[^"]*"\s*\/>/;
+  if (!description.test(result)) {
+    throw new Error('index.html 中未找到 description meta');
+  }
+  return result.replace(
+    description,
+    '<meta name="description" content="Meridian Vision — 本机离线视觉标注、训练与识别。" />',
+  );
+}
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), selection && {
+  plugins: [visionProfilePrunePlugin(), react(), tailwindcss(), standaloneVision && {
+    name: 'vision-standalone-entry',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: standaloneIndexHtml,
+    },
+  }, selection && {
     name: 'release-public-assets',
     apply: 'build',
     generateBundle() {
@@ -33,16 +122,23 @@ export default defineConfig({
       }
     },
   }],
-  define: Object.fromEntries(optionalFeatures.map((name: string) => [
-    '__' + name.toUpperCase() + '__', features.includes(name),
-  ])),
+  define: {
+    ...Object.fromEntries(optionalFeatures.map((name: string) => [
+      '__' + name.toUpperCase() + '__', features.includes(name),
+    ])),
+    __VISION__: regularWebBuild || features.includes('vision'),
+    __VISION_PROFILE__: JSON.stringify(visionProfile),
+    __VISION_ANNOTATE__: visionPanels.includes('annotate'),
+    __VISION_TRAIN__: visionPanels.includes('train'),
+    __VISION_RECOGNIZE__: visionPanels.includes('recognize'),
+  },
   server: {
     host: '127.0.0.1',
     port: 1420,
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:9001',
+        target: 'http://127.0.0.1:19001',
         changeOrigin: false,
       },
     },

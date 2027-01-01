@@ -9,6 +9,7 @@ import {
   FolderCog,
   HardDrive,
   Library,
+  ScanEye,
   Search,
   Settings2,
   Sun,
@@ -16,6 +17,9 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { hasTaskManager } from '../lib/runtime.ts';
+
+// Node tests may import this module without Vite's compile-time globals.
+const VISION_COMPILED = typeof __VISION__ !== 'undefined' && __VISION__;
 
 export interface NavItem {
   id: string;
@@ -109,6 +113,15 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       to: '/clipboard',
       icon: Clipboard,
       description: '本机剪贴板历史与跨设备共享',
+      groupId: 'media-vault',
+    }] : []),
+    ...(VISION_COMPILED ? [{
+      id: 'vision',
+      label: '视觉训练',
+      shortLabel: '视觉',
+      to: '/vision',
+      icon: ScanEye,
+      description: '本机图像标注、训练与识别',
       groupId: 'media-vault',
     }] : []),
   ],
@@ -217,12 +230,23 @@ export function platformNavItems(): NavItem[] {
   return hasTaskManager() ? [TASK_MANAGER, ...PLATFORM_NAV_ITEMS] : PLATFORM_NAV_ITEMS;
 }
 
-export function primaryNav(): NavItem[] {
-  return [...MEDIA_VAULT_MODULE.navItems, ...platformNavItems()];
+export function visionVisible(system: {
+  visionEnabled?: boolean | null;
+  localAccess?: boolean | null;
+}): boolean {
+  return VISION_COMPILED && system.visionEnabled === true && system.localAccess === true;
 }
 
-export function findNavItem(pathname: string): NavItem {
-  const items = primaryNav();
+export function primaryNav({ visionEnabled = false }: { visionEnabled?: boolean } = {}): NavItem[] {
+  const items = [...MEDIA_VAULT_MODULE.navItems, ...platformNavItems()];
+  return visionEnabled ? items : items.filter((item) => item.id !== 'vision');
+}
+
+export function findNavItem(
+  pathname: string,
+  options?: { visionEnabled?: boolean },
+): NavItem {
+  const items = primaryNav(options);
   if (pathname === '/') return items[0];
   return items.find((item) => isNavActive(item, pathname)) ?? items[0];
 }

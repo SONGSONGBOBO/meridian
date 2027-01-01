@@ -25,6 +25,7 @@ test('desktop and mobile navigation expose videos only when enabled', async () =
     __CLIPBOARD__: true,
     __BOOKS__: true,
     __VIDEOS__: true,
+    __VISION__: false,
   });
   const enabled = await import('../src/platform/registry.ts?video=enabled');
   assert.deepEqual(

@@ -17,12 +17,14 @@ import { mobileNavigation } from '../mobileNavigation';
 export function MobileNav({
   badge,
   permissions,
+  visionEnabled = false,
 }: {
   badge: string | null;
   permissions: SystemInfo['permissions'];
+  visionEnabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const { visible, more } = mobileNavigation(primaryNav(), permissions);
+  const { visible, more } = mobileNavigation(primaryNav({ visionEnabled }), permissions);
   const location = useLocation();
   const moreActive = more.some((item) => isNavActive(item, location.pathname));
   useEffect(() => setOpen(false), [location.pathname]);
