@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
  * One-command demo: build check → clean demo DB → launch server → seed → print URL.
- * Only touches the repository's `demo-data/` directory.
+ * Only rebuilds the database in the repository's `.dev/demo/data` directory.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seedDemo } from './seed-demo.mjs';
+import { developmentEnvironment, prepareDevelopmentHome } from './dev.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const rootDir = path.join(REPO, 'Meridian Space');
-const dataDir = path.join(REPO, 'demo-data');
+const { home, env } = developmentEnvironment('demo', REPO);
+const dataDir = env.MERIDIAN_DATA_DIR;
 const dbPath = path.join(dataDir, 'meridian.sqlite');
-const port = Number(process.env.MERIDIAN_PORT ?? 9001);
+const port = Number(env.MERIDIAN_PORT);
 const exeName = process.platform === 'win32' ? 'meridian-server.exe' : 'meridian-server';
 const releaseExe = path.join(REPO, 'target', 'release', exeName);
 const debugExe = path.join(REPO, 'target', 'debug', exeName);
@@ -32,7 +34,7 @@ if (!fs.existsSync(path.join(REPO, 'resources', 'bin', exeName.replace('meridian
   console.warn('提示：未找到内置 yt-dlp，可运行 `pnpm setup:tools` 下载。演示界面与文件浏览仍然可用。');
 }
 
-fs.mkdirSync(dataDir, { recursive: true });
+prepareDevelopmentHome(home);
 for (const suffix of ['', '-wal', '-shm']) {
   const target = path.join(dataDir, `meridian.sqlite${suffix}`);
   if (fs.existsSync(target)) fs.rmSync(target, { force: true });
@@ -45,7 +47,7 @@ const child = spawn(
     cwd: REPO,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: false,
-    env: { ...process.env, MERIDIAN_DISABLE_LEGACY_IMPORT: '1' },
+    env,
   },
 );
 let stopped = false;

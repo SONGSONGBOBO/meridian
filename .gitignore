@@ -7,6 +7,8 @@ dist/
 Thumbs.db
 *.log
 .scratch/
+/.dev/
+/release
 
 # Runtime data & downloaded media
 data/

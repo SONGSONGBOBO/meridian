@@ -562,7 +562,7 @@ export function seedDemo({ dbPath, rootDir }) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const rootDir = path.resolve(process.argv[2] ?? path.join(REPO, 'Meridian Space'));
-  const dbPath = path.resolve(process.argv[3] ?? path.join(REPO, 'demo-data', 'meridian.sqlite'));
+  const dbPath = path.resolve(process.argv[3] ?? path.join(REPO, '.dev', 'demo', 'data', 'meridian.sqlite'));
   const result = seedDemo({ dbPath, rootDir });
   console.log(`Demo data seeded: ${JSON.stringify(result)}`);
 }
