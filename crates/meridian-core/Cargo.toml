@@ -10,7 +10,7 @@ default = ["downloads", "library", "clipboard", "books", "videos"]
 downloads = ["dep:psl", "dep:reqwest", "dep:zip"]
 library = ["dep:reqwest", "dep:notify"]
 clipboard = []
-books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
+books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip", "dep:meridian-book-source"]
 videos = ["library"]
 vision = []
 everything = []
@@ -19,6 +19,7 @@ everything = []
 cc = "1"
 
 [dependencies]
+meridian-book-source = { path = "../meridian-book-source", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

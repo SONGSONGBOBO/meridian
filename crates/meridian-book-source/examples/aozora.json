@@ -1,0 +1,20 @@
+{
+  "bookSourceName": "青空文库 · 日文文学",
+  "bookSourceGroup": "公版文学",
+  "bookSourceUrl": "https://www.aozora.gr.jp",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://www\\.aozora\\.gr\\.jp/cards/[0-9]+/card[0-9]+\\.html$",
+  "concurrentRate": "1/1000",
+  "ruleBookInfo": {
+    "name": "table.0@tr.0@td.1@text",
+    "author": "table.0@a.0@text"
+  },
+  "ruleToc": {
+    "chapterList": "text.いますぐXHTML版で読む",
+    "chapterName": "{{book.name}}",
+    "chapterUrl": "href"
+  },
+  "ruleContent": {
+    "content": "class.main_text@html"
+  }
+}

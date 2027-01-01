@@ -29,6 +29,14 @@ impl AppService {
         let (key,title,offset,length): (String,String,i64,i64) = sqlx::query_as("SELECT b.storage_key,s.title,s.offset,s.length
             FROM books b JOIN book_sections s ON b.id=s.book_id WHERE b.id=? AND b.root_id=(SELECT id FROM active_root) AND s.ordinal=?")
             .bind(id).bind(section).fetch_optional(self.pool()).await?.ok_or_else(||CoreError::not_found("章节不存在"))?;
+        if key.starts_with("web-") {
+            let text = self.online_text(id, section, false).await?;
+            return Ok(Chapter {
+                section,
+                title,
+                text,
+            });
+        }
         if !(0..=super::text::BLOCK as i64).contains(&length) || offset < 0 {
             return Err(missing());
         }
@@ -72,14 +80,15 @@ impl AppService {
         // Only PDF starts without a page count. Never allow a client to
         // change the bounds of a server-indexed text.
         if sqlx::query(
-            "UPDATE books SET section=?,fraction=?,sections=?,read_at=? WHERE id=?
-            AND root_id=(SELECT id FROM active_root) AND (sections=? OR format='pdf')",
+            "UPDATE books SET section=?,fraction=?,sections=CASE WHEN format='pdf' THEN ? ELSE sections END,read_at=? WHERE id=?
+            AND root_id=(SELECT id FROM active_root) AND (sections=? OR format='pdf' OR (format='web' AND sections>=?))",
         )
         .bind(pos.section)
         .bind(pos.fraction)
         .bind(pos.sections)
         .bind(now_ms())
         .bind(id)
+        .bind(pos.sections)
         .bind(pos.sections)
         .execute(self.pool())
         .await?
@@ -119,8 +128,8 @@ impl AppService {
         }
         if sqlx::query("INSERT INTO book_marks(book_id,section,fraction,label,created_at)
             SELECT id,?,?,?,? FROM books WHERE id=? AND root_id=(SELECT id FROM active_root)
-            AND (sections=? OR format='pdf') ON CONFLICT(book_id,section,fraction) DO UPDATE SET label=excluded.label")
-            .bind(pos.section).bind(pos.fraction).bind(label).bind(now_ms()).bind(id).bind(pos.sections)
+            AND (sections=? OR format='pdf' OR (format='web' AND sections>=?)) ON CONFLICT(book_id,section,fraction) DO UPDATE SET label=excluded.label")
+            .bind(pos.section).bind(pos.fraction).bind(label).bind(now_ms()).bind(id).bind(pos.sections).bind(pos.sections)
             .execute(&mut *tx).await?.rows_affected()==0 {
             return Err(missing());
         }

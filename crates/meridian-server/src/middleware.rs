@@ -63,6 +63,12 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/books/sources/") {
+        return method == Method::POST && (path.ends_with("/search") || path.ends_with("/preview"));
+    }
+    if path.starts_with("/api/books/excerpt/") {
+        return method == Method::POST;
+    }
     if path == "/api/share-groups/launch" && method == Method::POST {
         return true;
     }
@@ -199,6 +205,9 @@ pub(crate) async fn require_token(
         .unwrap_or(false);
     let local_only = !local
         && (path.starts_with("/api/tools/")
+            || (path.starts_with("/api/books/sources/")
+                && !path.ends_with("/search")
+                && !path.ends_with("/preview"))
             || matches!(
                 path,
                 "/api/downloads/storage"

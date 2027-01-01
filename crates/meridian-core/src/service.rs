@@ -154,6 +154,8 @@ impl AppService {
             uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             #[cfg(feature = "books")]
             book_imports: Arc::new(tokio::sync::Semaphore::new(2)),
+            #[cfg(feature = "books")]
+            book_sources: Default::default(),
             library_scan_lock: Mutex::new(()),
             library_dirty: AtomicBool::new(library_dirty),
             #[cfg(feature = "library")]

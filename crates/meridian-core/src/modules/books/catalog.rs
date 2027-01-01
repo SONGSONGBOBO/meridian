@@ -4,12 +4,24 @@ use sqlx::{QueryBuilder, Row, Sqlite};
 use std::path::PathBuf;
 use tokio::fs;
 
-const BOOKS: &str = "SELECT b.*, (SELECT title FROM book_sections s
+const BOOKS: &str =
+    "SELECT b.*, o.url AS online_url, o.cached, o.saved, o.owner, o.job, o.failure, o.checked_at,
+    f.book_id IS NOT NULL AS following, f.additions, f.last_error AS follow_error,
+    src.name AS source_name, src.enabled AS source_enabled, (SELECT title FROM book_sections s
     WHERE s.book_id=b.id AND s.ordinal=b.section) AS current_title
-    FROM books b WHERE b.root_id=(SELECT id FROM active_root)";
+    FROM books b LEFT JOIN online_books o ON b.id=o.book_id
+    LEFT JOIN book_sources src ON o.source_id=src.id LEFT JOIN book_follows f ON f.book_id=b.id
+    WHERE b.root_id=(SELECT id FROM active_root)";
 
 fn filtered<'a>(select: &str, query: &'a ShelfQuery) -> QueryBuilder<'a, Sqlite> {
     let mut sql = QueryBuilder::new(select.to_owned());
+    match query.scope.as_str(){
+        "web"=>sql.push(" AND b.format='web'"),
+        "following"=>sql.push(" AND EXISTS(SELECT 1 FROM book_follows f WHERE f.book_id=b.id)"),
+        "updates"=>sql.push(" AND EXISTS(SELECT 1 FROM book_follows f WHERE f.book_id=b.id AND f.additions>0)"),
+        "downloads"=>sql.push(" AND EXISTS(SELECT 1 FROM online_books d WHERE d.book_id=b.id AND (d.saved>0 OR d.job IS NOT NULL OR d.failure IS NOT NULL))"),
+        _=>&mut sql,
+    };
     if let Some(group) = query.group_id {
         if group == 0 {
             sql.push(" AND b.group_id IS NULL");
@@ -51,7 +63,7 @@ impl AppService {
         let ungrouped: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM books WHERE root_id=(SELECT id FROM active_root) AND group_id IS NULL")
             .fetch_one(&mut *tx).await?;
         let all = ungrouped + groups.iter().map(|g| g.count).sum::<i64>();
-        let total = if query.q.trim().is_empty() {
+        let total = if query.q.trim().is_empty() && query.scope.is_empty() {
             match query.group_id {
                 None => all,
                 Some(0) => ungrouped,
@@ -76,7 +88,11 @@ impl AppService {
             .map(Book::row)
             .fetch_all(&mut *tx)
             .await?;
-        let resume = if query.offset == 0 && query.q.trim().is_empty() && query.group_id.is_none() {
+        let resume = if query.offset == 0
+            && query.q.trim().is_empty()
+            && query.group_id.is_none()
+            && query.scope.is_empty()
+        {
             sqlx::query(&format!("{BOOKS} AND b.read_at IS NOT NULL ORDER BY b.read_at DESC, b.added_at DESC,b.id LIMIT 1"))
                 .map(Book::row).fetch_optional(&mut *tx).await?
         } else {
@@ -190,6 +206,10 @@ impl AppService {
         let key: String = sqlx::query_scalar("DELETE FROM books WHERE root_id=(SELECT id FROM active_root) AND id=? RETURNING storage_key")
             .bind(id).fetch_optional(self.pool()).await?.ok_or_else(missing)?;
         self.publish("books");
+        if key.starts_with("web-") {
+            self.publish("book-sources");
+            return Ok(());
+        }
         let dir = self.storage(&key)?;
         for name in ["original", "text"] {
             if let Err(e) = fs::remove_file(dir.join(name)).await {

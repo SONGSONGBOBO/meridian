@@ -1,0 +1,26 @@
+{
+  "bookSourceName": "中文维基文库 · 章回小说",
+  "bookSourceGroup": "公版文学",
+  "bookSourceUrl": "https://zh.wikisource.org",
+  "bookSourceType": 0,
+  "searchUrl": "/w/api.php?action=query&format=json&list=search&srnamespace=0&srsearch=intitle%3A{{key}}&srlimit=20&sroffset={{(page-1)*20}}&srprop=",
+  "concurrentRate": "1/800",
+  "ruleSearch": {
+    "bookList": "$.query.search[*]",
+    "name": "$.title",
+    "bookUrl": "/wiki/{{$.title}}"
+  },
+  "ruleBookInfo": {
+    "name": "@css:#firstHeading@text",
+    "author": "@css:#headerContainer a[href*='Author:']@text",
+    "intro": "@css:#headerContainer@text"
+  },
+  "ruleToc": {
+    "chapterList": "@css:#mw-content-text .mw-parser-output li > a[title*='/第']",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "ruleContent": {
+    "content": "@css:#mw-content-text .mw-parser-output > p, #mw-content-text .mw-parser-output > .poem@text"
+  }
+}

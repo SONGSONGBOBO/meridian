@@ -65,6 +65,56 @@ async fn books_respect_device_permissions_workspace_and_range() {
         vec![],
     );
     let upload = "/api/books?name=book.txt";
+    let source = include_str!("../../meridian-book-source/examples/wikisource.json");
+    let path = "/api/books/sources/import?commit=true";
+    call(&router, "POST", path, source, ws, "host", S::FORBIDDEN).await;
+    call(&router, "POST", path, source, ws, token, S::FORBIDDEN).await;
+    let admin = build_router(
+        service.clone(),
+        Some("admin".into()),
+        None,
+        Some(AccessScope::Local),
+        ServerMeta {
+            host: "127.0.0.1".into(),
+            port: 0,
+            lan_urls: vec![],
+            token_required: true,
+        },
+        vec![],
+    );
+    call(&admin, "POST", path, source, "old", "admin", S::CONFLICT).await;
+    let preview = call(
+        &admin,
+        "POST",
+        "/api/books/sources/import",
+        source,
+        ws,
+        "admin",
+        S::OK,
+    )
+    .await;
+    assert_eq!(preview["saved"], 0);
+    let added = call(&admin, "POST", path, source, ws, "admin", S::OK).await;
+    assert_eq!(added["saved"], 1);
+    let list = call(&admin, "GET", "/api/books/sources", "", ws, "admin", S::OK).await;
+    let sid = list[0]["id"].as_str().unwrap();
+    let endpoint = format!("/api/books/sources/{sid}");
+    call(&router, "GET", &endpoint, "", ws, token, S::FORBIDDEN).await;
+    call(
+        &admin,
+        "PATCH",
+        &endpoint,
+        r#"{"enabled":true,"revision":1}"#,
+        ws,
+        "admin",
+        S::OK,
+    )
+    .await;
+    let visible = call(&router, "GET", "/api/books/sources", "", ws, token, S::OK).await;
+    assert_eq!(visible[0]["address"], "");
+    assert!(visible[0].get("rawJson").is_none());
+    call(&router, "DELETE", &endpoint, "", ws, "host", S::FORBIDDEN).await;
+    call(&admin, "DELETE", &endpoint, "", ws, "admin", S::OK).await;
     call(&router, "POST", upload, "Hello", ws, token, S::FORBIDDEN).await;
     call(&router, "POST", upload, "Hello", "old", "host", S::CONFLICT).await;
     call(

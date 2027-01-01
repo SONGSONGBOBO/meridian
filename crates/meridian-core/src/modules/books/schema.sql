@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS book_groups (
     UNIQUE(root_id, id)
 );
 
--- One row per immutable import. Keep the last position here for the recent index.
+-- Shared shelf identity. File imports have content digests, online entries
+-- have a disjoint web: identity and never reference a path on disk.
 CREATE TABLE IF NOT EXISTS books (
     id TEXT PRIMARY KEY,
     root_id TEXT NOT NULL,
@@ -50,3 +51,76 @@ CREATE TABLE IF NOT EXISTS book_marks (
     created_at INTEGER NOT NULL,
     PRIMARY KEY(book_id, section, fraction)
 ) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS book_sources (
+    id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    address TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    searchable INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    issue TEXT,
+    raw_json TEXT NOT NULL,
+    previous_json TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(root_id,address),
+    UNIQUE(root_id,id)
+);
+CREATE INDEX IF NOT EXISTS book_sources_list ON book_sources(root_id,enabled DESC,name,id);
+CREATE UNIQUE INDEX IF NOT EXISTS books_root_key ON books(root_id,id);
+CREATE TABLE IF NOT EXISTS online_books (
+    book_id TEXT PRIMARY KEY,
+    root_id TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    cached INTEGER NOT NULL DEFAULT 0 CHECK(cached>=0),
+    saved INTEGER NOT NULL DEFAULT 0 CHECK(saved>=0),
+    owner TEXT,
+    job TEXT,
+    failure TEXT,
+    FOREIGN KEY(root_id,book_id) REFERENCES books(root_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(root_id,source_id) REFERENCES book_sources(root_id,id),
+    UNIQUE(root_id,source_id,url)
+);
+CREATE TABLE IF NOT EXISTS online_chapters (
+    book_id TEXT NOT NULL REFERENCES online_books(book_id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    PRIMARY KEY(book_id,ordinal),
+    UNIQUE(book_id,url),
+    FOREIGN KEY(book_id,ordinal) REFERENCES book_sections(book_id,ordinal) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS book_chapter_cache (
+    book_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    saved INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY(book_id,ordinal),
+    FOREIGN KEY(book_id,ordinal) REFERENCES online_chapters(book_id,ordinal) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS book_cache_recent ON book_chapter_cache(book_id,saved,fetched_at DESC);
+CREATE TRIGGER IF NOT EXISTS online_cache_insert AFTER INSERT ON book_chapter_cache
+BEGIN UPDATE online_books SET cached=cached+1,saved=saved+new.saved WHERE book_id=new.book_id; END;
+CREATE TRIGGER IF NOT EXISTS online_cache_delete AFTER DELETE ON book_chapter_cache
+BEGIN UPDATE online_books SET cached=cached-1,saved=saved-old.saved WHERE book_id=old.book_id; END;
+CREATE TRIGGER IF NOT EXISTS online_cache_pin AFTER UPDATE OF saved ON book_chapter_cache
+BEGIN UPDATE online_books SET saved=saved+new.saved-old.saved WHERE book_id=new.book_id; END;
+
+CREATE TABLE IF NOT EXISTS book_follows (
+    book_id TEXT PRIMARY KEY REFERENCES online_books(book_id) ON DELETE CASCADE,
+    due_at INTEGER NOT NULL,
+    last_error TEXT,
+    additions INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS book_follow_due ON book_follows(due_at);
+CREATE TRIGGER IF NOT EXISTS online_seen AFTER UPDATE OF read_at ON books
+WHEN new.format='web'
+BEGIN
+    UPDATE book_follows SET additions=min(additions,max(0,new.sections-new.section-1))
+        WHERE book_id=new.id AND additions>0;
+END;

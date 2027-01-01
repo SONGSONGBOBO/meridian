@@ -20,6 +20,8 @@ impl AppService {
     fn launch_workers(&self, lease: File) -> Workers {
         let tasks = vec![
             tokio::spawn(self.clone().upload_cleanup_loop()),
+            #[cfg(feature = "books")]
+            tokio::spawn(self.clone().follow_books_loop()),
             #[cfg(feature = "downloads")]
             tokio::spawn(self.clone().parse_scheduler_loop()),
             #[cfg(feature = "downloads")]

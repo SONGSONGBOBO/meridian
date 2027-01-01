@@ -2,6 +2,7 @@
 mod archive;
 mod catalog;
 mod import;
+pub mod online;
 mod reading;
 mod text;
 
@@ -29,6 +30,7 @@ pub struct Book {
     pub read_at: Option<i64>,
     pub added_at: i64,
     pub current_title: Option<String>,
+    pub online: Option<online::State>,
 }
 
 impl Book {
@@ -48,6 +50,7 @@ impl Book {
             read_at: row.get("read_at"),
             added_at: row.get("added_at"),
             current_title: row.get("current_title"),
+            online: online::State::read(&row),
         }
     }
 }
@@ -62,6 +65,7 @@ pub struct Group {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShelfQuery {
+    pub scope: String,
     pub group_id: Option<i64>, // 0 = ungrouped
     pub q: String,
     pub sort: String,

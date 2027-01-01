@@ -1,0 +1,20 @@
+{
+  "bookSourceName": "Rust 程序设计语言 · 简体中文版",
+  "bookSourceGroup": "技术文档",
+  "bookSourceUrl": "https://kaisery.github.io/trpl-zh-cn/",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://kaisery\\.github\\.io/trpl-zh-cn/?$",
+  "concurrentRate": "1/1000",
+  "ruleBookInfo": {
+    "name": "class.menu-title@text||title@text",
+    "tocUrl": "{{baseUrl}}toc.html"
+  },
+  "ruleToc": {
+    "chapterList": "@css:ol.chapter a[href^='ch']",
+    "chapterName": "text",
+    "chapterUrl": "href"
+  },
+  "ruleContent": {
+    "content": "tag.main@html"
+  }
+}

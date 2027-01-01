@@ -64,6 +64,8 @@ pub(crate) struct AppInner {
     pub(crate) uploads: std::sync::Arc<tokio::sync::Semaphore>,
     #[cfg(feature = "books")]
     pub(crate) book_imports: std::sync::Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "books")]
+    pub(crate) book_sources: crate::modules::books::online::Runtime,
     pub(crate) library_dirty: AtomicBool,
     pub(crate) library_scan_lock: Mutex<()>,
     #[cfg(feature = "library")]
