@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+.yolo-config/
+.pytest_cache/
+.venv*/
+*.log
