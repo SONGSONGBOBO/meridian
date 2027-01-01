@@ -6,7 +6,7 @@ Meridian 把「文件 / 媒体的本地工作台」做成一个可持续接入�
 
 四条设计原则：
 
-1. **一个核心，两端复用**：业务规则、持久化、进程调度全部在 `meridian-core`。Axum 与 Tauri 只是两个运行表面（surface）。
+1. **一个核心，两端复用**：共享逻辑、持久化和进程调度位于 `meridian-core`。仅限本机桌面访问的邮箱由独立的 `meridian-mail` 提供。
 2. **不信任路径与状态**：所有磁盘访问都先规范化、落在 canonical root 之内；所有会改变任务状态的操作都在数据库事务中检查前置条件；确认令牌绑定当时状态。
 3. **慢操作全部排队**：解析与下载都不在请求线程里做；进程内只保留可丢弃的运行时状态，重启后能恢复或明确标记中断。
 4. **优雅但克制**：前端首先保证任务状态、失败原因、文件位置清楚可见；视觉为信息层次服务，不做无意义的装饰。
@@ -63,6 +63,14 @@ crates/
         service.rs  概览与近 7 天活动
     service.rs      AppService 薄门面（保留现有公开方法签名）
     lib.rs          对外导出 + 兼容旧模块路径（files/tags/duplicates/media/tools/db）
+  meridian-mail/    仅桌面端持有的邮箱会话
+    providers.rs    服务商预设、服务器和账号校验
+    transport.rs    受信 TLS、IMAP 身份声明与 SMTP 认证
+    store.rs        本机账号元数据、临时凭据和操作系统凭据库
+    inbox.rs        邮件头分页、UID 有效性、只读预览和显式标记
+    local.rs        SQLite 会话库与持久邮件库、全文检索、草稿和分类
+    sync.rs         历史同步、IDLE 和定时检查、单封移动
+    message.rs      MIME 解析、文本阅读、邮件及附件构建
   meridian-server/  HTTP 适配层
     routes/         system/files/parse/downloads/history/library/media/sources/clipboard 分领域 handler
     middleware.rs   鉴权、ClientIdentity 设备身份、连接作用域判定中间件与 CORS
@@ -104,7 +112,7 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 
 `GET /api/library` 的每个 `LibraryItem` 附带 `localFiles`：按 `file_links.video_id` 批量关联本地文件，并在查询时检查磁盘（`exists` / `size`）；`file_rel` 经统一相对路径规范化与 canonical 边界检查，缺失、越界或读取错误一律按不存在处理（`size = null`），不暴露共享根之外的信息。
 
-**存储原则**：所有需要跨重启保留的服务/桌面端状态均存入 `<data-dir>/meridian.sqlite`；不再写入 `desktop-config.json`、`share-devices.json` 或 `settings.remote_roots` JSON 值。`platform/local_db.rs` 使用 `rusqlite` 提供同步连接（与 `sqlx` 池共享同一个 SQLite 文件，WAL + busy_timeout），用于应用异步服务启动前读取桌面共享根以及授权设备管理；旧 `desktop-config.json`、`share-devices.json`、`desktop-share-token` 和旧 `settings.remote_roots` JSON 值在首次启动时迁移入库后删除/清除。剪贴板的 `shared`、`pinned` 为 `clipboard_items` 表列，共享开关/自动采集/条数/保留天数为 `settings` 键值行（不是 JSON blob）。
+**存储原则**：文件工作台需跨重启保留的主要业务状态存入 `<data-dir>/meridian.sqlite`；不再写入 `desktop-config.json`、`share-devices.json` 或 `settings.remote_roots` JSON 值。`platform/local_db.rs` 使用 `rusqlite` 提供同步连接（与 `sqlx` 池共享同一个 SQLite 文件，WAL + busy_timeout），用于应用异步服务启动前读取桌面共享根以及授权设备管理；旧 `desktop-config.json`、`share-devices.json`、`desktop-share-token` 和旧 `settings.remote_roots` JSON 值在首次启动时迁移入库后删除/清除。剪贴板的 `shared`、`pinned` 为 `clipboard_items` 表列，共享开关/自动采集/条数/保留天数为 `settings` 键值行（不是 JSON blob）。
 
 **媒体来源与索引控制** 由 `modules/media/sources.rs` 及 `library_index.rs`、`media_watch.rs`、`maintenance.rs` 组成。配置按当前主共享根的 `root_id` 存于 `settings`，新工作区无配置；`paths=[]` 表示显式禁用。保存前解析当前主根与 `remote_roots`，校验最多 32 个逻辑来源：必须存在、为目录、不含符号链接/重解析点、不越过共享根、不包含数据目录、不重叠且不是文件系统根。`categories` 非空时规范化去重为 `video`/`audio`/`image` 白名单，空时按 `mediaOnly` 选择三类媒体或全部。配置写入本身不启动扫描，保存有变更的非空配置或尚无扫描结果的非空配置会保留旧 `library_files`、清除旧扫描完成标记并标记待重扫；保存空 `paths` 只禁用索引并清除待重扫标记。旧版手动入口在无配置时仍可从现有共享范围扫描，但拒绝整盘根。
 
@@ -117,6 +125,16 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 **工作区边界** API 用每次启动生成的 workspaceId 拒绝跨根提交旧操作。根目录层的 @root 与 @locations 由虚拟路径保留。切换前在设置锁内重新读取附加根授权。每个连接池在连接建立时写入连接私有的 active_root。主根规范路径摘要作为 root_id，相对路径或额外根逻辑路径作为第二维度。迁移前自动快照，无法确定旧归属时隔离保存。文件写入使用同目录暂存，创建时拒绝覆盖。重命名和删除先写入 file_operations 意图，磁盘完成后在短事务内更新整棵子树，启动时根据磁盘状态恢复未完成的操作。
 
 **调度器生命周期** 由 `lifecycle.rs` 独占数据目录的 scheduler.lock，重启按状态恢复任务。桌面端切换目录先预检，仅在空闲且保存成功时移交调度器，失败时保留原任务。
+
+### 桌面邮箱
+
+桌面工作台持有一份 `meridian_mail::Mail`，通过 Tauri 命令访问，切换文件共享根不重建邮箱账号。服务端同名 feature 只与打包时的前端资源选择对齐。邮箱不注册 HTTP 路由，不接入通用 SSE 或设备权限。已记住的账号元数据位于 `<data-dir>/mail-v1/mail.sqlite`，系统凭据条目绑定独立账号 ID、邮箱地址和两台服务器。未记住的账号只在进程内保留。
+
+邮件索引、MIME 原件、草稿和本机已发副本按账号隔离。已记住账号使用主库，临时账号使用 SQLite 内存附加库，两者通过临时视图统一查询。切换记住状态时在事务中迁移，移除账号清理两侧记录。缓存按账号、原始文件夹名、UIDVALIDITY 和 UID 寻址。服务商登录凭据类型独立于端点，切换密码类别不会破坏旧版系统凭据索引。
+
+桌面端按账号管理历史同步和后台收信任务。IMAP IDLE 使用单独的只读连接，不阻塞前台命令。后台仅取最新一页的邮件头，系统通知只含数量。自动分类只修改本机标签。服务器移动使用 UID MOVE 或 UIDPLUS 限定的单封操作，不进行全文件夹清除。SMTP 已接受时即使本机已发副本保存失败也不会重试。
+
+验证时并行执行 IMAP 登录和只读打开收件箱、SMTP 认证和 NOOP。至少一项成功才生成限时一次性确认票据。更新凭据不能更换目标地址。读取和标记以账号、原始文件夹名、UIDVALIDITY 和 UID 定位。缓存连接串行使用，失败或中断后丢弃。邮件协议库的 trace 可能含完整登录命令，因此启用邮箱时将 Rust `log` 门面的编译级别限制在 debug 及以下。参见[邮箱使用和验证](MAIL.md)。
 
 ### 手动文件索引、搜索与可选 Everything
 
@@ -137,6 +155,8 @@ SQLite 使用 WAL、`busy_timeout=5s`、`foreign_keys=ON`。表结构由 `db.rs`
 **可选 Everything** 是独立的 Cargo 特性，只在 `windows` 且启用 `everything` 时编译 `find/everything`，不增加 Web UI。六个可选 UI 功能（含可独立的 `vision`）共 64 组选择，Windows 再叠加该后端位形成 128 种发布组合，`full` 默认不包含它，发布脚本在非 Windows 平台拒绝。运行时要求 `MERIDIAN_EVERYTHING_DLL` 指向本机绝对路径的 SDK DLL，校验 PE 架构并确认 Everything 进程存在。真正查询时才加载官方 SDK DLL，通过其 IPC 查询，同一时刻只允许一个查询并受超时限制，范围限定为主共享根或请求子目录。DLL 不由项目分发，也不会自动安装、启动 Everything 或申请管理员权限。服务没有自研 NTFS 元数据、MFT 或 USN 读取，内置索引走普通文件系统遍历与原生变更通知，Everything 可用性依赖外部服务。
 
 ### 书架
+
+在线书架由独立的 `meridian-book-source` Rust 库、`meridian-core/modules/books/online` 业务模块和原有书架路由组成。仅随 `books` 编译，不依赖视频下载器。规则、网络、页面解析与持久化分离。定义解析、DOM 匹配、正则及响应解压放在阻塞线程，网络走异步请求。详见[在线书源的兼容范围和存储](BOOK_SOURCES.md)。
 
 `modules/books` 独立于媒体索引。连接级 `active_root` 限定当前主共享目录。书架只在显式导入时写入，启动和打开书架都不扫描源目录。
 
@@ -364,6 +384,63 @@ download_jobs:
 
 **受控推理与安全暂停** 每次 `/infer` 处理一个项目内 `imageId` 或经校验的纯 JPEG Base64 `frame`。连续识别优先将 JPEG 直接发给 `/infer/frame`。原生引擎共享同一份帧字节，只有调用子进程时需要重新编码。服务在读取请求体之前限制并发，预热与两种推理共用两个名额。接口不接受文件路径。OCR 可选归一化 ROI。检测结果与 OCR 坐标统一转为全图归一化中心坐标。若模型类别含 `verification_required`、OCR 命中验证/验证码/挑战词，或 worker 主动标记，前端、Rust 桥与 worker 均按 `blocked=true` 处理：清空检测与文本结果，停止捕获/动作，要求人工接管并手动重新开始，不提供答题、绕过或自动恢复。Jev 建议由独立 `vision/jev` 服务实现：只接受 `consent:true` 的受限 `key=value` 结构化事实与候选规则 ID，服务端追加 `abstain`，固定访问 OpenCode System One `jev-1.16` 端点并校验返回选项；截图、原图、OCR 原文和自由文本无法通过协议进入请求，也不支持自定义端点。
 
-**动作与 Pico 2 边界** 规则引擎、Jev 调用确认和浏览器串口协议位于 `apps/web/src/modules/vision/actions/`，不进入服务端业务数据。动作仅在 `live` 的显式共享捕获会话、观测新鲜、页面可见、未暂停/急停且未 `blocked` 时生成建议；每次动作需要新的单次人工确认，过期、源切换、隐藏或卸载立即解除武装。Pico 2 只实现上位机协议与模拟/显式串口传输：115200 波特率，协议版本 1，帧头 `MRV1` + 类型/序号/长度 + JSON 负载 + CRC32；`hello`/`welcome` 完成握手，`action` 使用会话、递增序号和一次性令牌，有效期最长 2 秒，仅允许白名单轻触按键/鼠标点击（30–200 ms），等待 `ack`/`nack`。超时、拒绝、NACK、断开或解除武装后不重试；仓库不包含 Pico 固件，不直接注入 HID，真实键鼠输出依赖外部设备固件接收协议帧，也不提供任何验证/安全挑战绕过。动作细节见 `docs/VISION_ACTIONS.md`。
+**动作与 Pico 2 边界** 规则引擎、Jev 调用确认和浏览器串口协议位于 `apps/web/src/modules/vision/actions/`，不进入服务端业务数据。「识别与联动」页的建议每次需要单独人工确认。「自动化工厂」页使用独立的限时授权。两页都只允许在用户显式共享、页面可见、观测新鲜且未触发人工接管时发送。Pico 2 上位机协议使用 115200 波特率、版本 1、帧头 `MRV1`、类型、序号、长度、JSON 负载和 CRC32。`hello`/`welcome` 完成握手，`action` 使用会话、递增序号和一次性令牌，有效期最长 2 秒，仅允许白名单轻触按键或鼠标点击（30–200 ms），等待 `ack`/`nack`。超时、拒绝、NACK、断开或解除武装后不重试。仓库不包含 Pico 固件，不直接注入 HID，真实键鼠输出依赖外部设备固件。操作说明见 [VISION_ACTIONS.md](VISION_ACTIONS.md)。
+
+### 自动化工厂的设计与实现
+
+工厂位于 `apps/web/src/modules/vision/factory/`。以一次有明确目标和结束条件的流程为执行单位。当前两种适配都可以通过一系列短动作和新画面确认完成。采用显式状态机，保持每次动作的依据、上限和复核条件可测试。配置只允许绑定类别和受限参数，无法下发任意脚本。
+
+| 设计选择 | 理由与代价 |
+| --- | --- |
+| 复用识别会话，在本机前端执行 | 复用画面授权、同帧 OCR、模型后端和 Web Serial。页面退出即停，不支持后台任务。服务端不增加键鼠控制接口。 |
+| 应用适配器给出下一步及其复核方法 | 通用应用检查页面变化，DNF 需要处理脚底位置、距离和技能状态。每一步用新画面重新决策，延时和动作序列由实际识别速度决定。 |
+| 设备 ACK 和画面复核分别记录 | ACK 表示设备接收。结果判定仍可能受误检、敌人移动、镜头和 HUD 改变影响。无法确认时停止，交给人决定是否再次启动。 |
+| 限时授权且最多一个动作在途 | 覆盖单次响应和短流程，避免积压旧画面对应的动作。需要长流程时先明确新的终止条件、画面证据和设备能力。 |
+
+**数据流**
+
+```text
+项目类别与工作流设置 → compile → Program
+                                   ↓
+RecognitionPanel → 同帧观测 → FactoryRun → Adapter.decide(view)
+                                   ↓ 连续命中，检查本轮授权
+                            FactoryDriver → SerialProtocolSession → 内存通道或 Web Serial
+                                   ↓ 设备 ACK
+后续采集的新画面 → Step.verify(view) → 重新判断、完成或停止
+```
+
+1. `program.ts` 按项目类别名绑定角色并校验冲突、白名单、阈值和范围。项目和适配器分别保存设置。模型、来源、项目版本、分辨率或已确认场景变化会终止当前会话。
+2. `workflow.ts` 定义 `Adapter`、`View`、`Decision` 与 `Step`。每个完整观测先检查人工接管与框的合法性。适配器只能返回等待、停止，或带动作、参考检测框和后续复核函数的一步。通用模板和 `dnf.ts` 共用该契约。检测器快照和历史技能摘要不与其他帧的文字拼接。
+3. `run.ts` 负责 `connecting → ready → watch → sending → verify`。授权后从新帧累计连续命中，要求动作签名和目标位置稳定。移动复核成功后返回 `watch`，最终目标复核成功进入 `complete`。超时、预算耗尽、失去共享、设备异常或急停进入 `stopped`。终态释放串口并忽略迟到结果，不能原地重新授权。模拟和实机共用同一套流程，模拟路径始终自行创建内存设备。
+4. `useFactoryRun.ts` 将连接和浏览器生命周期绑定。`RecognitionPanel` 只挂载一个动作消费者。发送前检查活动视频轨道和页面可见性。无法读取独立目标机的前台窗口身份、实际按键映射或指针位置，授权时由操作者核对。
+
+**DNF 的跨帧状态**
+
+- `Program.inspect` 只做单帧预判。每次 `openStream()` 建立独立的跟踪状态，预览、握手期间与本轮执行不会共享历史。授权时清空原目标，忽略授权前采集但延迟返回的画面。运行时面板显示执行器实际使用的判断。仅当证据帧号和检测对象都与同步画面一致时，才在原图上叠加编号与朝向。
+- `tracking.ts` 对最多 48 个敌人执行带未匹配选项的最小费用一对一分配。用采集间隔和速度预测脚底位置，按位置误差、框尺寸变化、运动反向和丢帧次数计算代价。重叠或候选匹配代价难以区分时，最多保留两帧和 2 秒的历史，预测位置不参与动作。编号只在当前观察器中有效。该方法只使用检测框，没有物体外观特征或跨场景身份识别。
+- `combat.ts` 维护锁定编号。优先选择当前能释放技能的敌人，之后依次考虑射程、纵向对齐和距离。单独的朝向标记必须落在自己的框内，也可由互斥的左、右全身框直接提供角色位置与朝向。水平位移只产生展示提示。
+- `skills.ts` 解析每个启用技能的图标状态。同一检测框不能分配给多个技能。`dnf.ts` 按可直接释放、需转身、需移动分组，组内遵循用户排序。稳定命中包含目标编号、技能键、定向技能目标侧和图标位置。移动和转身必须在后续观测中复核同一目标，释放后允许敌人消失，仍须核对已发技能的同槽冷却。配置与限制见[单房间练习说明](VISION_ACTIONS.md#dnf-单房间练习)。
+
+**多步状态机**
+
+1. `flow.ts` 将编辑器中的步骤编译为只允许前向边的有向无环图。顺序边在执行时取列表下一项，显式边指向稳定 ID。按列表顺序一次遍历校验可达性、最长路径、类别和技能引用，汇总可达动作并按协议签名去重。只含观察且没有动作的图不能启动。编译快照与编辑器草稿分离。
+2. `FactoryRun` 分别记录当前步骤、已通过步骤和设备阶段。等待及分支要求连续帧给出同一出口。切换步骤会清空连续命中、重置步骤计时并排除进入前采集的帧。技能内部的移动和转身只消耗动作额度，复核后仍留在原步骤。最终释放或通用响应的复核成功才沿出边推进。超时、设备错误或人工接管直接停止，不沿业务分支继续。
+3. 观察步骤在同一执行轮内维持跟踪，但不提前锁定新目标。指定技能使用自己的射程和朝向决定首次选敌，第一次动作后绑定目标编号。流程中的新目标不得继承余下的连招。所有步骤和分支共用同一授权、总时限和串口。
+4. `FlowEditor.tsx` 负责编辑和展示执行路径。`flowRehearsal.ts` 构造合成类别框和图标状态，使用独立时钟和内存通道测试所选路线。演练选择不会进入编译快照或设备会话。操作说明见[流程编排](VISION_ACTIONS.md#流程编排)。
+
+**运行记录与离线回归**
+
+- `factory/review/journal.ts` 从授权时刻开始记录原始采集时间和结果到达时间的相对偏移。帧只取通过检查的同帧观测。事件分别记录尝试、应答、复核、跳转和结束。发送帧的编号独立保存，迟到回执不会归在最新的识别帧上。临时图像必须同时匹配帧号和时间，超过图片预算时优先保留最近原帧。超过观测上限的轨迹只供查看。
+- `archive.ts` 在 IndexedDB 中按工作区、项目、适配器和记录编号隔离手动归档。数量和图片配额在同一读写事务里检查。安全接管清除本轮暂存图片。重识别发现验证或登录时，已保存的记录标记为受限，读取时移除图片，用户可删除原归档。
+- `regression.ts` 使用独立虚拟时钟、新跟踪器、内存串口和即时模拟回执重算固定输入。比较时按名称对齐模型类别，按同帧检测框比较跨轮目标，保留首次分歧与变化帧。模型复跑单独统计同类框重叠变化。未保留全部图片时不计算模型对比。停止原因、时间与硬件动作的因果关系无法由模拟复原。
+- `sample.ts` 仅在用户明确触发时通过现有接口新增待审图片，保持原录制分组。写入预测框使用新增图片返回的版本号。若第二次写入失败，图片仍留待复核，不修改其他样本。使用步骤见[运行记录与回归](VISION_ACTIONS.md#运行记录与回归)。
+
+**驱动与坐标**
+
+- `factory/driver.ts` 定义 `FactoryDriver` 的连接、健康检查、动作与关闭接口。当前两种运行模式复用相同的串口会话。模拟模式强制使用内存设备。工厂只保留设备标识、固件、能力、心跳序号和回执计时，不记录握手随机数和令牌。对声明状态能力的设备，检查心跳新鲜度。串口读流关闭、读写错误、忙碌或故障均解除授权。
+- `factory/calibration.ts` 把采集画面的归一化检测框映射到目标窗口内的物理像素，再换算为 0–32767 的绝对坐标。编译只冻结映射参数，实际坐标来自连续命中的唯一目标。单步和流程共用同一映射。定位只向声明 `pointClick` 的设备发独立 `point` 帧，定位与点击合计消耗一次额度。不支持时不降级为原地点击。普通规则的动作类型及校验仍只包含单键和原地点击。
+- `actions/session.ts` 统一约束写入和应答的超时与取消。设备接收与后续视觉复核分别计数。主机不能获知真实 HID 落点、目标机焦点或窗口是否移动。固件协议和标定示例见[定位点击与设备状态扩展](VISION_ACTIONS.md#定位点击与设备状态扩展)。
+
+**扩展应用** 界面切换可以直接配置通用模板和流程节点。需要新的空间关系或应用判断时，实现 `Adapter` 并在 `program.ts` 注册，配置角色、可授权动作、决策和复核方法。若需要新参数，在设置校验、编辑器和授权清单一起补齐。测试至少覆盖稳定命中、条件消失、设备拒绝、画面未改变、场景变化和安全停机。扩展底层键鼠能力时先定义并验证固件协议与上位机白名单，适配器不直接调用设备。
 
 **Windows 环境初始化与包启动器** 放在 `scripts/vision/`：`setup-env.ps1` 由用户显式运行，在 `-EnvDir` 创建标准 venv 并只向该目录安装 Python 3.12、`torch==2.9.1`、`torchvision==0.24.1`、`ultralytics==8.4.267`、`rapidocr-onnxruntime==1.4.4` 及 `tools/vision/requirements.txt`；`cpu` 与 `cuda128` 分别使用 PyTorch 官方 wheel 索引。环境内写入身份标记 `.meridian-vision-env.json`，已有环境只校验 Python、包版本、解释器前缀和加速器，不覆盖或修复，非本脚本创建的非空目录直接拒绝；不使用全局 pip、pip 缓存、注册表或 PATH 修改，也不下载模型。`launch-vision.cmd` 由 A 复制到含 `server` 或 `portable` 的独立 Windows 包根作为 `启动视觉训练.cmd`，识别 portable 桌面 EXE、仅 server 的 `meridian-server.exe --host 127.0.0.1` 及双目标时优先桌面；仅 installer 包不生成根启动器，对源脚本目录运行时会识别 `*-setup.exe` 并提示先安装。运行时原样接受已有的绝对 `MERIDIAN_VISION_PYTHON`，否则仅当 `%LOCALAPPDATA%\MeridianVision\runtime` 同时有 `.meridian-vision-env.json` 与 `Scripts\python.exe` 时启用，否则以纯标注模式启动并给出显式初始化指引，绝不自动安装或下载。只有位于 `...\scripts\vision` 且文件名为 `launch-vision.cmd` 时会回退两级寻找包根；`start-meridian.ps1` 仍只接受用户显式给出的新版 Meridian 可执行文件或目录，仅为子进程设置 `MERIDIAN_VISION_PYTHON`，不发现或运行其他已安装实例；`-DryRun` 只打印方案。

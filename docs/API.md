@@ -1,5 +1,7 @@
 # Meridian HTTP API
 
+[桌面邮箱](MAIL.md)仅通过本机 Tauri 命令访问。HTTP API、通用事件流和局域网配对均不提供邮箱账号、内容或收发权限。
+
 所有 JSON 字段在 HTTP 层使用 **camelCase**。除 `GET /api/health` 与静态前端外，当服务设置 `--token` 时其余 API 需要（桌面端局域网共享服务按已授权设备令牌动态校验，一设备一令牌，设备/令牌/最近使用时间保存在 SQLite `share_devices` 表，见「授权设备」）：
 
 - `Authorization: Bearer <token>`
@@ -433,6 +435,32 @@ SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知�
 这些接口不触发转码，也不存储跨端进度；播放器通过 `GET /api/files/raw` 读取原片，收藏、历史和续播记录保存在当前客户端。既有的 `GET /api/media/info`、`GET /api/files/raw` 与 Android TV API 保持原行为。
 
 ## 书架
+
+### 在线书源
+
+沿用工作区请求头及鉴权。主机本地管理规则。已配对设备仅能看到已启用的书源，不能获取或编辑原始规则。阅读权限可检索和试读，收藏、追更、下载到主机需写入权限，清除缓存还需删除权限。
+
+| 方法与路径 | 请求与结果 |
+| --- | --- |
+| GET /api/books/sources | 书源摘要、启用状态、版本、兼容性问题、收藏数 |
+| POST /api/books/sources/import | 请求体是原始文件字节。默认仅检查，`?commit=true` 才保存，返回 entries、saved、unchanged、skipped |
+| POST /api/books/sources/remote | `{path}` 获取 HTTPS 规则文件并解包，仅返回 JSON，不保存 |
+| POST /api/books/sources/suggest | `{path}` 从公开目录页和首章生成候选规则，不保存 |
+| GET /api/books/sources/{id} | 原始 JSON，`?previous=true` 查看上一版 |
+| PATCH /api/books/sources/{id} | `{enabled,revision}` 使用当前版本启停，规则检查失败时不能启用 |
+| DELETE /api/books/sources/{id} | 删除未关联收藏的规则 |
+| POST /api/books/sources/{id}/search | `{q,page}` 检索书名或识别同源详情链接，页码从 1 开始 |
+| POST /api/books/sources/{id}/preview | 传入一条搜索结果，返回预览令牌、元数据、章节数量、目录摘要、可选文件与已有收藏 ID |
+| POST /api/books/excerpt/{token} | 试读首章，不创建收藏 |
+| POST /api/books/collect | `{token,groupId?,file?}` 收藏文本或导入选中的文件，file 为零基下标。令牌最长有效 10 分钟，过期请重做预览 |
+| POST /api/books/{id}/refresh | 重新检索目录，返回追加章数。原有章节链接不一致时返回 409 |
+| POST /api/books/{id}/follow | JSON 布尔值，切换自动追更 |
+| POST /api/books/{id}/cache 或 /pause | 开始、继续或暂停主机下载，进度见书目的 online 字段 |
+| DELETE /api/books/{id}/cache | 清除所有本书缓存，先暂停下载 |
+
+书架列表可选 `scope=web|following|updates|downloads`。在线书籍复用章节、书签和进度接口。全书已缓存时 original 返回顺序输出的 UTF-8 TXT，未完成返回 409。主机更改书源发送 `book-sources` 事件，下载、追更及进度变化发送 `books` 事件。
+
+### 书架与本地导入
 
 启用 `books` 模块时注册以下接口。沿用 Bearer 鉴权。所有写入携带 `X-Meridian-Workspace`，设备需写权限，DELETE 另需删除权限。原件下载同样使用请求头认证。书籍 ID 为 UUID，分组 ID 为正整数。写入成功后发布 `books` 变更事件（书签由阅读器单独刷新）。
 
