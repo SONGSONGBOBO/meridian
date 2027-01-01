@@ -11,7 +11,9 @@ thread_local! {
     static STARTUP_MAIN_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "vision-standalone"))]
+const DIALOG_TITLE: &str = "Meridian Vision 无法启动";
+#[cfg(all(windows, not(feature = "vision-standalone")))]
 const DIALOG_TITLE: &str = "Meridian 无法启动";
 const MAX_LOG_BYTES: u64 = 64 * 1024;
 
@@ -145,16 +147,30 @@ fn failure_body(kind: FailureKind, code: &str) -> String {
 }
 
 fn log_path() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        Some(super::development_dir().join("meridian-startup.log"))
+    }
+    #[cfg(not(debug_assertions))]
+    release_log_path()
+}
+
+#[cfg(not(debug_assertions))]
+fn release_log_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("MERIDIAN_STARTUP_LOG").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(path));
     }
     #[cfg(windows)]
     {
+        #[cfg(feature = "vision-standalone")]
+        const APP_DIR: &str = "com.meridian.vision";
+        #[cfg(not(feature = "vision-standalone"))]
+        const APP_DIR: &str = "com.meridian.workbench";
         std::env::var_os("LOCALAPPDATA")
             .filter(|value| !value.is_empty())
             .map(|base| {
                 PathBuf::from(base)
-                    .join("com.meridian.workbench")
+                    .join(APP_DIR)
                     .join("meridian-startup.log")
             })
     }
