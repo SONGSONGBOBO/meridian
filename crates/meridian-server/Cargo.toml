@@ -20,6 +20,10 @@ library = ["meridian-core/library"]
 clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
 videos = ["meridian-core/videos"]
+vision = ["dep:zip", "dep:sha2", "dep:base64", "dep:tempfile", "meridian-core/vision"]
+vision-standalone = ["vision"]
+vision-onnx = ["vision", "dep:ort", "dep:image", "dep:unicode-normalization", "dep:libloading"]
+vision-burn = ["vision"]
 everything = ["meridian-core/everything"]
 
 [dependencies]
@@ -45,6 +49,14 @@ uuid.workspace = true
 url.workspace = true
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+sha2 = { workspace = true, optional = true }
+base64 = { version = "0.22", optional = true }
+tempfile = { version = "3", optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "api-24", "load-dynamic", "ndarray", "cuda", "directml"], optional = true }
+unicode-normalization = { workspace = true, optional = true }
+libloading = { version = "0.9", optional = true }
 
 [target.'cfg(target_os="macos")'.dependencies]
 libc = "0.2"

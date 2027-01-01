@@ -12,6 +12,7 @@ library = ["dep:reqwest", "dep:notify"]
 clipboard = []
 books = ["dep:encoding_rs", "dep:quick-xml", "dep:regex", "dep:percent-encoding", "dep:zip"]
 videos = ["library"]
+vision = []
 everything = []
 
 [build-dependencies]

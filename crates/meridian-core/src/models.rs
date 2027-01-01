@@ -231,6 +231,8 @@ pub struct SystemInfo {
     /// paths; set by the HTTP layer from the peer address.
     #[serde(default)]
     pub local_access: bool,
+    #[serde(default)]
+    pub vision_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerMeta>,
 }

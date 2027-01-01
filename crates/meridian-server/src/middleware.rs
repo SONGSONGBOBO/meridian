@@ -72,6 +72,10 @@ fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) ->
     if path.starts_with("/api/clipboard") {
         return permissions.clipboard;
     }
+    if path == "/api/vision" || path.starts_with("/api/vision/") {
+        return matches!(*method, Method::GET | Method::HEAD)
+            || (permissions.write && (*method != Method::DELETE || permissions.delete));
+    }
     if matches!(*method, Method::GET | Method::HEAD) {
         return true;
     }
@@ -99,6 +103,32 @@ fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) ->
     false
 }
 
+fn vision_requires_workspace(path: &str, method: &Method) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    path == "/api/vision" || path.starts_with("/api/vision/")
+}
+
+fn workspace_header_matches(req: &Request, workspace_id: &str) -> bool {
+    req.headers()
+        .get("x-meridian-workspace")
+        .and_then(|value| value.to_str().ok())
+        == Some(workspace_id)
+}
+
+fn workspace_changed() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "code": "workspace_changed",
+            "message": "工作区已变更，请刷新页面后重新确认操作",
+            "details": null
+        })),
+    )
+        .into_response()
+}
+
 /// Run *after* authentication. The client pins this ID when opening the UI.
 /// Rebinding the same LAN port to a different root invalidates old dialogs.
 pub(crate) async fn workspace_precondition(
@@ -117,6 +147,7 @@ pub(crate) async fn workspace_precondition(
         || path == "/api/search/index"
         || path.starts_with("/api/downloads/duplicates/")
         || path == "/api/downloads/start"
+        || vision_requires_workspace(path, req.method())
         || (path.starts_with("/api/downloads/")
             && (path.ends_with("/retry")
                 || path.contains("/control/")
@@ -125,13 +156,23 @@ pub(crate) async fn workspace_precondition(
                 || path.ends_with("/cancel")));
     if changes_disk
         && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
-        && req
-            .headers()
-            .get("x-meridian-workspace")
-            .and_then(|h| h.to_str().ok())
-            != Some(service.workspace_id())
+        && !workspace_header_matches(&req, service.workspace_id())
     {
-        return (StatusCode::CONFLICT,Json(json!({"code":"workspace_changed","message":"工作区已变更，请刷新页面后重新确认操作","details":null}))).into_response();
+        return workspace_changed();
+    }
+    next.run(req).await
+}
+
+#[cfg(feature = "vision-standalone")]
+pub(crate) async fn standalone_workspace_precondition(
+    State(workspace_id): State<String>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if vision_requires_workspace(req.uri().path(), req.method())
+        && !workspace_header_matches(&req, &workspace_id)
+    {
+        return workspace_changed();
     }
     next.run(req).await
 }
@@ -167,6 +208,8 @@ pub(crate) async fn require_token(
                     | "/api/search/index"
                     | "/api/search/index/cover-cache"
             )
+            || path == "/api/vision"
+            || path.starts_with("/api/vision/")
             || (path == "/api/settings" && req.method() == Method::PATCH));
     if local_only {
         return forbidden();

@@ -8,6 +8,10 @@ pub mod groups;
 pub mod http;
 mod middleware;
 mod routes;
+#[cfg(feature = "vision-standalone")]
+pub mod standalone;
+#[cfg(feature = "vision")]
+mod vision;
 
 use anyhow::Context;
 use meridian_core::models::AccessScope;
@@ -19,6 +23,17 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
+
+/// Cargo debug binaries must never default to an installed application's profile.
+#[cfg(debug_assertions)]
+pub fn development_dir(component: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("server crate lives in crates/meridian-server")
+        .join(".dev")
+        .join(component)
+}
 
 /// Options for an HTTP server instance.
 #[derive(Clone, Debug)]

@@ -224,6 +224,16 @@ impl AppService {
         &self.inner.root
     }
 
+    /// Private application data root, guaranteed to be outside the shared root.
+    pub fn data_dir(&self) -> &Path {
+        &self.inner.config.data_dir
+    }
+
+    /// Shared cancellation token for stopping background work on shutdown.
+    pub fn vision_shutdown(&self) -> CancellationToken {
+        self.inner.shutdown.clone()
+    }
+
     #[cfg(feature = "downloads")]
     pub(crate) fn yt_dlp(&self) -> Option<PathBuf> {
         self.inner

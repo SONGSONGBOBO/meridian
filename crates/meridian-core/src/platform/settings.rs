@@ -381,6 +381,7 @@ impl AppService {
             default_download_dir: settings.default_download_dir,
             remote_roots: settings.remote_roots,
             local_access: false,
+            vision_enabled: cfg!(feature = "vision"),
             tools: self
                 .inner
                 .tool_info

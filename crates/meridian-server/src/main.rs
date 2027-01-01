@@ -1,9 +1,25 @@
 use clap::Parser;
+#[cfg(not(feature = "vision-standalone"))]
 use meridian_core::config::CoreConfig;
+#[cfg(not(feature = "vision-standalone"))]
 use meridian_core::AppService;
+#[cfg(feature = "vision-standalone")]
+use meridian_server::standalone;
+#[cfg(not(feature = "vision-standalone"))]
 use meridian_server::{spawn_server, ServerOptions};
 use std::path::PathBuf;
 
+const DEFAULT_PORT: u16 = if cfg!(debug_assertions) { 19001 } else { 9001 };
+
+#[cfg(not(feature = "vision-standalone"))]
+fn default_root() -> PathBuf {
+    #[cfg(debug_assertions)]
+    return meridian_server::development_dir("server").join("share");
+    #[cfg(not(debug_assertions))]
+    PathBuf::from(".")
+}
+
+#[cfg(not(feature = "vision-standalone"))]
 #[derive(Parser, Debug)]
 #[command(
     name = "meridian-server",
@@ -12,17 +28,21 @@ use std::path::PathBuf;
 )]
 struct Args {
     /// Directory exposed by the file browser (all access is confined to it).
-    #[arg(long, env = "MERIDIAN_ROOT", default_value = ".")]
+    #[arg(long, default_value_os_t = default_root())]
+    #[cfg_attr(not(debug_assertions), arg(env = "MERIDIAN_ROOT"))]
     root: PathBuf,
     /// Defaults to LAN when an access token is provided, otherwise loopback.
-    #[arg(long, env = "MERIDIAN_HOST")]
+    #[arg(long)]
+    #[cfg_attr(not(debug_assertions), arg(env = "MERIDIAN_HOST"))]
     host: Option<String>,
     /// TCP port (0 asks the OS for a free port).
-    #[arg(long, env = "MERIDIAN_PORT", default_value_t = 9001)]
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    #[cfg_attr(not(debug_assertions), arg(env = "MERIDIAN_PORT"))]
     port: u16,
     /// Private data directory for SQLite and runtime state. Must be outside the shared root.
     /// Defaults to the current user's application-data directory.
-    #[arg(long, env = "MERIDIAN_DATA_DIR")]
+    #[arg(long)]
+    #[cfg_attr(not(debug_assertions), arg(env = "MERIDIAN_DATA_DIR"))]
     data_dir: Option<PathBuf>,
     /// Optional access token. Required as `Authorization: Bearer` or `?token=` on API/media requests.
     #[arg(long, env = "MERIDIAN_TOKEN")]
@@ -44,10 +64,12 @@ struct Args {
     ffprobe: Option<PathBuf>,
     #[cfg(any(feature = "downloads", feature = "library"))]
     /// Optional legacy lan-files SQLite database to import once before serving.
-    #[arg(long, env = "MERIDIAN_LEGACY_DB")]
+    #[arg(long)]
+    #[cfg_attr(not(debug_assertions), arg(env = "MERIDIAN_LEGACY_DB"))]
     legacy_db: Option<PathBuf>,
 }
 
+#[cfg(not(feature = "vision-standalone"))]
 fn default_host(authenticated: bool) -> &'static str {
     if authenticated {
         "0.0.0.0"
@@ -66,6 +88,12 @@ fn init_tracing() {
         .try_init();
 }
 
+#[cfg(all(debug_assertions, not(feature = "vision-standalone")))]
+fn default_data_dir() -> PathBuf {
+    meridian_server::development_dir("server").join("data")
+}
+
+#[cfg(all(not(debug_assertions), not(feature = "vision-standalone")))]
 fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -84,6 +112,7 @@ fn default_data_dir() -> PathBuf {
     std::env::temp_dir().join("meridian-data")
 }
 
+#[cfg(not(feature = "vision-standalone"))]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -109,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
         let disable_legacy_import = std::env::var("MERIDIAN_DISABLE_LEGACY_IMPORT")
             .map(|value| !value.trim().is_empty() && value.trim() != "0")
             .unwrap_or(false);
-        config.auto_import_legacy = !disable_legacy_import;
+        config.auto_import_legacy = !cfg!(debug_assertions) && !disable_legacy_import;
     }
 
     let service = AppService::new(config).await?;
@@ -123,7 +152,7 @@ async fn main() -> anyhow::Result<()> {
     let token = args.token.filter(|t| !t.trim().is_empty());
     let host = args
         .host
-        .unwrap_or_else(|| default_host(token.is_some()).to_owned());
+        .unwrap_or_else(|| default_host(token.is_some() && !cfg!(debug_assertions)).to_owned());
     let handle = spawn_server(
         service.clone(),
         ServerOptions {
@@ -171,7 +200,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "downloads")]
+#[cfg(all(feature = "downloads", not(feature = "vision-standalone")))]
 fn tool_label(tool: &meridian_core::models::ToolInfo) -> String {
     if tool.available {
         tool.version.clone().unwrap_or_else(|| "就绪".to_string())
@@ -180,11 +209,106 @@ fn tool_label(tool: &meridian_core::models::ToolInfo) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "vision-standalone")))]
 mod tests {
     #[test]
     fn unauthenticated_cli_stays_local() {
         assert_eq!(super::default_host(false), "127.0.0.1");
         assert_eq!(super::default_host(true), "0.0.0.0");
+    }
+}
+
+#[cfg(feature = "vision-standalone")]
+#[derive(Parser, Debug)]
+#[command(
+    name = "meridian-server",
+    version,
+    about = "Meridian Vision — 本机视觉标注与训练"
+)]
+struct Args {
+    /// Loopback host; non-loopback addresses are rejected.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// TCP port (0 asks the OS for a free port).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Isolated Vision data directory.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    /// Optional access token.
+    #[arg(long, env = "MERIDIAN_TOKEN")]
+    token: Option<String>,
+    /// Extra exact CORS origins for embedded/dev WebViews. Repeat the flag for several origins.
+    #[arg(long = "cors-origin", env = "MERIDIAN_CORS_ORIGIN")]
+    cors_origins: Vec<String>,
+}
+
+#[cfg(feature = "vision-standalone")]
+fn is_loopback_host(host: &str) -> bool {
+    let normalized = host.trim().trim_start_matches('[').trim_end_matches(']');
+    normalized.eq_ignore_ascii_case("localhost")
+        || normalized
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(feature = "vision-standalone")]
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    init_tracing();
+    let args = Args::parse();
+    if !is_loopback_host(&args.host) {
+        anyhow::bail!("Meridian Vision 仅支持本机回环地址，拒绝绑定 {}", args.host);
+    }
+    let data_dir = args.data_dir.unwrap_or_else(|| {
+        #[cfg(debug_assertions)]
+        return meridian_server::development_dir("vision-server").join("data");
+        #[cfg(not(debug_assertions))]
+        standalone::default_data_dir()
+    });
+    let token = args.token.filter(|value| !value.trim().is_empty());
+    let token_enabled = token.is_some();
+    let mut cors_origins = vec![
+        "http://localhost:1420".to_string(),
+        "http://127.0.0.1:1420".to_string(),
+    ];
+    cors_origins.extend(args.cors_origins);
+    let server = standalone::spawn(data_dir.clone(), args.port, token, cors_origins).await?;
+
+    println!();
+    println!("  Meridian Vision");
+    println!("  ────────────────────────────────────────────────");
+    println!("  数据目录   {}", data_dir.display());
+    println!("  本机访问   {}", server.base_url);
+    if token_enabled {
+        println!("  访问令牌   已启用（请在界面输入令牌）");
+    } else {
+        println!("  访问令牌   未启用（仅本机回环可访问）");
+    }
+    println!("  按 Ctrl+C 停止服务");
+    println!();
+    {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+    }
+
+    tokio::signal::ctrl_c().await?;
+    server.shutdown().await;
+    Ok(())
+}
+
+#[cfg(all(test, feature = "vision-standalone"))]
+mod standalone_cli_tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_hosts_are_accepted() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(!is_loopback_host("0.0.0.0"));
+        assert!(!is_loopback_host("192.168.1.20"));
+        assert!(!is_loopback_host("example.com"));
     }
 }

@@ -36,12 +36,21 @@ pub struct AppState {
     pub service: AppService,
     pub(crate) auth: AuthState,
     pub(crate) meta: ServerMeta,
+    #[cfg(feature = "vision")]
+    pub(crate) vision: crate::vision::Vision,
+}
+
+#[cfg(feature = "vision")]
+impl axum::extract::FromRef<AppState> for crate::vision::VisionState {
+    fn from_ref(state: &AppState) -> Self {
+        crate::vision::VisionState::new(state.vision.clone(), state.service.vision_shutdown())
+    }
 }
 
 /// Compress static assets and JSON responses only. SSE (`text/event-stream`),
 /// range/partial responses, media streams, already-encoded bodies and errors
 /// are left untouched.
-fn should_compress(
+pub(crate) fn should_compress(
     status: StatusCode,
     _version: Version,
     headers: &HeaderMap,
@@ -90,6 +99,8 @@ pub fn build_router(
     meta: ServerMeta,
     cors_origins: Vec<String>,
 ) -> Router {
+    #[cfg(feature = "vision")]
+    let vision = crate::vision::Vision::new(&service);
     let state = AppState {
         service,
         auth: AuthState {
@@ -97,6 +108,8 @@ pub fn build_router(
             share_devices,
         },
         meta,
+        #[cfg(feature = "vision")]
+        vision,
     };
     let api = Router::new()
         .route("/api/health", get(system::health))
@@ -251,6 +264,8 @@ pub fn build_router(
             "/api/clipboard/{id}",
             patch(clipboard::update_clipboard_item).delete(clipboard::delete_clipboard_item),
         );
+    #[cfg(feature = "vision")]
+    let api = api.merge(crate::vision::router::<AppState>());
     let api = api
         .layer(middleware::from_fn_with_state(
             state.service.clone(),

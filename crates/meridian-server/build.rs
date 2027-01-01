@@ -1,29 +1,87 @@
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=MERIDIAN_VISION_PROFILE");
+    println!("cargo:rustc-check-cfg=cfg(vision_without_python)");
+    let profile = std::env::var("MERIDIAN_VISION_PROFILE").unwrap_or_default();
+    match profile.as_str() {
+        "label" | "inference" | "runtime" | "train-rust" => {
+            println!("cargo:rustc-cfg=vision_without_python");
+        }
+        "" | "legacy" | "train-python" | "full" => {}
+        _ => panic!("unknown MERIDIAN_VISION_PROFILE"),
+    }
+    if !profile.is_empty() && std::env::var_os("CARGO_FEATURE_VISION").is_some() {
+        let onnx = std::env::var_os("CARGO_FEATURE_VISION_ONNX").is_some();
+        let burn = std::env::var_os("CARGO_FEATURE_VISION_BURN").is_some();
+        assert_eq!(
+            onnx,
+            matches!(profile.as_str(), "inference" | "runtime" | "full"),
+            "Vision profile and ONNX features differ"
+        );
+        assert_eq!(
+            burn,
+            matches!(profile.as_str(), "train-rust" | "full"),
+            "Vision profile and Burn features differ"
+        );
+    }
     // The frontend is embedded into the server binary. Make a clean checkout
     // compilable before `pnpm build` has produced apps/web/dist.
     println!("cargo:rerun-if-env-changed=MERIDIAN_PACKAGE_FEATURES");
     let dist = if let Ok(selection) = std::env::var("MERIDIAN_PACKAGE_FEATURES") {
-        let mut features = vec!["files"];
-        for feature in ["downloads", "library", "clipboard", "books", "videos"] {
-            if std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_some() {
-                features.push(feature);
-            }
-        }
         let selected = selection.split(',').collect::<Vec<_>>();
-        let selected_everything = selected.contains(&"everything");
-        let compiled_everything = std::env::var_os("CARGO_FEATURE_EVERYTHING").is_some();
+        let selected_standalone = selected.len() == 1 && selected[0] == "vision";
+        let compiled_standalone = std::env::var_os("CARGO_FEATURE_VISION_STANDALONE").is_some();
         assert_eq!(
-            selected_everything, compiled_everything,
-            "Web and Rust backend features differ"
+            selected_standalone, compiled_standalone,
+            "Web and Rust standalone vision mode differs"
         );
-        let selected_ui = selected
-            .into_iter()
-            .filter(|feature| *feature != "everything")
-            .collect::<Vec<_>>();
-        assert_eq!(selected_ui, features, "Web and Rust features differ");
-        PathBuf::from("../../.scratch/package-web").join(features.join("-"))
+        if selected_standalone {
+            assert!(
+                std::env::var_os("CARGO_FEATURE_VISION").is_some(),
+                "Standalone vision requires the vision feature"
+            );
+            for feature in [
+                "downloads",
+                "library",
+                "clipboard",
+                "books",
+                "videos",
+                "everything",
+            ] {
+                assert!(
+                    std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_none(),
+                    "Standalone vision cannot include {feature}"
+                );
+            }
+            PathBuf::from("../../.scratch/package-web/vision")
+        } else {
+            let mut features = vec!["files"];
+            for feature in [
+                "downloads",
+                "library",
+                "clipboard",
+                "books",
+                "videos",
+                "vision",
+            ] {
+                if std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_some() {
+                    features.push(feature);
+                }
+            }
+            let selected_everything = selected.contains(&"everything");
+            let compiled_everything = std::env::var_os("CARGO_FEATURE_EVERYTHING").is_some();
+            assert_eq!(
+                selected_everything, compiled_everything,
+                "Web and Rust backend features differ"
+            );
+            let selected_ui = selected
+                .into_iter()
+                .filter(|feature| *feature != "everything")
+                .collect::<Vec<_>>();
+            assert_eq!(selected_ui, features, "Web and Rust features differ");
+            PathBuf::from("../../.scratch/package-web").join(features.join("-"))
+        }
     } else {
         PathBuf::from("../../apps/web/dist")
     };
