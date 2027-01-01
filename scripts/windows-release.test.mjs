@@ -201,9 +201,16 @@ test('release channels are stable and only a successful default Windows publish 
   assert.equal(managedRelease(releaseOptions([]), 'win32'), true);
 });
 
-test('a project junction is idempotent, never replaces a directory, and cannot alias a build', t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'meridian-link-'));
+// The release guards require a physical root. macOS /var and Windows 8.3
+// aliases in TEMP must not introduce another link into the fixture.
+function releaseFixture(t, prefix) {
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  return temp;
+}
+
+test('a project junction is idempotent, never replaces a directory, and cannot alias a build', t => {
+  const temp = releaseFixture(t, 'meridian-link-');
   const root = path.join(temp, 'project');
   const output = path.join(temp, 'releases', 'meridian', 'current', 'app');
   const alias = path.join(root, 'release');
@@ -250,8 +257,7 @@ test('Vision history matches only a lower stable version of the exact architectu
 
 test('Vision cleanup protects local data, damaged archives, and the previous release on failure',
   { skip: process.platform !== 'win32' }, t => {
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'meridian-history-'));
-    t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+    const temp = releaseFixture(t, 'meridian-history-');
     function fixture(version) {
       const name = 'Meridian-' + version + '-windows-x64-vision-runtime-portable';
       const dir = path.join(temp, 'release', 'vision', name);
