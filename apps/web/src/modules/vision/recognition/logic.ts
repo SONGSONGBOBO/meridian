@@ -502,7 +502,7 @@ export function displayCaptureSupport(input: {
     supported: true,
     secureContext: true,
     message:
-      '兼容性：需要用户点击后授权共享指定窗口；仅在桌面/Chromium 等支持 getDisplayMedia 的环境可用。请只选择你拥有或获授权的离线游戏测试画面。',
+      '兼容性：需要用户点击后授权共享指定窗口，仅在桌面/Chromium 等支持 getDisplayMedia 的环境可用。请只选择已授权的应用或离线游戏测试画面。',
   };
 }
 

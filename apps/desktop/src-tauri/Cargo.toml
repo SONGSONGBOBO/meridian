@@ -16,7 +16,7 @@ library = ["meridian-core/library", "meridian-server/library"]
 clipboard = ["meridian-core/clipboard", "meridian-server/clipboard"]
 books = ["meridian-core/books", "meridian-server/books"]
 videos = ["meridian-core/videos", "meridian-server/videos"]
-vision = ["meridian-core/vision", "meridian-server/vision"]
+vision = ["meridian-core/vision", "meridian-server/vision", "dep:windows-capture"]
 vision-standalone = ["vision", "meridian-server/vision-standalone"]
 vision-onnx = ["vision", "meridian-server/vision-onnx"]
 vision-burn = ["vision", "meridian-server/vision-burn"]
@@ -42,11 +42,14 @@ uuid.workspace = true
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-capture = { version = "=2.1.0", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
 ] }
 meridian-tasks = { path = "../../../crates/meridian-tasks" }
 

@@ -1055,6 +1055,18 @@ pub(super) fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_windows,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_choose_program,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_capture_start,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_capture_poll,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_capture_frame,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::vision_capture_stop,
             #[cfg(feature = "mail")]
             mail::mail_home,
             #[cfg(feature = "mail")]
@@ -1143,6 +1155,8 @@ pub(super) fn run() {
             startup::mark_startup_complete();
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::shutdown();
             if let Some(state) = app.try_state::<DesktopState>() {
                 #[cfg(feature = "mail")]
                 mail_jobs::shutdown(app);

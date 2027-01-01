@@ -5,6 +5,8 @@
 //! listener use separate tokens and access scopes.
 
 mod startup;
+#[cfg(all(windows, feature = "vision"))]
+mod vision_capture;
 #[cfg(feature = "vision-standalone")]
 mod vision_standalone;
 #[cfg(not(feature = "vision-standalone"))]

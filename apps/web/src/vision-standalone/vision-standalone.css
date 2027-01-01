@@ -134,6 +134,9 @@
 }
 
 .vision-standalone-main--ready .vision-page--train,
+.vision-standalone-main--ready .vision-page--capture,
+.vision-standalone-main--ready .vision-page--identity,
+.vision-standalone-main--ready .vision-page--factory,
 .vision-standalone-main--ready .vision-page--recognize {
   height: auto;
   min-height: 100%;

@@ -66,7 +66,21 @@ pub(super) fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Regular);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_runtime]);
+        .invoke_handler(tauri::generate_handler![
+            get_runtime,
+            #[cfg(windows)]
+            crate::vision_capture::vision_windows,
+            #[cfg(windows)]
+            crate::vision_capture::vision_choose_program,
+            #[cfg(windows)]
+            crate::vision_capture::vision_capture_start,
+            #[cfg(windows)]
+            crate::vision_capture::vision_capture_poll,
+            #[cfg(windows)]
+            crate::vision_capture::vision_capture_frame,
+            #[cfg(windows)]
+            crate::vision_capture::vision_capture_stop,
+        ]);
     let app = match builder.build(super::desktop_context()) {
         Ok(app) => app,
         Err(error) => {
@@ -79,6 +93,8 @@ pub(super) fn run() {
             super::startup::mark_startup_complete();
         }
         if matches!(event, tauri::RunEvent::Exit) {
+            #[cfg(windows)]
+            crate::vision_capture::shutdown();
             if let Some(state) = app.try_state::<VisionState>() {
                 let server = state
                     .server
