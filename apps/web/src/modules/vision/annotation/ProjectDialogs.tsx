@@ -22,6 +22,18 @@ interface CreateProjectDialogProps {
   onCreated: (project: Project) => void;
 }
 
+const classTemplates = [
+  { label: '通用视觉', classes: DEFAULT_VISION_CLASSES },
+  { label: 'DNF · 单房间练习', classes: [
+    ...DEFAULT_VISION_CLASSES, 'scene_dungeon', 'scene_result', 'facing_left', 'facing_right',
+  ] },
+  { label: 'DNF · 多角色通用', classes: [
+    'character', 'nameplate', 'enemy', 'skill_ready', 'skill_cooldown', 'verification_required',
+    'scene_dungeon', 'scene_result', 'facing_left', 'facing_right',
+  ] },
+  { label: '通用应用 · 目标响应', classes: ['target', 'result', 'verification_required'] },
+];
+
 export function CreateProjectDialog({
   open,
   onOpenChange,
@@ -111,6 +123,23 @@ export function CreateProjectDialog({
                   if (error) setError(null);
                 }}
               />
+            </label>
+            <label className="vision-field">
+              <span>类别模板</span>
+              <select
+                value={classTemplates.findIndex((template) => classesText === template.classes.join('\n'))}
+                disabled={submitting}
+                onChange={(event) => {
+                  setClassesText(classTemplates[Number(event.target.value)].classes.join('\n'));
+                  setError(null);
+                }}
+              >
+                <option value={-1} disabled>自定义</option>
+                {classTemplates.map((template, index) => (
+                  <option key={template.label} value={index}>{template.label}</option>
+                ))}
+              </select>
+              <small>选择模板会替换下面的初始类别，不附带训练权重。</small>
             </label>
             <label className="vision-field">
               <span>初始类别</span>

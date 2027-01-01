@@ -11,6 +11,9 @@ import {
   Cpu,
   Download,
   Eye,
+  Factory,
+  ContactRound,
+  Video,
   Image as ImageIcon,
   LoaderCircle,
   Plus,
@@ -19,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { errorMessage } from '../../lib/http';
+import { errorMessage, getPinnedWorkspace } from '../../lib/http';
 import { isStaleConflict, visionApi } from './api';
 import { normalizeBackends } from './backends';
 import type { AnnotationWorkspaceHandle } from './annotation/AnnotationWorkspace';
@@ -40,7 +43,7 @@ import type {
 } from './types';
 import './vision.css';
 
-type VisionTab = 'annotate' | 'train' | 'recognize';
+type VisionTab = 'annotate' | 'train' | 'recognize' | 'factory' | 'capture' | 'identity';
 
 const COMPILED_PROFILE = parseVisionProfile(
   typeof __VISION_PROFILE__ === 'string' ? __VISION_PROFILE__ : 'legacy',
@@ -51,15 +54,25 @@ const ENABLE_TRAIN = typeof __VISION_TRAIN__ === 'undefined' ? true : __VISION_T
 const ENABLE_RECOGNIZE =
   typeof __VISION_RECOGNIZE__ === 'undefined' ? true : __VISION_RECOGNIZE__;
 const TABS: { id: VisionTab; label: string; icon: typeof ImageIcon }[] = [
+  ...(ENABLE_ANNOTATE && ENABLE_RECOGNIZE
+    ? [{ id: 'capture' as const, label: '数据采集', icon: Video }] : []),
   ...(ENABLE_ANNOTATE
     ? [{ id: 'annotate' as const, label: '标注', icon: ImageIcon }]
     : []),
   ...(ENABLE_TRAIN ? [{ id: 'train' as const, label: '训练', icon: Cpu }] : []),
   ...(ENABLE_RECOGNIZE
-    ? [{ id: 'recognize' as const, label: '识别与联动', icon: Eye }]
+    ? [
+        { id: 'recognize' as const, label: '识别与联动', icon: Eye },
+        { id: 'identity' as const, label: '角色档案', icon: ContactRound },
+        { id: 'factory' as const, label: '自动化工厂', icon: Factory },
+      ]
     : []),
 ];
 const DEFAULT_TAB: VisionTab = ENABLE_ANNOTATE ? 'annotate' : 'recognize';
+const CapturePanel = ENABLE_ANNOTATE && ENABLE_RECOGNIZE
+  ? lazy(() => import('./capture/CapturePanel').then((m) => ({ default: m.CapturePanel }))) : null;
+const ProfilePanel = ENABLE_RECOGNIZE
+  ? lazy(() => import('./identity/ProfilePanel').then((m) => ({ default: m.ProfilePanel }))) : null;
 
 const AnnotationPanel = ENABLE_ANNOTATE
   ? lazy(() =>
@@ -396,7 +409,16 @@ export default function VisionPage() {
       async () => {
         setDeleting(true);
         try {
+          const workspace = getPinnedWorkspace();
           await visionApi.deleteProject(target.id, target.revision);
+          if (ENABLE_RECOGNIZE) {
+            void import('./identity/profiles').then(({ clearProfiles }) =>
+              clearProfiles(workspace, target.id),
+            ).catch(() => toast.warning('未能清理本机角色档案'));
+            void import('./factory/review/archive').then(({ removeProjectArchive }) =>
+              removeProjectArchive(workspace, target.id),
+            ).catch(() => toast.warning('项目已删除，未能清理这个浏览器中的运行记录'));
+          }
           const remaining = summaries.filter((item) => item.id !== target.id);
           setSummaries(remaining);
           setConflict(null);
@@ -675,6 +697,14 @@ export default function VisionPage() {
                 onManageProject={() => setSettingsOpen(true)}
               />
             </Suspense>
+          ) : tab === 'capture' && CapturePanel ? (
+            <Suspense fallback={<p role="status">正在打开采集工具…</p>}>
+              <CapturePanel key={project.id} {...panelProps} />
+            </Suspense>
+          ) : tab === 'identity' && ProfilePanel ? (
+            <Suspense fallback={<p role="status">正在打开角色档案…</p>}>
+              <ProfilePanel key={project.id} {...panelProps} />
+            </Suspense>
           ) : tab === 'train' && TrainingPanelComponent ? (
             <Suspense
               fallback={
@@ -686,7 +716,7 @@ export default function VisionPage() {
             >
               <TrainingPanelComponent key={`train-${project.id}`} {...panelProps} />
             </Suspense>
-          ) : tab === 'recognize' && RecognitionPanelComponent ? (
+          ) : (tab === 'recognize' || tab === 'factory') && RecognitionPanelComponent ? (
             <Suspense
               fallback={
                 <div className="vision-page-state" role="status">
@@ -695,7 +725,12 @@ export default function VisionPage() {
                 </div>
               }
             >
-              <RecognitionPanelComponent key={`recognition-${project.id}`} {...panelProps} />
+              <RecognitionPanelComponent
+                key={`${tab}-${project.id}`}
+                {...panelProps}
+                factory={tab === 'factory'}
+                suspended={createOpen || settingsOpen || deleteOpen || !!conflict || projectLoading}
+              />
             </Suspense>
           ) : null
         ) : (

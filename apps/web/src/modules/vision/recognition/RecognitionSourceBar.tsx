@@ -12,6 +12,7 @@ import type { Sample } from '../types';
 import type { CaptureSupport, RecognitionSource } from './logic';
 
 interface RecognitionSourceBarProps {
+  factory?: boolean;
   source: RecognitionSource;
   onSourceChange: (source: RecognitionSource) => void;
   samples: Sample[];
@@ -44,6 +45,7 @@ interface RecognitionSourceBarProps {
 }
 
 export function RecognitionSourceBar({
+  factory,
   source,
   onSourceChange,
   samples,
@@ -90,8 +92,8 @@ export function RecognitionSourceBar({
     <>
       <header className="vr-topbar">
         <div className="vr-title-block">
-          <h2>识别与联动</h2>
-          <p>画面只在本机预览与推理；默认不向外部发送数据。</p>
+          <h2>{factory ? '自动化工厂' : '识别与联动'}</h2>
+          <p>{factory ? '选择画面和模型，先模拟再授权设备。' : '画面只在本机预览与推理；默认不向外部发送数据。'}</p>
         </div>
         <div className="vr-source-tabs" role="group" aria-label="识别来源">
           {tabs.map(([value, label, icon]) => (
@@ -220,7 +222,7 @@ export function RecognitionSourceBar({
                   disabled={acquiring}
                 />
                 <span>
-                  我确认具有画面授权，仅用于本人拥有或获授权的离线游戏测试，不用于验证码或安全挑战。
+                  我确认具有画面授权，仅用于本人拥有或获授权的应用或离线游戏测试，不用于验证码或安全挑战。
                 </span>
               </label>
               {displayRunning ? (

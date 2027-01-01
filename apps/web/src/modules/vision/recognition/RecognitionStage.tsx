@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { Camera, Image as ImageIcon, LoaderCircle, MonitorUp, Video } from 'lucide-react';
 import type { Observation, Project } from '../types';
+import type { CombatFrame } from '../factory/combat';
+import type { Aim } from '../factory/calibration';
 import { labelEdges, overlayStyle, roiFromDrag, type NormalizedRoi, type RecognitionSource } from './logic';
 
 const CLASS_COLORS = [
@@ -16,6 +18,8 @@ const CLASS_COLORS = [
 
 interface RecognitionStageProps {
   project: Project;
+  combat?: CombatFrame | null;
+  aim?: Aim | null;
   source: RecognitionSource;
   imageUrl: string | null;
   imageLoading: boolean;
@@ -53,6 +57,8 @@ function colorForClass(classId: number): string {
 
 export function RecognitionStage({
   project,
+  combat,
+  aim,
   source,
   imageUrl,
   imageLoading,
@@ -355,12 +361,17 @@ export function RecognitionStage({
           aria-hidden={!roiEditing}
         >
           {visibleObservations?.detections.map((detection, index) => {
-            const label = project.classes[detection.classId] ?? `类别 ${detection.classId}`;
+            const track = combat?.tracks.find((item) => item.box === detection && item.state === 'visible');
+            const selected = !!track && track.id === combat?.target?.id;
+            const facing = combat?.player === detection && combat.facing.source === 'model' ? combat.facing.side : null;
+            const prefix = track ? (selected ? '锁定 ' : '') + '#' + track.id + ' ' :
+              facing === 'left' ? '← ' : facing === 'right' ? '→ ' : '';
+            const label = prefix + (project.classes[detection.classId] ?? `类别 ${detection.classId}`);
             const color = colorForClass(detection.classId);
             return (
               <div
                 key={`det-${index}`}
-                className="vr-box is-detection"
+                className={`vr-box is-detection${selected ? ' is-locked' : ''}`}
                 style={{ ...overlayStyle(detection), borderColor: color }}
               >
                 <span
@@ -386,6 +397,9 @@ export function RecognitionStage({
             </div>
           ))}
 
+          {visibleObservations && aim && !roiEditing && (
+            <i className="vf-crosshair" style={{ left: aim.center.x * 100 + '%', top: aim.center.y * 100 + '%' }} />
+          )}
           {shownRoi && (
             <div
               className={`vr-roi ${roiEditing ? 'is-draft' : ''}`}

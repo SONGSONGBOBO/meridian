@@ -29,6 +29,18 @@ const visionPanels = visionPanelsFor(visionProfile);
 
 const visionPanelModules = [
   {
+    panel: 'recognize',
+    source: './identity/ProfilePanel',
+    exportName: 'ProfilePanel',
+    virtualId: '\0meridian-vision-disabled-identity',
+  },
+  {
+    panel: visionPanels.includes('annotate') ? 'recognize' : 'annotate',
+    source: './capture/CapturePanel',
+    exportName: 'CapturePanel',
+    virtualId: '\0meridian-vision-disabled-capture',
+  },
+  {
     panel: 'annotate',
     source: './annotation/AnnotationWorkspace',
     exportName: 'AnnotationWorkspace',

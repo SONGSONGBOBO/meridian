@@ -175,12 +175,18 @@
 }
 
 .vision-page--train,
+.vision-page--capture,
+.vision-page--identity,
+.vision-page--factory,
 .vision-page--recognize {
   height: auto;
   min-height: calc(100dvh - 96px);
 }
 
 .vision-page--train .vision-content,
+.vision-page--capture .vision-content,
+.vision-page--identity .vision-content,
+.vision-page--factory .vision-content,
 .vision-page--recognize .vision-content {
   flex: 1 0 auto;
 }
@@ -2128,6 +2134,7 @@
 }
 
 .vision-field input,
+.vision-field select,
 .vision-field textarea,
 .vision-settings-append input {
   width: 100%;
@@ -2140,6 +2147,7 @@
 }
 
 .vision-field input,
+.vision-field select,
 .vision-settings-append input {
   height: 34px;
   padding: 0 9px;

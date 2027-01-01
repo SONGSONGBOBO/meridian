@@ -1,5 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionPanel } from '../actions/ActionPanel';
+import type { CombatFrame } from '../factory/combat';
+import type { Aim } from '../factory/calibration';
 import {
   normalizeBackends,
   planRecognitionWarmup,
@@ -23,8 +25,11 @@ import './recognition.css';
 // While reading text the fast detector updates the preview only. The rule
 // editor and protocol state need a render only for an actual evidence change.
 const EvidenceActions = memo(ActionPanel);
+const FactoryPanel = lazy(() => import('../factory/FactoryPanel'));
 
 export function RecognitionPanel({
+  factory = false,
+  suspended = false,
   project,
   selectedId,
   onSelect,
@@ -33,9 +38,11 @@ export function RecognitionPanel({
   backends,
   jevConfigured,
   onAnnotate,
-}: VisionPanelProps) {
+}: VisionPanelProps & { factory?: boolean; suspended?: boolean }) {
   const [workingProject, setWorkingProject] = useState<Project>(project);
   const [synchronized, setSynchronized] = useState(true);
+  const [combat, setCombat] = useState<CombatFrame | null>(null);
+  const [aim, setAim] = useState<Aim | null>(null);
   const workingRef = useRef(project);
   const onProjectRef = useRef(onProject);
   const resetSessionRef = useRef<(message?: string) => void>(() => {});
@@ -300,8 +307,9 @@ export function RecognitionPanel({
     session.acquiring;
 
   return (
-    <section className={`vr-root${session.phase === 'running' ? ' is-running' : ''}`} aria-label="识别与动作联动">
+    <section className={`vr-root${session.phase === 'running' ? ' is-running' : ''}`} aria-label={factory ? '自动化工厂' : '识别与动作联动'}>
       <RecognitionSourceBar
+        factory={factory}
         source={media.source}
         onSourceChange={changeSource}
         samples={workingProject.images}
@@ -376,10 +384,44 @@ export function RecognitionPanel({
         stats={session.stats}
       />
 
+      {factory && (
+        <Suspense fallback={<p className="vr-inline-hint">正在加载工作流…</p>}>
+          <FactoryPanel
+            project={workingProject}
+            inference={config.settings}
+            group={session.captureGroupRef.current}
+            onCommit={activeProfile === 'runtime' ? undefined : commitProject}
+            onAnnotate={activeProfile === 'runtime' ? undefined : jumpToAnnotation}
+            onCombat={setCombat}
+            onAim={setAim}
+            previewRef={session.previewRef}
+            sampleUrl={media.source === 'sample' ? media.imageUrl : null}
+            modelId={config.modelId}
+            context={JSON.stringify([
+              workingProject.revision, config.settings, media.source, media.videoUrl,
+              media.sampleId, session.captureGroupRef.current, stageDimensions, session.scene,
+            ])}
+            input={{
+              dimensions: stageDimensions,
+              image: session.lastFrameRef.current,
+              observation: session.evidence,
+              frameId: session.evidenceId,
+              checkingText: session.readingFrame !== null,
+              running: !suspended && session.phase === 'running' && media.source !== 'sample',
+              live: session.live && session.consent,
+              hasLiveTrack: session.hasLiveTrack,
+            }}
+            onStop={actionPanelStop}
+          />
+        </Suspense>
+      )}
+
       <div className="vr-workspace">
         <div className="vr-main-column">
           <RecognitionStage
             project={workingProject}
+            combat={session.evidenceId === session.frameId ? combat : null}
+            aim={session.evidenceId === session.frameId ? aim : null}
             source={media.source}
             imageUrl={media.imageUrl}
             imageLoading={media.imageLoading}
@@ -459,17 +501,19 @@ export function RecognitionPanel({
         />
       </div>
 
-      <section className="vr-action-dock" aria-label="动作联动与人工确认">
-        <EvidenceActions
-          project={workingProject}
-          observation={session.evidence}
-          frameId={session.evidenceId}
-          checkingText={session.readingFrame !== null}
-          jevConfigured={jevConfigured}
-          live={session.live}
-          onStop={actionPanelStop}
-        />
-      </section>
+      {!factory && (
+        <section className="vr-action-dock" aria-label="动作联动与人工确认">
+          <EvidenceActions
+            project={workingProject}
+            observation={session.evidence}
+            frameId={session.evidenceId}
+            checkingText={session.readingFrame !== null}
+            jevConfigured={jevConfigured}
+            live={session.live}
+            onStop={actionPanelStop}
+          />
+        </section>
+      )}
     </section>
   );
 }

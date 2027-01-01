@@ -876,7 +876,7 @@ export function useRecognitionSession({
   async function startDisplayCapture() {
     if (acquiringRef.current || runningRef.current) return;
     if (!consent) {
-      setNotice('请先勾选确认：仅用于本人拥有或获授权的离线游戏测试。');
+      setNotice('请先确认仅用于已授权的应用或离线游戏测试。');
       return;
     }
     const support = browserDisplayCaptureSupport();
@@ -982,7 +982,7 @@ export function useRecognitionSession({
     runningRef.current = true;
     setPhase('running');
     setError('');
-    setNotice('本机窗口共享已开始；仅用于用户授权的离线游戏测试。隐藏或退出页面会自动停止。');
+    setNotice('本机窗口共享已开始，仅用于已授权的应用或离线游戏测试。隐藏或退出页面会自动停止。');
     const gate = createFrameGate(rates.capture, performance.now());
     gateRef.current = gate;
     const controller = new AbortController();
@@ -1080,6 +1080,16 @@ export function useRecognitionSession({
     };
   }, []);
 
+  // Recheck the actual track immediately before a factory action. React's
+  // rendered captureActive flag can briefly outlive a stopped or muted track.
+  const hasLiveTrack = useCallback(() => {
+    const track = streamRef.current?.getVideoTracks()[0];
+    const video = videoRef.current;
+    const dims = displayDimsRef.current;
+    return runningRef.current && document.visibilityState === 'visible' &&
+      !!video && !!dims && video.videoWidth === dims.width && video.videoHeight === dims.height &&
+      !!track && track.readyState === 'live' && track.enabled && !track.muted;
+  }, [videoRef]);
   const live = liveActionAllowed({
     source,
     captureActive,
@@ -1118,6 +1128,7 @@ export function useRecognitionSession({
     documentHidden,
     frameReady,
     live,
+    hasLiveTrack,
     lastFrameRef,
     previewRef,
     captureGroupRef,

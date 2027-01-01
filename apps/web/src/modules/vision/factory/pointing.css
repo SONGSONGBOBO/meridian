@@ -1,0 +1,101 @@
+.vf-calibration {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.vf-point-head, .vf-device, .vf-point-head .vf-mode button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.vf-point-head .vf-mode button { gap: 4px; }
+.vf-point-head output { color: var(--accent); font-weight: 600; }
+.vf-point-head > .vr-button { margin-inline-start: auto; }
+.vf-maps, .vf-screen-fields, .vf-area-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.vf-maps { gap: 20px; }
+.vf-map-editor { display: grid; gap: 6px; min-width: 0; }
+.vf-area-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.vf-map-bound {
+  height: 180px;
+  display: grid;
+  place-items: center;
+  background: var(--vision-slate);
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.vf-coordinates {
+  position: relative;
+  cursor: crosshair;
+  user-select: none;
+  touch-action: none;
+  overflow: hidden;
+  background-color: var(--vision-slate-soft);
+  background-image: linear-gradient(#ffffff1a 1px, transparent 1px), linear-gradient(90deg,#ffffff1a 1px, transparent 1px);
+  background-size: 10% 10%;
+}
+
+.vf-coordinates canvas, .vf-coordinates img, .vf-rect {
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.vf-rect {
+  inset: auto;
+  border: 2px solid #57d9bd;
+  box-shadow: 0 0 0 1000px #050e19a8;
+}
+
+.vf-crosshair {
+  position: absolute;
+  z-index: 5;
+  width: 17px;
+  height: 17px;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  border: 1px solid #ffce73;
+  border-radius: 50%;
+  filter: drop-shadow(0 1px 1px #101822);
+}
+
+.vf-crosshair::before, .vf-crosshair::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 23px;
+  height: 1px;
+  background: #ffce73;
+  transform: translate(-50%, -50%);
+}
+
+.vf-crosshair::after { transform: translate(-50%, -50%) rotate(90deg); }
+.vf-device {
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+
+.vf-device strong { color: var(--foreground); }
+@container (max-width: 675px) {
+  .vf-maps { grid-template-columns: minmax(0, 1fr); }
+  .vf-area-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vf-point-head > .vr-button { margin-inline-start: 0; }
+}
