@@ -1,0 +1,397 @@
+.vision-assist {
+  --va-select: var(--accent, #397ce0);
+  --va-approved: var(--success, #129881);
+  --va-pending: var(--warning, #eaa13e);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+.vision-assist .va-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--foreground);
+}
+
+.vision-assist .va-title-icon {
+  display: inline-flex;
+  width: 26px;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.vision-assist .va-description {
+  margin-top: 4px;
+  max-width: 68ch;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.vision-assist .va-body {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  background: var(--background);
+}
+
+.vision-assist .va-body > * {
+  flex: 0 0 auto;
+}
+
+.vision-assist .va-safety-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in oklab, var(--va-approved) 24%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--va-approved) 8%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.vision-assist .va-safety-note > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--va-approved);
+}
+
+.vision-assist .va-safety-note > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.vision-assist .va-safety-note strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.vision-assist .va-tabs {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 38px;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.vision-assist .va-tab {
+  display: inline-flex;
+  min-height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.vision-assist .va-tab:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.vision-assist .va-tab[aria-selected='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-xs);
+}
+
+.vision-assist .va-tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.vision-assist .va-hud-layout,
+.vision-assist .va-yolo-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.96fr) minmax(0, 1.04fr);
+  gap: 13px;
+  align-items: start;
+}
+
+.vision-assist .va-section {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.vision-assist .va-section-heading,
+.vision-assist .va-subsection-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vision-assist .va-section-heading h3,
+.vision-assist .va-subsection-heading h4 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.vision-assist .va-section-heading p,
+.vision-assist .va-subsection-heading p {
+  margin: 3px 0 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.vision-assist .va-step-pill,
+.vision-assist .va-count-pill {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.vision-assist .va-step-pill {
+  border-color: color-mix(in oklab, var(--va-approved) 28%, var(--border));
+  background: color-mix(in oklab, var(--va-approved) 10%, var(--card));
+  color: var(--va-approved);
+}
+
+.vision-assist .va-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+
+.vision-assist .va-select {
+  width: 100%;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.vision-assist .va-select:focus-visible,
+.vision-assist .va-search:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 24%, transparent);
+}
+
+.vision-assist .va-box-list,
+.vision-assist .va-candidate-list,
+.vision-assist .va-preflight-list {
+  max-height: 188px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+}
+
+.vision-assist input[type='radio'],
+.vision-assist input[type='checkbox'] {
+  margin: 2px 0 0;
+  accent-color: var(--va-select);
+  cursor: pointer;
+}
+
+.vision-assist input[type='radio']:disabled,
+.vision-assist input[type='checkbox']:disabled {
+  cursor: not-allowed;
+}
+
+.vision-assist .va-inline-hint {
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.vision-assist .va-empty {
+  padding: 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.vision-assist .va-empty.compact {
+  padding: 13px 10px;
+  text-align: left;
+}
+
+.vision-assist .va-alert {
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.vision-assist .va-alert.info {
+  border-color: color-mix(in oklab, var(--va-select) 25%, var(--border));
+  background: var(--accent-soft);
+  color: var(--foreground);
+}
+
+.vision-assist .va-alert.danger {
+  border-color: color-mix(in oklab, var(--danger) 36%, var(--border));
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.vision-assist .va-alert.warning {
+  border-color: color-mix(in oklab, var(--va-pending) 38%, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.vision-assist .va-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vision-assist .va-progress-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.vision-assist .va-progress-label span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vision-assist .va-progress-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.vision-assist .va-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--va-select);
+  transition: width 140ms ease-out;
+}
+
+.vision-assist .va-spin {
+  animation: va-spin 0.8s linear infinite;
+}
+
+@keyframes va-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vision-assist .va-footer {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--card);
+}
+
+.vision-assist .va-footer-status {
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.vision-assist .va-footer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 820px) {
+  .vision-assist .va-hud-layout,
+  .vision-assist .va-yolo-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vision-assist .va-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .vision-assist .va-footer-actions {
+    justify-content: stretch;
+  }
+
+  .vision-assist .va-footer-actions > button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .vision-assist .va-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .vision-assist .va-tab {
+    flex: 1 0 auto;
+    padding-inline: 8px;
+  }
+
+  .vision-assist .va-section {
+    padding: 11px;
+  }
+}
