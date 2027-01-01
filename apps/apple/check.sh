@@ -10,7 +10,7 @@ art=(apps/android-tv/app/src/main/res/drawable-nodpi/{fjords,scenes}.webp)
 
 case "${1:-test}" in
   test|live|screens)
-    "${swift[@]}" -D CHECKS -warnings-as-errors "${sources[@]}" apps/apple/Tests/*.swift -o "$out/checks"
+    "${swift[@]}" -D CHECKS -warnings-as-errors "${sources[@]}" apps/apple/Watch/WatchRemote.swift apps/apple/Tests/*.swift -o "$out/checks"
     "$out/checks"
     if [[ "${1:-test}" == live ]]; then
       export MERIDIAN_APPLE_TEST="$out/checks"

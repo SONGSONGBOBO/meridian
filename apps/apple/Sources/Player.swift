@@ -30,13 +30,17 @@ final class Playback {
             self.player = player
             playing = file
             status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
-                if item.status == .failed {
-                    Task { @MainActor in
-                        self?.failure = ClientError.unsupported.errorDescription
+                Task { @MainActor in
+                    guard let self, self.player?.currentItem === item else { return }
+                    if item.status == .failed {
+                        self.failure = ClientError.unsupported.errorDescription
                         #if os(iOS)
-                        PhoneRemote.shared.detach(self?.player)
+                        PhoneRemote.shared.detach(self.player)
                         #endif
                     }
+                    #if os(iOS)
+                    if item.status == .readyToPlay { PhoneRemote.shared.changed() }
+                    #endif
                 }
             }
             if resume, let record = shelf.checkpoint(file) {

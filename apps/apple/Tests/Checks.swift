@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 
-private func check(_ ok: Bool, _ reason: String) throws {
+func check(_ ok: Bool, _ reason: String) throws {
     if !ok { throw NSError(domain: "Meridian", code: 1, userInfo: [NSLocalizedDescriptionKey: reason]) }
 }
 
@@ -14,7 +14,9 @@ struct Checks {
             case "--screens": try await screens(URL(fileURLWithPath: args[2]))
             case "--movie": try await movie(URL(fileURLWithPath: args[2]))
             case "--live": try await live(address: args[2])
-            default: try unit()
+            default:
+                try unit()
+                try await watchLink()
             }
         } catch {
             print("FAILED", error.localizedDescription)
@@ -28,8 +30,14 @@ struct Checks {
         let payload = try JSONEncoder().encode(now)
         let decoded = try JSONDecoder().decode(NowPlaying.self, from: payload)
         try check(decoded == now && payload.count < 256, "Watch snapshot")
-        let skip = RemoteRequest(action: .forward, id: id)
-        try check(skip.controls(id) && !skip.controls(UUID()) && !skip.controls(nil), "Stale session")
+        let sent = Date()
+        let skip = RemoteRequest(action: .forward, id: id, now: sent)
+        let received = try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(skip))
+        try check(received.controls(id, now: sent) && !skip.controls(UUID()) && !skip.controls(nil), "Stale session")
+        try check(!received.controls(id, now: sent.addingTimeInterval(RemoteRequest.timeout)) &&
+                  !received.controls(id, now: sent.addingTimeInterval(-30)), "Expired control")
+        let undated = Data("{\"action\":\"play\",\"id\":\"\(id)\"}".utf8)
+        try check(!JSONDecoder().decode(RemoteRequest.self, from: undated).controls(id), "Undated control")
         try check(!RemoteRequest(action: .play, id: nil).controls(nil), "Idle session")
         try check(skip.destination(at: 92, duration: 100) == 100 && skip.destination(at: 1, duration: .nan) == nil,
                   "Seek upper bound")

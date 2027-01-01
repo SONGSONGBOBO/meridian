@@ -34,7 +34,6 @@ struct RootView: View {
         }
         #if os(iOS)
         .onChange(of: phase, initial: true) { _, value in
-            PhoneRemote.shared.activate()
             PhoneRemote.shared.visibilityChanged(value == .active)
         }
         #endif
