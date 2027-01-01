@@ -1,9 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   ArrowRight,
+  Globe2,
+  Settings2,
+  RefreshCw,
+  Bell,
+  Pause,
+  Eraser,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -35,15 +41,34 @@ import { localProgress, locationLabel, percent, readStorage, writeStorage } from
 import { BookCover, EmptyBooks } from './BookCover';
 import { ShelfDialog, type Action } from './ShelfDialogs';
 import './shelf.css';
+import './online.css';
+import { sourceApi } from './sources';
+import { downloadLabel } from './sourcePolicy';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+} from '../../components/ui/dialog';
+
+const OnlineBooks = lazy(() => import('./OnlineBooks'));
 
 const pageSize = 36;
 export default function BooksPage() {
-  const { permissions } = useOutletContext<SystemInfo>();
+  const { permissions, workspaceId } = useOutletContext<SystemInfo>();
   const writable = permissions?.write ?? true;
   const deletable = writable && (permissions?.delete ?? true);
   const client = useQueryClient();
   const location = useLocation();
   const [params, setParams] = useSearchParams();
+  const area = params.get('view');
+  const scope = params.get('scope') || '';
+  const online = area === 'discover' || area === 'sources';
+  const [clearing, setClearing] = useState<Book | null>(null);
+  const [updating, setUpdating] = useState('');
   const groupId = params.has('group') ? Number(params.get('group')) : null;
   const page = Math.max(1, Math.min(1e6, Number.parseInt(params.get('page') ?? '') || 1));
   const sort = params.get('sort') || 'recent';
@@ -57,13 +82,15 @@ export default function BooksPage() {
   const [selected, setSelected] = useState<string[] | null>(null);
   const [moving, setMoving] = useState(false);
   const top = useRef<HTMLDivElement>(null);
-  const filter = { groupId, q, sort, offset: (page - 1) * pageSize, limit: pageSize };
+  const filter = { groupId, q, sort, scope, offset: (page - 1) * pageSize, limit: pageSize };
   const shelf = useQuery({
     queryKey: ['books', filter],
     queryFn: ({ signal }) => books.list(filter, signal),
     staleTime: 0,
     refetchOnMount: 'always',
     gcTime: 60_000,
+    refetchInterval: (query) =>
+      query.state.data?.books.some((b) => b.online?.job && b.online.owner === workspaceId) ? 2000 : false,
   });
   const data = shelf.data;
   const active = data?.groups.find((g) => g.id === groupId);
@@ -103,7 +130,7 @@ export default function BooksPage() {
   function refresh(group?: number | null) {
     if (group !== undefined) {
       setSearch('');
-      change({ group, q: null });
+      change({ group, q: null, scope: null });
     }
     void client.invalidateQueries({ queryKey: ['books'] });
   }
@@ -128,13 +155,69 @@ export default function BooksPage() {
     ...(data?.groups ?? []),
   ];
   let resume = data?.resume && view(data.resume);
-  if (!writable && data && page === 1 && !q && groupId === null) {
+  if (!writable && data && page === 1 && !q && groupId === null && !scope) {
     for (const item of data.books) {
       const local = view(item);
       if ((local.readAt ?? 0) > (resume?.readAt ?? 0)) resume = local;
     }
   }
   const readerLink = (book: Book) => ({ to: '/books/' + book.id, state: { shelf: location.search } });
+  async function manage(book: Book, command: 'refresh' | 'cache' | 'pause' | 'clear' | 'follow') {
+    setUpdating(book.id);
+    try {
+      if (command === 'follow') {
+        await sourceApi.follow(book);
+        toast.success(book.online?.following ? '已取消追更' : '已开启追更，主机每两小时检查目录');
+        refresh();
+        return;
+      }
+      const result = await sourceApi.manage(book, command);
+      toast.success(
+        command === 'refresh'
+          ? result
+            ? '更新了 ' + result + ' 章'
+            : '已经是最新目录'
+          : command === 'cache'
+            ? '已加入主机下载队列'
+            : command === 'pause'
+              ? '已请求暂停'
+              : '已清除本书缓存',
+      );
+      if (command === 'clear') client.removeQueries({ queryKey: ['book-chapter', book.id] });
+      client.removeQueries({ queryKey: ['book-contents', book.id] });
+      refresh();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setUpdating('');
+      setClearing(null);
+    }
+  }
+  const navigation = (
+    <nav aria-label="书架功能" className="book-areas">
+      <Link to="/books" aria-current={!online ? 'page' : undefined}>
+        <BookOpen size={16} />
+        我的书架
+      </Link>
+      <Link to="/books?view=discover" aria-current={area === 'discover' ? 'page' : undefined}>
+        <Globe2 size={16} />
+        在线找书
+      </Link>
+      <Link to="/books?view=sources" aria-current={area === 'sources' ? 'page' : undefined}>
+        <Settings2 size={16} />
+        书源
+      </Link>
+    </nav>
+  );
+  if (online)
+    return (
+      <div className="shelf mx-auto max-w-[1220px]">
+        {navigation}
+        <Suspense fallback={<p role="status">正在打开…</p>}>
+          <OnlineBooks groups={data?.groups ?? []} />
+        </Suspense>
+      </div>
+    );
 
   return (
     <div
@@ -156,13 +239,14 @@ export default function BooksPage() {
           setAction({ type: 'import', sources: Array.from(e.dataTransfer.files) });
       }}
     >
+      {navigation}
       {drag && (
         <div className="pointer-events-none fixed inset-4 z-50 grid place-items-center rounded-xl border-2 border-dashed border-accent bg-card/95 text-lg text-accent">
           松开以导入书架
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-        <h1 className="mr-auto text-xl font-semibold tracking-tight">我的书架</h1>
+        <h1 className="mr-auto text-xl font-semibold tracking-tight">藏书</h1>
         <div className="relative order-last w-full sm:order-none sm:w-56">
           <Search className="absolute top-2.5 left-3 text-muted-foreground" size={16} />
           <Input
@@ -204,6 +288,18 @@ export default function BooksPage() {
             </button>
           ))}
         </nav>
+        <select
+          aria-label="书籍范围"
+          value={scope}
+          className="h-9 max-w-28 shrink-0 bg-transparent px-1 text-xs [&>option]:bg-card"
+          onChange={(e) => change({ scope: e.target.value })}
+        >
+          <option value="">全部来源</option>
+          <option value="web">在线收藏</option>
+          <option value="following">追更中</option>
+          <option value="updates">有新章节</option>
+          <option value="downloads">章节下载</option>
+        </select>
         {active && writable && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -232,6 +328,20 @@ export default function BooksPage() {
         <p className="py-12 text-center text-muted-foreground" role="status">
           正在打开书架…
         </p>
+      ) : data.total === 0 && scope ? (
+        <div className="shelf-empty">
+          <EmptyBooks />
+          <h2 className="mt-5 text-base font-semibold">当前筛选没有书籍</h2>
+          <Button
+            className="mt-4"
+            onClick={() => {
+              setSearch('');
+              change({ q: null, scope: null, group: null });
+            }}
+          >
+            查看全部书籍
+          </Button>
+        </div>
       ) : data.total === 0 ? (
         <div className="shelf-empty">
           <EmptyBooks />
@@ -395,7 +505,7 @@ export default function BooksPage() {
                           {[
                             book.author,
                             book.format.toUpperCase(),
-                            formatBytes(book.size),
+                            book.online?.source ?? formatBytes(book.size),
                             data.groups.find((g) => g.id === book.groupId)?.name,
                           ]
                             .filter(Boolean)
@@ -403,11 +513,18 @@ export default function BooksPage() {
                         </p>
                       )}
                       <p>
-                        {book.readAt
-                          ? progress === 100
-                            ? '已读完'
-                            : '已读 ' + progress + '%'
-                          : book.author || '未读'}
+                        {book.online &&
+                        (book.online.additions ||
+                          book.online.job ||
+                          book.online.failure ||
+                          book.online.saved > 0 ||
+                          !book.readAt)
+                          ? downloadLabel(book, workspaceId)
+                          : book.readAt
+                            ? progress === 100
+                              ? '已读完'
+                              : '已读 ' + progress + '%'
+                            : book.author || '未读'}
                       </p>
                       {book.readAt && (
                         <div className="book-meter">
@@ -424,18 +541,82 @@ export default function BooksPage() {
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        {book.online && (
+                          <>
+                            <div className="max-w-56 break-words px-2 py-2 text-xs text-muted-foreground">
+                              {book.online.source}　已缓存 {book.online.cached} / {book.sections} 章
+                              {!book.online.enabled && <p>书源已停用，仍可阅读缓存</p>}
+                              {book.online.failure && <p className="text-warning">{book.online.failure}</p>}
+                              {book.online.followError && (
+                                <p className="text-warning">{book.online.followError}</p>
+                              )}
+                            </div>
+                            {writable && (
+                              <>
+                                <DropdownMenuItem
+                                  disabled={!!updating}
+                                  onSelect={() => void manage(book, 'follow')}
+                                >
+                                  <Bell size={15} />
+                                  {book.online.following ? '取消追更' : '开启追更'}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  disabled={!book.online.enabled || !!updating}
+                                  onSelect={() => void manage(book, 'refresh')}
+                                >
+                                  <RefreshCw size={15} />
+                                  检查更新
+                                </DropdownMenuItem>
+                                {book.online.job && book.online.owner === workspaceId ? (
+                                  <DropdownMenuItem onSelect={() => void manage(book, 'pause')}>
+                                    <Pause size={15} />
+                                    暂停下载
+                                  </DropdownMenuItem>
+                                ) : (
+                                  book.online.saved < book.sections && (
+                                    <DropdownMenuItem
+                                      disabled={!book.online.enabled || !!updating}
+                                      onSelect={() => void manage(book, 'cache')}
+                                    >
+                                      <Download size={15} />
+                                      {book.online.saved ? '继续下载' : '下载全部章节'}
+                                    </DropdownMenuItem>
+                                  )
+                                )}
+                              </>
+                            )}
+                            {deletable &&
+                              book.online.cached > 0 &&
+                              !(book.online.job && book.online.owner === workspaceId) && (
+                                <DropdownMenuItem onSelect={() => setClearing(book)}>
+                                  <Eraser size={15} />
+                                  清除本书缓存
+                                </DropdownMenuItem>
+                              )}
+                            <DropdownMenuItem asChild>
+                              <a target="_blank" href={book.online.url} rel="noreferrer">
+                                <Globe2 size={15} />
+                                原站查看
+                              </a>
+                            </DropdownMenuItem>
+                          </>
+                        )}
                         {writable && (
                           <DropdownMenuItem onSelect={() => setAction({ type: 'edit', book })}>
                             <Pencil size={15} />
                             编辑与分组
                           </DropdownMenuItem>
                         )}
-                        <DropdownMenuItem
-                          onSelect={() => void books.download(book).catch((e) => toast.error(errorMessage(e)))}
-                        >
-                          <Download size={15} />
-                          下载原文件
-                        </DropdownMenuItem>
+                        {(!book.online || book.online.cached === book.sections) && (
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              void books.download(book).catch((e) => toast.error(errorMessage(e)))
+                            }
+                          >
+                            <Download size={15} />
+                            {book.online ? '导出 TXT' : '下载原文件'}
+                          </DropdownMenuItem>
+                        )}
                         {deletable && (
                           <DropdownMenuItem
                             className="text-danger"
@@ -466,6 +647,32 @@ export default function BooksPage() {
             </div>
           )}
         </>
+      )}
+      {clearing && (
+        <Dialog
+          open
+          onOpenChange={(v) => {
+            if (!v) setClearing(null);
+          }}
+        >
+          <DialogContent size="sm">
+            <DialogHeader>
+              <DialogTitle>清除本书缓存</DialogTitle>
+            </DialogHeader>
+            <DialogBody>
+              <DialogDescription>
+                清除《{clearing.title}
+                》的临时缓存与已下载章节，保留收藏、目录、进度和书签。之后需要联网重新获取正文。
+              </DialogDescription>
+            </DialogBody>
+            <DialogFooter>
+              <Button onClick={() => setClearing(null)}>取消</Button>
+              <Button variant="destructive" loading={!!updating} onClick={() => manage(clearing, 'clear')}>
+                确认清除
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
       {action && (
         <ShelfDialog

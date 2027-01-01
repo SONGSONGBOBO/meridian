@@ -1,0 +1,110 @@
+.book-areas {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+.book-areas a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  color: var(--muted-foreground);
+  border-bottom: 2px solid transparent;
+  font-weight: 500;
+}
+.book-areas a:hover,
+.book-areas a[aria-current] {
+  color: var(--accent);
+}
+.book-areas a[aria-current] {
+  border-color: currentColor;
+}
+.book-discover {
+  display: grid;
+  grid-template-columns: minmax(150px, 25%) 1fr auto;
+  gap: 10px;
+}
+.source-select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--foreground);
+  padding-inline: 10px;
+  font-size: 14px;
+}
+.source-example {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px;
+  margin: 18px 0;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.source-example svg {
+  color: var(--accent);
+}
+.source-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.book-hits {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
+  gap: 0 26px;
+}
+.book-hit {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 16px;
+  padding: 18px 4px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+.book-hit:hover strong {
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .book-areas {
+    gap: 0;
+    justify-content: space-around;
+    margin-bottom: 16px;
+  }
+  .book-areas a {
+    font-size: 13px;
+    gap: 5px;
+  }
+  .book-discover {
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+  }
+  .book-discover select {
+    grid-column: 1/-1;
+  }
+  .source-example,
+  .source-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .source-example button {
+    width: 100%;
+  }
+  .source-row > div:first-child {
+    flex-basis: 100%;
+  }
+  .source-row > div:last-child {
+    margin-left: auto;
+  }
+  .source-row button {
+    min-height: 38px;
+  }
+}

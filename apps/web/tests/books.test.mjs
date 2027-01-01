@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { targetsFor, downloadLabel } from '../src/modules/books/sourcePolicy.ts';
 import {
   percent,
   scrollFraction,
@@ -23,6 +24,28 @@ test('reading progress is bounded and only completes at the end of the last sect
 test('read-only progress tolerates missing browser storage', () => {
   const book = { id: 'test', section: 0, sections: 25, fraction: 0 };
   assert.deepEqual(localProgress(book), book);
+});
+
+test('online discovery limits fanout and finds a pasted origin beyond the first ten', () => {
+  const sites = Array.from({ length: 120 }, (_, n) => ({
+    id: String(n),
+    enabled: n > 0,
+    address: 'https://b' + n + '.test/',
+    searchable: n < 100,
+  }));
+  assert.equal(targetsFor(sites, '', '诗').length, 10);
+  assert.deepEqual(targetsFor(sites, '', 'https://b118.test/story/3'), [sites[118]]);
+  assert.deepEqual(targetsFor(sites, '0', 'test'), []);
+  assert.deepEqual(targetsFor(sites, '', 'https://other.test/book'), []);
+  assert.deepEqual(targetsFor(sites, '12', 'other'), [sites[12]]);
+});
+
+test('download label distinguishes paused transfers, temporary cache and complete downloads', () => {
+  const book = { sections: 50, online: { cached: 50, saved: 1, job: 'job', owner: 'old' } };
+  assert.match(downloadLabel(book, 'old'), /下载中/);
+  assert.match(downloadLabel(book, 'new'), /暂停/);
+  book.online.saved = 50;
+  assert.equal(downloadLabel(book, 'new'), '已下载');
 });
 
 test('import checks file type, empty files and size before uploading', () => {

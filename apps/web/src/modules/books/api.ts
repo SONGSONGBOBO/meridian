@@ -19,6 +19,20 @@ export interface Chapter extends Heading {
   text: string;
 }
 export interface Book extends Position {
+  online?: {
+    url: string;
+    source: string;
+    enabled: boolean;
+    cached: number;
+    saved: number;
+    following: boolean;
+    additions: number | null;
+    followError: string | null;
+    job: string | null;
+    owner: string | null;
+    failure: string | null;
+    checkedAt: number;
+  } | null;
   id: string;
   title: string;
   author: string;
@@ -50,7 +64,7 @@ const path = (id: string) => root + '/' + encodeURIComponent(id);
 
 export const books = {
   list: (
-    params: { q: string; sort: string; groupId: number | null; offset: number; limit: number },
+    params: { q: string; sort: string; groupId: number | null; offset: number; limit: number; scope?: string },
     signal: AbortSignal,
   ) => request<Shelf>(root + toQuery(params), { signal }),
   import(source: Source, groupId: number | null) {

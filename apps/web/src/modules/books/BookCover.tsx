@@ -88,7 +88,9 @@ export function BookCover({ book }: { book: Pick<Book, 'title' | 'author' | 'for
   return (
     <div className="book-cover" aria-hidden="true" style={{ backgroundColor: paper, color: type }}>
       <div className="book-face">
-        <span className="book-imprint">{book.format === 'markdown' ? 'MD' : book.format.toUpperCase()}</span>
+        <span className="book-imprint">
+          {book.format === 'web' ? '在线' : book.format === 'markdown' ? 'MD' : book.format.toUpperCase()}
+        </span>
         <strong className={book.title.length > 5 ? 'long' : ''}>{book.title}</strong>
         {book.author && <small>{book.author}</small>}
       </div>

@@ -75,6 +75,9 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
         case 'books':
           schedule('books', [['books']], 300);
           break;
+        case 'book-sources':
+          schedule('book-sources', [['book-sources'], ['books']], 250);
+          break;
         case 'clipboard':
           schedule('clipboard', [['clipboard']], 120);
           break;
@@ -92,6 +95,7 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
               ['library-scan'],
               ['media-sources'],
               ['books'],
+              ['book-sources'],
               ['system'],
               ['group-shortcut'],
               ['share-groups'],

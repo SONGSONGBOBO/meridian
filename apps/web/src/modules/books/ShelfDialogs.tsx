@@ -66,8 +66,14 @@ export function ShelfDialog({ action, groups, activeGroup, close, refresh }: Pro
     group: '同一工作区内的分组名称不能重复。',
     deleteGroup:
       '删除「' + group?.name + '」后，其中的 ' + group?.count + ' 本书将回到未分组，阅读记录会保留。',
-    remove: '将删除《' + book?.title + '》的书架副本、进度和书签。导入时选择的源文件不受影响。',
-    edit: book ? [book.originalName, formatBytes(book.size), book.encoding].filter(Boolean).join('　') : '',
+    remove: book?.online
+      ? '将移除《' + book.title + '》的在线收藏、下载内容、进度和书签。'
+      : '将删除《' + book?.title + '》的书架副本、进度和书签。导入时选择的源文件不受影响。',
+    edit: book?.online
+      ? book.online.source + '　' + book.sections + ' 章'
+      : book
+        ? [book.originalName, formatBytes(book.size), book.encoding].filter(Boolean).join('　')
+        : '',
   }[action.type];
 
   async function submit() {

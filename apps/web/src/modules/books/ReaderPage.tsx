@@ -28,12 +28,14 @@ const Text = memo(function Text({ chapter }: { chapter: Chapter }) {
   return (
     <article>
       <h1>{chapter.title}</h1>
-      {chapter.text
-        .trimEnd()
-        .split('\n')
-        .map((p, i) => (
-          <p key={i}>{p}</p>
-        ))}
+      {chapter.text.split('\n', 385).length > 384 ? (
+        <div className="whitespace-pre-wrap">{chapter.text}</div>
+      ) : (
+        chapter.text
+          .trimEnd()
+          .split('\n')
+          .map((p, i) => <p key={i}>{p}</p>)
+      )}
     </article>
   );
 });
@@ -284,13 +286,15 @@ function Reader({ book, back, writable, deletable }: Props) {
           <strong>{book.title}</strong>
           <small>{title}</small>
         </div>
-        <button
-          aria-label="下载原文件"
-          title="下载原文件"
-          onClick={() => void books.download(book).catch((e) => toast.error(errorMessage(e)))}
-        >
-          <Download size={18} />
-        </button>
+        {(!book.online || book.online.cached === book.sections) && (
+          <button
+            aria-label={book.online ? '导出 TXT' : '下载原文件'}
+            title={book.online ? '导出 TXT' : '下载原文件'}
+            onClick={() => void books.download(book).catch((e) => toast.error(errorMessage(e)))}
+          >
+            <Download size={18} />
+          </button>
+        )}
         {writable && (
           <button
             disabled={!ready}
@@ -324,12 +328,22 @@ function Reader({ book, back, writable, deletable }: Props) {
         }}
         onTouchStart={(e) => {
           const p = e.touches[0];
-          touch.current = e.touches.length === 1 && p.clientX > 28 && p.clientX < innerWidth - 28
-            ? [p.clientX, p.clientY] : null;
+          touch.current =
+            e.touches.length === 1 && p.clientX > 28 && p.clientX < innerWidth - 28
+              ? [p.clientX, p.clientY]
+              : null;
         }}
-        onTouchCancel={() => { touch.current = null; }}
+        onTouchCancel={() => {
+          touch.current = null;
+        }}
         onTouchEnd={(e) => {
-          if (!touch.current || (window.visualViewport?.scale ?? 1) > 1.01 || window.getSelection()?.toString() || (pdf && settings.zoom > 1)) return;
+          if (
+            !touch.current ||
+            (window.visualViewport?.scale ?? 1) > 1.01 ||
+            window.getSelection()?.toString() ||
+            (pdf && settings.zoom > 1)
+          )
+            return;
           const dx = e.changedTouches[0].clientX - touch.current[0],
             dy = e.changedTouches[0].clientY - touch.current[1];
           if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 2) jump(section + (dx < 0 ? 1 : -1));
