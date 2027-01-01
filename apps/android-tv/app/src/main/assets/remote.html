@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#091522">
+<title>B 站遥控 · Meridian TV</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #091522;
+    --panel: #162838;
+    --white: #f6f6eb;
+    --mist: #adbdca;
+    --mint: #85dfcb;
+    --amber: #ffcd9c;
+    font: 16px/1.4 -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    color: var(--white);
+    background: var(--ink);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body, h1, p { margin: 0; }
+  body { overscroll-behavior: none; }
+  main {
+    max-width: 520px;
+    margin: auto;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 484px;
+    padding: max(10px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+      max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  header, h1, form, button, #status { display: flex; align-items: center; }
+  header { justify-content: space-between; min-height: 50px; }
+  h1 { font-size: 20px; font-weight: 650; gap: 6px; }
+  svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8;
+        stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  h1 svg { width: 42px; height: 42px; margin-left: -6px; }
+  input, button { font: inherit; color: inherit; border: 0; background: none; }
+  button {
+    min-height: 44px;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    font-weight: 550;
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  button:enabled:active { filter: brightness(1.3); transform: scale(.97); }
+  button:focus-visible { outline: 3px solid var(--amber); outline-offset: -3px; }
+  #status { color: var(--amber); font-size: 14px; padding: 0; }
+  #status:disabled { opacity: 1; cursor: default; }
+  #status:enabled { text-decoration: underline; text-underline-offset: 4px; }
+  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  #status.ready { color: var(--mint); }
+  form { background: var(--panel); padding: 5px 5px 5px 14px; border-radius: 16px; gap: 8px; }
+  form:focus-within { outline: 2px solid var(--mint); }
+  form svg { color: var(--mist); width: 20px; }
+  input { min-width: 0; flex: 1; padding: 8px 0; outline: none; }
+  input::placeholder { font-size: 15px; color: var(--mist); opacity: 1; }
+  form button { background: #254c55; color: var(--mint); border-radius: 12px; padding: 0 15px; }
+  #controls { flex: 1; display: flex; flex-direction: column; gap: 14px; }
+  #controls[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+  .surface {
+    position: relative;
+    flex: 1;
+    display: flex;
+    overflow: hidden;
+    border-radius: 28px;
+    background: var(--panel);
+    border: 1px solid #304859;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #pad, #wheel { touch-action: none; position: relative; overflow: hidden; }
+  #pad {
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    color: var(--mist);
+    font-size: 14px;
+    font-weight: 450;
+    background: radial-gradient(#47617288 1px, transparent 1.2px) center / 19px 19px,
+                radial-gradient(ellipse at 50% 40%, #1b3745, var(--panel) 80%);
+  }
+  #pad:enabled:active { transform: none; filter: none; }
+  #pad svg { width: 65px; height: 65px; color: var(--mint); }
+  #pad span { text-shadow: 0 1px 4px var(--ink); }
+  #pad.pressed::after {
+    position: absolute;
+    left: var(--x);
+    top: var(--y);
+    transform: translate(-50%, -50%);
+    content: "";
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    background: #85dfcb26;
+    border: 1px solid var(--mint);
+    pointer-events: none;
+  }
+  aside {
+    display: flex;
+    flex-direction: column;
+    width: 58px;
+    background: #10212f;
+    border-left: 1px solid #304859;
+    color: var(--mint);
+  }
+  aside button { height: 56px; }
+  #wheel { flex: 1; display: grid; place-items: center; }
+  #wheel::before { content: ""; width: 3px; height: 100%; background: #35505c; border-radius: 3px; }
+  #wheel::after {
+    content: "";
+    position: absolute;
+    top: clamp(23px, var(--y, 50%), 100% - 23px);
+    transform: translateY(-50%);
+    width: 26px;
+    height: 46px;
+    border-radius: 10px;
+    background: repeating-linear-gradient(#99c1ce 0 2px, transparent 2px 6px) center / 14px 14px no-repeat, #2e4b5e;
+  }
+  #wheel.pressed::after { background-color: #33776f; }
+  nav { display: grid; grid-template-columns: 1fr 1.45fr 1fr; gap: 10px; }
+  nav button { background: var(--panel); border-radius: 20px; height: clamp(62px, 10vh, 88px); }
+  nav button:not(.play) { flex-direction: column; font-size: 14px; gap: 2px; }
+  .play { color: var(--ink); background: var(--mint); }
+  .play svg { width: 21px; }
+  #hint { color: var(--mist); text-align: center; font-size: 13px; min-height: 20px; }
+  #hint.warn { color: var(--amber); }
+  @media (max-height: 620px) {
+    main, #controls { gap: 9px; }
+    header { min-height: 44px; }
+  }
+  @media (max-width: 355px) {
+    main { padding-inline: 12px; }
+    form svg { display: none; }
+    .play { font-size: 14px; }
+  }
+  @media (orientation: landscape) and (max-height: 520px) and (min-width: 570px) {
+    main { max-width: 960px; min-height: 308px; display: grid; grid-template-columns: 43% 1fr;
+           grid-template-rows: auto auto 1fr auto; }
+    #controls { display: contents; }
+    .surface { grid-area: 1 / 2 / 5 / 3; }
+    nav { align-self: end; }
+    .play { flex-direction: column; gap: 2px; font-size: 14px; }
+    form svg { display: none; }
+    #hint { grid-area: 4 / 1; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>
+      <svg aria-hidden="true" viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="13" stroke="#849bb9" stroke-width="1.4"/>
+        <ellipse cx="24" cy="24" rx="19" ry="7" transform="rotate(-32 24 24)" stroke-width="2.4"/>
+        <circle cx="24" cy="24" r="5" stroke="none" fill="#85dfcb"/>
+      </svg>
+      B 站遥控
+    </h1>
+    <button id="status" disabled aria-live="polite">连接中</button>
+  </header>
+  <div id="controls" aria-disabled="true">
+    <form autocomplete="off">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input type="search" required maxlength="1024" aria-label="视频链接、BV 号或关键词"
+        placeholder="视频链接、BV 号或关键词" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+      <button>发送</button>
+    </form>
+    <div class="surface">
+      <button id="pad" aria-label="触控板，滑动移动指针，轻点确认">
+        <svg aria-hidden="true" viewBox="0 0 64 64">
+          <circle cx="32" cy="32" r="28" stroke-opacity=".3" stroke-dasharray="2 5"/>
+          <path d="M20 17 48 34 35 37 28 49Z" fill="#85dfcb" fill-opacity=".2" stroke-width="2.3"/>
+        </svg>
+        <span>滑动移动 · 轻点确认</span>
+      </button>
+      <aside aria-label="滚动网页">
+        <button data-scroll="-360" aria-label="向上滚动"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></svg></button>
+        <div id="wheel"></div>
+        <button data-scroll="360" aria-label="向下滚动"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg></button>
+      </aside>
+    </div>
+    <nav>
+      <button data-action="back">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h11q7 0 7 8"/></svg>返回
+      </button>
+      <button class="play" data-action="play">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5v14l10-7zM17 5v14M21 5v14"/></svg>播放 / 暂停
+      </button>
+      <button data-action="reload">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8.2 8.2 0 1 0-1 6M20 4v6h-6"/></svg>刷新
+      </button>
+    </nav>
+  </div>
+  <p id="hint" role="status">请与电视连接同一局域网</p>
+</main>
+<script>
+(() => {
+  'use strict';
+  let secret = location.hash.slice(1);
+  history.replaceState(null, '', '/');
+  const $ = selector => document.querySelector(selector);
+  const status = $('#status'), hint = $('#hint'), controls = $('#controls'), field = $('input');
+  const queue = [];
+  let online = false, busy = false, hintTimer = 0;
+  const help = '拖动右侧滑块滚动网页';
+
+  function message(text, warn = false, temporary = false) {
+    clearTimeout(hintTimer);
+    hint.textContent = text;
+    hint.classList.toggle('warn', warn);
+    if (temporary) hintTimer = setTimeout(() => message(help), 2600);
+  }
+
+  function connected(ready) {
+    online = ready;
+    controls.setAttribute('aria-disabled', String(!ready));
+    controls.querySelectorAll('button,input').forEach(el => el.disabled = !ready);
+    status.classList.toggle('ready', ready);
+    status.disabled = ready || !secret;
+    status.textContent = ready ? '已连接' : secret ? '点按重连' : '请重新扫码';
+    if (!ready) queue.length = 0;
+    message(ready ? help : secret ? '连接中断，请检查电视和 Wi-Fi' : '请扫描电视上最新的遥控二维码', !ready);
+  }
+
+  // Keep commands ordered. Merge consecutive deltas without ever moving a click ahead of them.
+  function send(action, value = '') {
+    if (!online && action !== 'ping') return;
+    const last = queue[queue.length - 1];
+    if (last && last.action === action && Array.isArray(value)) {
+      last.value = value.map((n, i) => last.value[i] + n);
+    } else if (queue.length < 8) {
+      queue.push({ action, value });
+    } else {
+      message('操作过快，请稍候', true, true);
+    }
+    pump();
+  }
+
+  async function pump() {
+    if (busy || !queue.length) return;
+    busy = true;
+    const { action, value } = queue.shift();
+    const limit = action === 'move' ? 240 : 720;
+    const body = Array.isArray(value) ? value.map(n => Math.max(-limit, Math.min(limit, n))).join(',') : value;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const started = performance.now();
+    try {
+      const response = await fetch('/' + action, {
+        method: 'POST', mode: 'same-origin', credentials: 'omit', cache: 'no-store',
+        redirect: 'error', signal: controller.signal, body,
+        headers: { 'Authorization': 'Bearer ' + secret, 'Content-Type': 'text/plain;charset=UTF-8' }
+      });
+      if (response.status === 204) {
+        if (!online) connected(true);
+        if (action === 'open') {
+          if (field.value.trim() === value) field.value = '';
+          message('已发送到电视', false, true);
+        }
+      } else if (response.status === 400 && action === 'open') {
+        message('请检查 B 站视频链接、BV 号或关键词', true, true);
+      } else if (response.status === 429 && online) {
+        message('操作过快，请稍候', true, true);
+      } else {
+        if (response.status === 403) secret = '';
+        connected(false);
+      }
+    } catch {
+      connected(false);
+    } finally {
+      clearTimeout(timer);
+      setTimeout(() => { busy = false; pump(); }, Math.max(0, 33 - (performance.now() - started)));
+    }
+  }
+
+  function touch(el, wheel) {
+    let active = null, x, y, dragged;
+    function track(e) {
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--x', (e.clientX - rect.left) + 'px');
+      el.style.setProperty('--y', (e.clientY - rect.top) + 'px');
+    }
+    el.onpointerdown = e => {
+      if (!online || active !== null || !e.isPrimary || e.button !== 0) return;
+      active = e.pointerId;
+      el.setPointerCapture(active);
+      x = e.clientX;
+      y = e.clientY;
+      dragged = false;
+      el.classList.add('pressed');
+      track(e);
+    };
+    el.onpointermove = e => {
+      if (e.pointerId !== active) return;
+      const dx = e.clientX - x, dy = e.clientY - y;
+      if (!dragged && Math.hypot(dx, dy) < 5) return;
+      dragged = true;
+      track(e);
+      const delta = wheel ? [Math.round(dy * 5)] : [Math.round(dx * 3), Math.round(dy * 3)];
+      if (delta.some(n => n)) {
+        x = e.clientX;
+        y = e.clientY;
+        send(wheel ? 'scroll' : 'move', delta);
+      }
+    };
+    el.onpointerup = el.onpointercancel = el.onlostpointercapture = e => {
+      if (e.pointerId !== active) return;
+      active = null;
+      el.classList.remove('pressed');
+      el.style.removeProperty('--y');
+      if (e.type === 'pointerup' && !wheel && !dragged) send('click');
+    };
+  }
+
+  touch($('#pad'), false);
+  touch($('#wheel'), true);
+  $('#pad').onclick = e => { if (e.detail === 0) send('click'); };
+  document.querySelectorAll('[data-action]').forEach(el => el.onclick = () => send(el.dataset.action));
+  document.querySelectorAll('[data-scroll]').forEach(el => el.onclick = () => send('scroll', el.dataset.scroll));
+  $('form').onsubmit = e => {
+    e.preventDefault();
+    if (!field.value.trim()) return;
+    field.blur();
+    send('open', field.value.trim());
+  };
+  status.onclick = () => {
+    status.disabled = true;
+    status.textContent = '连接中';
+    send('ping');
+  };
+  if (/^[\w-]{43}$/.test(secret)) {
+    send('ping');
+    setInterval(() => {
+      if (online && !busy && !document.hidden) send('ping');
+    }, 15000);
+  } else {
+    secret = '';
+    connected(false);
+  }
+})();
+</script>
+</body>
+</html>
