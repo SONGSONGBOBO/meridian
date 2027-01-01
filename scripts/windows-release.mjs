@@ -34,21 +34,24 @@ export function resolveWindowsReleaseOutput({
   root,
   version,
   explicitOutputDir,
+  channel = 'app',
   platform = process.platform,
   isPathLow,
   pathExists = fs.existsSync,
 }) {
-  const dist = path.resolve(root, 'dist');
-  if (platform !== 'win32') {
-    return explicitOutputDir ? path.resolve(root, explicitOutputDir) : dist;
-  }
-  if (!/^[0-9A-Za-z._+-]+$/.test(version)) {
+  if (!['app', 'variants', 'vision'].includes(channel)) throw new Error('无效的发布分类');
+  const local = path.resolve(root, 'release', channel);
+  if (platform !== 'win32') return explicitOutputDir ? path.resolve(root, explicitOutputDir) : local;
+  if (!/^[0-9A-Za-z._+-]+$/.test(version) || version === '.' || version === '..') {
     throw new Error('无效的版本号，无法选择 Windows 发布目录');
   }
 
+  const low = target => {
+    const paths = pathIntegrityChain(target, pathExists);
+    return isPathLow ? paths.some(isPathLow) : inspectWindowsPathsLow(paths).some(Boolean);
+  };
   const checkNormal = (target, label) => {
-    const low = pathIntegrityChain(target, pathExists).some(isPathLow);
-    if (low) {
+    if (low(target)) {
       throw new Error(`${label}位于低完整性（Low Integrity）目录：${target}。请选择普通用户可写文件夹，或重新解压可信发布包。`);
     }
   };
@@ -59,17 +62,28 @@ export function resolveWindowsReleaseOutput({
     return explicit;
   }
 
-  if (!pathIntegrityChain(dist, pathExists).some(isPathLow)) return dist;
-
-  const fallback = path.resolve(root, '..', 'releases', 'meridian', version);
-  try {
-    checkNormal(fallback, '备用发布目录');
-  } catch (error) {
-    throw new Error(
-      `项目 dist 位于低完整性目录，备用发布目录 ${fallback} 仍不可用：${error.message}`,
-    );
-  }
+  // A junction is a convenience for people browsing the project. Publication
+  // and cleanup use the independently derived, checked physical path only.
+  const entry = path.resolve(root, 'release');
+  if (!fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink() && !low(local)) return local;
+  const fallback = path.resolve(root, '..', 'releases', 'meridian', 'current', channel);
+  checkNormal(fallback, '备用发布目录');
   return fallback;
+}
+
+export function ensureProjectReleaseEntry(root, outputBase) {
+  const physical = path.dirname(outputBase);
+  const entry = path.resolve(root, 'release');
+  if (entry === physical) return;
+  if (physical !== path.resolve(root, '..', 'releases', 'meridian', 'current')) {
+    throw new Error('拒绝链接到非托管发布目录');
+  }
+  const existing = fs.lstatSync(entry, { throwIfNoEntry: false });
+  if (!existing) fs.symlinkSync(physical, entry, 'junction');
+  if (!fs.lstatSync(entry).isSymbolicLink()
+    || fs.realpathSync.native(entry).toLowerCase() !== physical.toLowerCase()) {
+    throw new Error('项目 release 入口已被其他目录占用，已保留原目录：' + entry);
+  }
 }
 
 export function inspectWindowsIntegrity(paths, {
@@ -347,6 +361,14 @@ export function assertReplaceableReleaseOutput(baseDir, name) {
 }
 
 export function prepareReleaseOutputBase(baseDir, label = '发布输出目录') {
+  if (process.platform === 'win32') {
+    for (let p = baseDir; ; p = path.dirname(p)) {
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error('发布写入路径不能经过链接：' + p);
+      }
+      if (path.dirname(p) === p) break;
+    }
+  }
   fs.mkdirSync(baseDir, { recursive: true });
   if (!fs.statSync(baseDir).isDirectory()) {
     throw new Error(`${label}不是文件夹：${baseDir}`);
