@@ -9,7 +9,8 @@ description = "Meridian desktop shell for Windows and macOS, powered by Tauri 2.
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["downloads", "library", "clipboard", "books", "videos"]
+default = ["downloads", "library", "clipboard", "books", "videos", "mail"]
+mail = ["dep:meridian-mail", "dep:notify-rust", "dep:base64", "dep:tempfile", "meridian-server/mail"]
 downloads = ["meridian-core/downloads", "meridian-server/downloads"]
 library = ["meridian-core/library", "meridian-server/library"]
 clipboard = ["meridian-core/clipboard", "meridian-server/clipboard"]
@@ -22,6 +23,7 @@ vision-burn = ["vision", "meridian-server/vision-burn"]
 everything = ["meridian-core/everything", "meridian-server/everything"]
 
 [dependencies]
+notify-rust = {version="4",optional=true}
 tauri = { version = "2", features = [] }
 rfd = "0.15"
 serde.workspace = true
@@ -30,6 +32,9 @@ tokio = { workspace = true }
 # Native copy/paste and history only use plain text.
 arboard = { version = "3", default-features = false }
 meridian-core = { default-features = false, path = "../../../crates/meridian-core" }
+meridian-mail = { optional = true, path = "../../../crates/meridian-mail" }
+base64 = { version = "0.22", optional = true }
+tempfile = { version = "3", optional = true }
 meridian-server = { default-features = false, path = "../../../crates/meridian-server" }
 uuid.workspace = true
 

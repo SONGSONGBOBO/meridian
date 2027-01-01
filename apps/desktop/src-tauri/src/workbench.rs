@@ -2,6 +2,12 @@ use crate::{startup, RuntimeInfo};
 
 #[path = "groups.rs"]
 mod groups;
+#[cfg(feature = "mail")]
+#[path = "mail.rs"]
+mod mail;
+#[cfg(feature = "mail")]
+#[path = "mail_jobs.rs"]
+mod mail_jobs;
 #[cfg(windows)]
 #[path = "tasks.rs"]
 mod tasks;
@@ -122,6 +128,7 @@ impl DesktopState {
             api_base: new_server.base_url.clone(),
             token: Some(self.token.clone()),
             desktop: true,
+            mail_enabled: cfg!(feature = "mail"),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
         };
@@ -929,6 +936,7 @@ pub(super) fn run() {
                 api_base: server.base_url.clone(),
                 token: Some(token.clone()),
                 desktop: true,
+                mail_enabled: cfg!(feature = "mail"),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 platform: std::env::consts::OS.to_string(),
             };
@@ -937,6 +945,25 @@ pub(super) fn run() {
                 && save_desktop_root(&data_dir, service.root()).is_err()
             {
                 eprintln!("[meridian-desktop] warning: save-desktop-root-failed");
+            }
+            #[cfg(feature = "mail")]
+            app.manage(meridian_mail::Mail::new(data_dir.clone()));
+            #[cfg(feature = "mail")]
+            app.manage(mail::Privacy::default());
+            #[cfg(feature = "mail")]
+            {
+                app.manage(mail_jobs::Workers::default());
+                if data_dir.join("mail-v1/mail.sqlite").is_file() {
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Ok(accounts) = handle.state::<meridian_mail::Mail>().accounts().await
+                        {
+                            for a in accounts {
+                                mail_jobs::restore(&handle, a.id).await;
+                            }
+                        }
+                    });
+                }
             }
             let state = DesktopState {
                 runtime: RwLock::new(runtime),
@@ -1011,6 +1038,10 @@ pub(super) fn run() {
                             continue;
                         }
                         last_hash = Some(hash);
+                        #[cfg(feature = "mail")]
+                        if watcher_app.state::<mail::Privacy>().suppress(&text) {
+                            continue;
+                        }
                         let _ = service.capture_clipboard_local(&text).await;
                     }
                 });
@@ -1024,6 +1055,50 @@ pub(super) fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime,
+            #[cfg(feature = "mail")]
+            mail::mail_home,
+            #[cfg(feature = "mail")]
+            mail::mail_help,
+            #[cfg(feature = "mail")]
+            mail::mail_privacy,
+            #[cfg(feature = "mail")]
+            mail::mail_check,
+            #[cfg(feature = "mail")]
+            mail::mail_recheck,
+            #[cfg(feature = "mail")]
+            mail::mail_discard,
+            #[cfg(feature = "mail")]
+            mail::mail_accept,
+            #[cfg(feature = "mail")]
+            mail::mail_remove,
+            #[cfg(feature = "mail")]
+            mail::mail_list,
+            #[cfg(feature = "mail")]
+            mail::mail_read,
+            #[cfg(feature = "mail")]
+            mail::mail_mark,
+            #[cfg(feature = "mail")]
+            mail::mail_download,
+            #[cfg(feature = "mail")]
+            mail::mail_send,
+            #[cfg(feature = "mail")]
+            mail_jobs::mail_settings,
+            #[cfg(feature = "mail")]
+            mail_jobs::mail_sync,
+            #[cfg(feature = "mail")]
+            mail::mail_search,
+            #[cfg(feature = "mail")]
+            mail::mail_local_read,
+            #[cfg(feature = "mail")]
+            mail::mail_notes,
+            #[cfg(feature = "mail")]
+            mail::mail_save_note,
+            #[cfg(feature = "mail")]
+            mail::mail_cache_clear,
+            #[cfg(feature = "mail")]
+            mail::mail_relocate,
+            #[cfg(feature = "mail")]
+            mail::mail_forward_files,
             #[cfg(windows)]
             tasks::task_snapshot,
             #[cfg(windows)]
@@ -1069,6 +1144,8 @@ pub(super) fn run() {
         }
         if matches!(event, tauri::RunEvent::Exit) {
             if let Some(state) = app.try_state::<DesktopState>() {
+                #[cfg(feature = "mail")]
+                mail_jobs::shutdown(app);
                 // Withdraw the LAN advertisement before shutting down the workspace.
                 let _ = tauri::async_runtime::block_on(state.disable_network_share());
                 let service = state
@@ -1304,6 +1381,7 @@ mod tests {
                 api_base: server.base_url.clone(),
                 token: Some(token.clone()),
                 desktop: true,
+                mail_enabled: cfg!(feature = "mail"),
                 version: "test".to_string(),
                 platform: "test".to_string(),
             }),

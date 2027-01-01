@@ -54,6 +54,7 @@ pub(super) fn run() {
                 api_base: server.base_url.clone(),
                 token: Some(token),
                 desktop: true,
+                mail_enabled: false,
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 platform: std::env::consts::OS.to_string(),
             };

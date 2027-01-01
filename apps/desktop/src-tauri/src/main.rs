@@ -18,6 +18,7 @@ struct RuntimeInfo {
     api_base: String,
     token: Option<String>,
     desktop: bool,
+    mail_enabled: bool,
     version: String,
     platform: String,
 }
