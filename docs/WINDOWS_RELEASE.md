@@ -2,17 +2,19 @@
 
 ## 发布目录
 
-- 使用 `pnpm package:release -- [选项]`，或 `node scripts/package-release.mjs [选项]`。
+- 双击 `scripts/package-release.cmd` 或从终端运行 `pnpm package:release`。先选预设或最后一项“自定义组合”，再选择便携版、安装包、独立服务端或多个产物。选择完成后可核对清单、重选或退出。用 `pnpm package:release --interactive --dry-run` 只预览。
+- 自动化构建直接传参。用 `--list` 查看预设，`--preset all` 生成全功能集成桌面版，`--features files,books,videos --targets server` 只构建文件、书架和视频服务。预设默认生成便携版，原有的无终端无参调用仍生成标准工作台的全部产物。
 - `--output-dir <目录>` 可显式覆盖输出目录；相对路径以仓库根目录为基准。
-- Windows 未指定 `--output-dir` 时，若项目 `dist` 或其祖先带低完整性（Low Integrity）标签，自动改用项目外的 `../releases/meridian/<版本号>/`；备用目录仍为低完整性时明确失败。普通项目与 CI 继续使用 `dist`。
+- 项目下的 `release/app/` 放全功能集成版和原有的标准完整包，`release/vision/` 放独立视觉包，`release/variants/` 放其他组合。版本号保留在目录名和 ZIP 文件名中。全功能包名包含 `-all`。外置原生视觉运行库的包名包含 `-no-runtime`。
+- 如果 Windows 的项目路径带有低完整性标记，脚本会校验 `../releases/meridian/current/` 并为项目创建指向它的 `release` 目录联接。发布与清理只使用实路径，写入前检查祖先目录，拒绝重解析到其他位置。不会修改项目权限。自定义输出路径必须为普通完整性目录，不走自动回退。
 - 完整性判断基于 Windows 安全描述符 SDDL，不依赖系统显示语言。暂存目录、文件与压缩包在发布前都会再次复检。
-- 只有存在匹配 `release.json` 且包含 `SHA256SUMS.txt` 的旧发布目录才能被替换；普通目录、文件或不匹配的压缩包不会被覆盖。
+- 替换前核对新旧包的 `release.json`、`SHA256SUMS.txt`、全部文件与 ZIP 条目。若程序正在使用，停止替换，保留运行进程和文件。默认新包发布成功后只清理当前分类下版本更低且同规格的完整旧包。跳过有本地修改、链接或被占用的旧包。自定义输出或预览不执行历史清理。
 - 未签名构建使用 `.scratch/package-target`；显式签名构建使用独立的 `.scratch/package-target-signed`，避免带签名的缓存 EXE 被下一次未签名构建复用。发布前还会核对实际签名状态与 `release.json` 的 `signing` 元数据。
 
 ## 普通权限验收
 
 ```powershell
-node scripts/check-windows-release.mjs --artifact ..\releases\meridian\0.2.0\Meridian-0.2.0-windows-x64.zip
+node scripts/check-windows-release.mjs --artifact .\release\app\Meridian-0.2.0-windows-x64.zip
 node scripts/check-windows-release.mjs --artifact <发布目录> --check-only
 ```
 
@@ -41,7 +43,7 @@ node scripts/check-windows-release.mjs --artifact <发布目录> --check-only
 
 ```powershell
 $env:MERIDIAN_WINDOWS_CERT_THUMBPRINT = '<40位SHA1指纹>'
-pnpm package:release -- --sign-windows --output-dir ..\releases\meridian\0.2.0
+pnpm package:release -- --sign-windows
 ```
 
 签名产物的静态校验同样需要上述环境变量；默认未签名产物不需要证书环境。

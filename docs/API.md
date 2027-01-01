@@ -183,7 +183,7 @@
 
 活动索引处于 `dirty` 时，`index` 结果仍可返回，并附带“结果可能不是最新”的 `notice`。远程请求（非本机回环）调用 `global=true`、`engine=index` 或 `engine=everything` 均返回 403。远程的 `auto` 会忽略本机索引并按允许的共享目录走原有有界目录搜索，`directory` 也只能访问主共享根和已授权共享目录，不能枚举本机索引、Everything 或数据目录。
 
-**Everything 配置**：`everything` 是 Windows 专用、显式启用的后端开关，不是 UI 开关，也不由 `full` 默认包含。它与原有 32 组 UI 特性组合形成 64 种前后端发布组合。运行前需安装并启动官方非 Lite 版 Everything，设置 `MERIDIAN_EVERYTHING_DLL` 为匹配进程架构的本机绝对 `.dll` 路径。服务只加载该官方 SDK DLL 并通过其 IPC 接口查询，不捆绑 DLL、不自动安装或启动 Everything、不请求管理员权限，也未自行实现 NTFS 元数据或 MFT/USN 读取。
+**Everything 配置**：`everything` 是 Windows 专用、显式启用的后端开关，不是 UI 开关，也不由 `full` 默认包含。它与六个可选 UI 功能的 64 组选择形成 128 种前后端发布组合。运行前需安装并启动官方非 Lite 版 Everything，设置 `MERIDIAN_EVERYTHING_DLL` 为匹配进程架构的本机绝对 `.dll` 路径。服务只加载该官方 SDK DLL 并通过其 IPC 接口查询，不捆绑 DLL、不自动安装或启动 Everything、不请求管理员权限，也未自行实现 NTFS 元数据或 MFT/USN 读取。
 
 ## 解析队列
 
@@ -453,6 +453,63 @@ SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知�
 | PUT /api/books/{id}/position | `{section,sections,fraction}`，序号从零起，fraction 是节内滚动比例 0–1，PDF 按页计 |
 | GET /api/books/{id}/marks | 按位置列出书签，每本至多 500 个 |
 | POST 或 DELETE /api/books/{id}/marks | 请求体同阅读位置，添加时另传 label |
+
+## 视觉辅助（`vision`，可选）
+
+视觉接口只在显式启用 `vision` 相关特性时注册，默认 `full` 不包含此功能。有两种形态：
+
+- **集成版**（`--features files,vision` 或 `full,vision`）：视觉接口与普通 Meridian 宿主 API 共存，沿用既有数据目录、共享根与业务配置。
+- **独立版**（只选 `vision`，Cargo 特性为 `vision-standalone`）：不创建普通 Meridian 的 `AppService`、共享根、主业务 SQLite、下载、剪贴板、配对或设置 API。服务实际只绑定 `127.0.0.1`；CLI `--host` 仅接受回环地址（推荐 `127.0.0.1`，也接受 `localhost`/`::1`），拒绝 `0.0.0.0` 等非本机地址。CLI 支持 `--port`、`--data-dir`、`--token`（环境变量 `MERIDIAN_TOKEN`），即使设置令牌也不会开放局域网。路由仅为 `/api/vision/*`、`/api/health`、`/api/system` 与嵌入的独立 Web 页面；其他 API 返回 404/405，不返回 SPA。`/api/system` 至少返回 `workspaceId`、`visionEnabled:true`、`localAccess:true`、`visionStandalone:true`、`platform` 与版本等必要公共字段，不泄露密钥。桌面端在内部生成随机令牌，并复用同一独立服务。
+
+所有视觉接口只允许本机 `AccessScope::Local`；来自 LAN 或其他非回环来源的请求返回 403，不暴露功能状态。鉴权复用现有请求头令牌，不接受查询令牌。所有非 `GET`/`HEAD`/`OPTIONS` 视觉请求还必须携带与 `GET /api/system.workspaceId` 一致的 `X-Meridian-Workspace`，包括 `POST /api/vision/runtime` 与 `POST /api/vision/jev`，缺失或过期返回 409 `workspace_changed`。项目 ID、样本 ID 与作业 ID 均由服务端生成，为 32 位小写十六进制；服务端不接受外部文件路径。
+
+集成版项目数据保存在 `<data-dir>/vision-v1/<root_identity>/<projectId>/`。独立版忽略 `MERIDIAN_ROOT` 与 `MERIDIAN_DATA_DIR`，默认数据目录在 Windows 为 `%APPDATA%\com.meridian.vision`（macOS 使用 Application Support，Linux 使用 XDG 数据目录），可用 `MERIDIAN_VISION_DATA_DIR` 或 `--data-dir` 覆盖；启动时创建 `<data-dir>/vision-v1` 作为隔离标记，项目只保存在 `vision-v1` 下的固定独立命名空间。两种形态的图像均不进入共享目录。
+
+项目与样本写接口使用 `revision` 做乐观并发控制，过期返回 409 `revision_conflict`；训练启动也校验项目 `revision`；错误沿用统一 `{code,message,details}` 信封。`Box` 为 `{classId,x,y,w,h}`，其中 `x`、`y` 是归一化中心坐标，`w`、`h` 是归一化宽高，范围 0..1，框必须位于图像内。图片上传仅接受 JPEG 或 PNG，单张不超过 8 MiB、边长不超过 8192 像素、总像素不超过 33,554,432；项目最多 2000 张图，每张最多 200 个框。`classId` 是 `classes` 的零基下标；已有类别只能追加，不能删除、修改或重排，同名类别拒绝。
+
+**项目、样本与数据集**
+
+| 方法 | 路径 | 请求 / 结果 |
+| --- | --- | --- |
+| GET | `/api/vision/projects` | `{projects:Summary[],pythonConfigured,jevConfigured,backends}`，`Summary={id,name,revision,count,reviewed}` |
+| POST | `/api/vision/projects` | `{name,classes}`；省略或空 `classes` 使用默认类别。返回完整 `Project` |
+| GET | `/api/vision/projects/{id}` | 返回 `Project={id,name,revision,classes,images:Sample[]}` |
+| PUT | `/api/vision/projects/{id}` | `{revision,name,classes}`；只允许追加类别。返回更新后的 `Project` |
+| DELETE | `/api/vision/projects/{id}?revision=N` | 204；训练任务进行中返回 409 `training_active` |
+| POST | `/api/vision/projects/{id}/images?revision=N&name=...&group=...` | 请求体是 JPEG 或 PNG 原始字节；`group` 省略或为空时使用服务端分配的样本 ID。返回 `{revision,image:Sample}`。重复内容返回 409 `duplicate_image` |
+| GET | `/api/vision/projects/{id}/images/{imageId}` | 返回原图字节，`Cache-Control: private, no-store` |
+| PUT | `/api/vision/projects/{id}/images/{imageId}` | `{revision,boxes,reviewed}`；`reviewed=true` 表示人工确认，空框表示确认负样本。返回 `{revision,image:Sample}` |
+| DELETE | `/api/vision/projects/{id}/images/{imageId}?revision=N` | 返回 `{revision}` |
+| GET | `/api/vision/projects/{id}/dataset` | 下载 YOLO zip：`data.yaml`、`images/train/`（有验证组时另有 `images/val/`）与对应 `labels/`。只包含 `reviewed=true` 的样本；没有已审样本返回 409 `dataset_empty` |
+
+`Sample={id,name,group,width,height,reviewed,boxes}`。`group` 表示同一段录像或同一场景片段，是防泄漏的最小单位。数据导出与训练共用同一分组规则：把所有 `reviewed=true` 样本的组名去重并按字典序排序，组数 `n<2` 时没有验证组；`n>=2` 时取排序后的最后 `ceil(n/5)` 个组作为验证集，其余为训练集。同一组不会同时进入训练和验证。只有一个组时只导出 `train`，不伪造 `val`；未审核样本和待审框从不参与导出或训练。
+
+**训练与受控推理**
+
+| 方法 | 路径 | 请求 / 结果 |
+| --- | --- | --- |
+| POST | `/api/vision/projects/{id}/train` | `{revision,epochs,imgsz,batch,device,base,backend?}`，返回 `Job`。`backend` 可选 `python`（默认）或 `burn`（仅允许 `auto` 设备）。`epochs` 为 1..500；`imgsz` 为 128..1280 且是 32 的倍数；`batch` 为 1..32；`device` 为 `auto`/`cpu`/`0`；`base` 为 `scratch`/`pretrained`/`previous` |
+| GET | `/api/vision/projects/{id}/train` | `{jobs:Job[]}`，最新在前，包括已结束任务 |
+| POST | `/api/vision/projects/{id}/train/{jobId}/cancel` | 请求体 `{}`，返回更新后的 `Job` |
+| GET | `/api/vision/projects/{id}/train/{jobId}/model` | 默认下载原生 `.pt` 或 `.bpk`。`?format=onnx` 下载已校验的 ONNX 文件，`?format=runtime` 导出带新项目 ID 的独立部署 ZIP。仅成功作业可下载。 |
+| POST | `/api/vision/projects/{id}/infer` | 单次推理请求，返回 `Observation` |
+| POST | `/api/vision/projects/{id}/infer/frame?options=...` | 图片帧以 `image/jpeg` 原始字节上传，返回相同的 `Observation` |
+| POST | `/api/vision/projects/{id}/warmup` | `{modelId?,ocr}`，至少启用一种能力。使用纯色帧预热 Rust ONNX 或 Burn，不返回检测结果，响应 `{backend,provider,ocrProvider?,latencyMs}`。 |
+| POST | `/api/vision/runtime` | 请求体 `{}`，主动探测 Python 运行时，返回 `Runtime`；缺依赖时返回 `ready=false` 和可读 `message` |
+
+`Job={id,projectId,revision,status,epoch,epochs,trainCount,valCount,createdAt,message,metrics,backend,hasModel,hasOnnx}`。`hasModel` 表示训练原生权重，`hasOnnx` 表示有 ONNX 与清单，部署项目允许只有后者。旧记录归为 `python`。列表不加载模型，首次推理和下载校验清单、类别、文件摘要。`status` 为 `queued|running|succeeded|failed|cancelled`，`createdAt` 为毫秒。至少需要两个不同的已审组，训练集至少一个目标。创建任务会冻结已审核的数据。`scratch` 以 YOLO11n 从零开始，`pretrained` 使用本机的 `MERIDIAN_VISION_WEIGHTS`（Python）或 `MERIDIAN_VISION_BURN_WEIGHTS`（Burn），`previous` 只使用同一项目、同一训练后端最近可用的成功权重。
+
+当 `GET /api/vision/projects` 返回 `binaryFrames: true` 时，连续采集优先使用 `/infer/frame`。请求体为单张 JPEG，最大 8 MiB。`options` 是经过 URL 编码的 JSON 对象，解码后不超过 2048 字节，只允许 `backend?`、`modelId?`、`ocr`、`confidence` 和 `roi?`，不包含图片内容、样本 ID 或文件名。该接口沿用普通推理的认证、本机访问和项目版本检查。未声明此能力的服务沿用 `/infer`。发送后不自动重试。前端双频模式先发 `{modelId,ocr:false,confidence,backend?}`，仅在检测通过并到达文字采样时间时，才用相同 JPEG 发 `{ocr:true,confidence,backend?,roi?}`。单独读字不传 `modelId`，Burn 对应的文字请求显式使用 ONNX。两路各最多一个在途请求。原生单路响应的 `provider` 表示该路设备，组合响应可用 `ocrProvider` 单独指示文字设备。帧号、时间和配对关系由采集客户端维护。同一视觉服务同时接收最多两个推理或预热请求，超限返回 HTTP 429 和 `inference_busy`。
+
+JSON 接口 `/infer` 的推理请求体为 `{backend?,modelId?,imageId?,frame?,ocr,confidence,roi?}`。`imageId` 与 `frame` 必须且只能提供一个；`imageId` 必须是当前项目的样本 ID，`frame` 是不带 data URL 前缀的纯 JPEG Base64，解码后不超过 8 MiB，不接受任意文件路径。`modelId` 必须是本项目成功作业 ID；未提供模型时 `ocr` 必须为 `true`。`confidence` 为 0..1；`roi` 可省略，用于限定 OCR 选区，坐标与框相同为中心坐标归一化值。`backend` 可选 `auto`（默认）、`onnx`、`python`、`burn`。自动模式按 BPK 或 ONNX 优先选择。可用的 Python 环境能接管未导出的 PT 及运行库不可用的情况。显式选择不会回退。`Observation={detections:Detection[],texts:OcrText[],latencyMs,blocked,reason?,backend,provider?,ocrProvider?,fallbackReason?}`；`Detection` 为 `Box` 加 `confidence`，`OcrText={text,confidence,x,y,w,h}`，均为全图归一化坐标。检测到类别 `verification_required`、OCR 命中验证/验证码/安全挑战词或 worker 主动标记时，服务端强制返回 `blocked=true`、空的 `detections` 与 `texts` 以及 `reason`；前端必须暂停并要求人工接管，手动重新开始，不自动恢复。
+
+`Runtime={ready,python,ultralytics,torch,cuda,device,ocr,pretrained,message,backends}`。Python 进程仅由 `MERIDIAN_VISION_PYTHON` 指定的绝对解释器启动，使用 `-I -u -X utf8`；不会自动安装依赖或下载模型。`pretrained` 仅反映是否配置了有效本地权重。Python worker 使用独立临时目录和清理后的环境变量，不继承 Meridian 或 OpenCode 密钥、令牌。
+
+`backends={python,onnx,ocr,burn,burnPretrained,profile}`。前五项是本机文件配置状态，`ocr` 指原生 OCR 组件。`profile` 为发布时的视觉组件组合。`Runtime.ready`、顶层 `ocr` 和 `pretrained` 仍描述 Python 环境。配置检查不保证 GPU 可用，请以预热或推理结果为准。
+
+**Jev / OpenCode 辅助建议**
+
+`POST /api/vision/jev` 请求体严格为 `{facts:string[],candidates:{id,label}[],consent:true}`。`facts` 为 1..48 条 `key=value` 形式的受限 ASCII 非敏感事实，禁止自由文本、OCR 原文、截图内容或日志；`candidates` 为 1..16 条受限 ASCII ID 与可读标签，服务端自动加入 `abstain`（不采取动作）。每次调用必须由用户明确设置 `consent:true`，且只能选择传入的建议或 `abstain`；结果不会自动执行。返回 `{choice,confidence}`，置信度为 0..1。服务端固定使用 OpenCode System One 的 `jev-1.16` 与固定端点，禁止透传自定义端点，不重定向、不自动重试，并有限频。未配置 `MERIDIAN_OPENCODE_API_KEY` 或 `OPENCODE_API_KEY` 时返回服务不可用错误，不产生外部调用；截图、原图和 OCR 原文绝不发送给该接口。
 
 ## 静态托管
 

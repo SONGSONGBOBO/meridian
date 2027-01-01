@@ -41,6 +41,39 @@ Meridian 是一个面向 **Web、Windows / macOS 桌面端与 Android TV** 的�
 - 本设备的下载目录与分片线程偏好独立保存。只有主机点击保存按钮才会更新服务端默认值。
 - `pnpm test:all` 运行 Web 行为测试、类型检查、构建、Rust 格式与严格 Clippy 检查及包含桌面端的全部测试。先执行 `pnpm build`，再用 `pnpm bench:server scale`、`pnpm bench:server archive` 和 Windows 上的 `pnpm bench:server upload` 测量独立测试数据。目录规模可附加 `--large` 测试 20,000 项。
 
+## 视觉辅助（可选）
+
+视觉模块用于本机、已获授权的离线游戏与测试素材，提供标注、按录制分组、训练、受控推理、辅助标注及显式确认的上位机动作协议。全功能预设 `all` 包含集成视觉，也可以单独打包。
+
+```powershell
+pnpm package:release --preset all                            # 主程序集成全部功能
+pnpm package:release --preset vision-full --targets server,portable
+pnpm package:release --preset vision-runtime                 # 独立 Rust 识别端
+pnpm package:release --features files,vision-label --targets portable
+```
+
+- **独立视觉版**：只选 `vision`（重复项去重后仍只有它）时生成独立产品 `Meridian Vision`（macOS 为 `Meridian Vision.app`），使用独立应用标识与数据目录，不含文件、下载、资料库、剪贴板、书架等宿主功能。`server`、`portable`、`installer` 目标及 `--no-ytdlp` 均可选。独立桌面默认把数据放在 `%APPDATA%\com.meridian.vision`，可用 `MERIDIAN_VISION_DATA_DIR` 覆盖，忽略普通版的 `MERIDIAN_ROOT`/`MERIDIAN_DATA_DIR`；只写 `vision-v1`。独立 `meridian-server.exe` 只允许本机，启动时显式传 `--host 127.0.0.1`，拒绝非本机 host，即使提供令牌也不会开放到局域网。
+- **集成版**：`vision` 与任何其他功能同选时自动补入 `files`，例如 `files,vision` 或 `full,vision`；入口在普通 Meridian 工作台内，沿用宿主配置与数据目录。`full` 默认仍不含 `vision`。
+
+Windows 独立包含 `server` 或 `portable` 目标时，包根提供 `启动视觉训练.cmd`（源文件 `scripts/vision/launch-vision.cmd`，纯 ASCII 双击脚本）；仅 `installer` 包直接运行 `*-setup.exe` 安装。启动器优先使用已存在且为绝对路径的 `MERIDIAN_VISION_PYTHON`，其次自动发现带 `.meridian-vision-env.json` 身份标记的 `%LOCALAPPDATA%\MeridianVision\runtime\Scripts\python.exe`，两者都没有时仍以纯标注模式启动并给出初始化指引；不会自动安装或下载模型。`启动视觉训练.cmd --check` 只检查包根、目标 EXE 和运行时状态；含 `portable` 时优先桌面端，仅 `server` 时强制 `--host 127.0.0.1`。
+
+训练/OCR/推理依赖由用户显式初始化到独立目录（CPU 或 NVIDIA `cuda128`，`torch==2.9.1`、`torchvision==0.24.1`、`ultralytics==8.4.267`、`rapidocr-onnxruntime==1.4.4`）；加 `-DryRun` 只打印方案，已有环境只校验身份，不覆盖用户目录，不全局安装：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\vision\setup-env.ps1 `
+  -EnvDir "$env:LOCALAPPDATA\MeridianVision\runtime" -Accelerator cpu
+```
+
+推荐流程：
+
+1. 导入首组截图或视频抽帧并人工标注；同一段录制使用同一 `group`，不同录制片段分组不同，同一组绝不跨 `train`/`val`。至少两个已审组后才能训练。
+2. 冷启动没有权重时，先人工确认一个固定 HUD 框，再用标注页 **「辅助标注 → 固定 HUD 匹配」** 对同分辨率空白未审帧生成待审框；也可在 **「YOLO 文本导入」** 预检并导入同名 `.txt`。结果均为待审，不覆盖已有框，不自动确认。
+3. 显式启动首轮训练（`scratch` 无需下载权重，`pretrained` 只读本地权重），查看任务指标并下载成功模型；新样本人工复核后再回流下一轮。
+4. 在“识别与联动”中可单次识别项目样本，也可主动开启本机视频回放或授权共享。连续识别时能分别调整检测、技能状态汇总和读字频率。文字取自已完成检测的画面，规则与难例只使用同帧结果。静态样本和视频回放只用于预览，`live` 只来自明确开始的共享会话。遇到验证、登录或安全挑战立即暂停，由人工接管。
+5. 动作建议每次需明确人工确认；Pico 2 只实现上位机协议与显式确认，不含固件或验证绕过；Jev 1.16 仅向 OpenCode System One 发送用户授权的结构化摘要，不发截图或 OCR 原文。
+
+独立/集成存储差异、启动器、环境变量、完整步骤与上游许可说明见 [docs/VISION.md](docs/VISION.md)，动作规则与 Pico 2 协议见 [docs/VISION_ACTIONS.md](docs/VISION_ACTIONS.md)。
+
 ## 局域网共享组
 
 从 Meridian 桌面端左侧打开 **共享组**。一台电脑创建组并验证成员设备，其他运行桌面端的电脑可作为服务器加入。所有服务器都需要启用局域网共享。原有单设备授权继续有效。
@@ -301,7 +334,7 @@ pnpm setup:tools                 # 下载 yt-dlp 发布件到 resources/bin/
 pnpm build                       # 等价于 pnpm build:web && pnpm build:server（release）
 cargo build -p meridian-server   # 快速调试构建，配合 pnpm demo
 
-# 3. 一键演示（重建 demo-data，启动 http://127.0.0.1:9001，自动播种演示内容）
+# 3. 一键演示（重建 .dev/demo/data，启动 http://127.0.0.1:19002，自动播种演示内容）
 pnpm demo
 ```
 
@@ -329,11 +362,10 @@ Web/CLI 模式不支持在界面内切换主共享目录：设置页只读展示
 ### 前端热更新开发
 
 ```powershell
-# 终端 A：后端（9001，数据目录自选）
-$env:MERIDIAN_ROOT = "Meridian Space"; $env:MERIDIAN_DATA_DIR = "demo-data"
-cargo run -p meridian-server -- --port 9001
+# 终端 A 只在本机 19001 启动开发后端
+pnpm dev:server
 
-# 终端 B：Vite 开发服务器（1420，/api 代理到 9001）
+# 终端 B 启动 Vite（1420，/api 代理到 19001）
 pnpm dev:web
 ```
 
@@ -341,6 +373,7 @@ pnpm dev:web
 
 ```powershell
 pnpm dev:desktop                # Tauri 开发模式（Vite 1420 + 嵌入核心）
+pnpm dev:vision                 # 独立视觉版开发模式（同样使用 Vite 1420）
 pnpm build:desktop              # 平台安装包：Windows NSIS / macOS .app + .dmg
 ```
 
@@ -360,7 +393,44 @@ pnpm build:desktop              # 平台安装包：Windows NSIS / macOS .app + 
 
 ### 按功能打包（Windows / macOS）
 
-在项目根目录运行 `pnpm package:release`。不带参数时仍生成完整包。想缩小体积，先选实际要分发的产物，再选需要的功能。可以在任意命令末尾加 `--dry-run` 查看配置和输出路径。
+在项目根目录运行 `pnpm package:release`，Windows 也可双击 `scripts/package-release.cmd`。两个入口使用同一份中文菜单。选择方案、选择产物、核对输出后再开始。输入 `0` 可退出。菜单会显示本次选择对应的可复用命令。
+
+| 方案 | 命令行参数 | 功能 |
+| --- | --- | --- |
+| 1. 全功能集成版（菜单默认） | `--preset all` | 标准工作台、完整视觉模块、Windows 上的 Everything 适配器，集成到同一个 Meridian |
+| 2. 标准工作台 | `--preset standard` | 文件、下载、资料库、剪贴板、书架、视频 |
+| 3. 轻量文件版 | `--preset lite` | 文件管理与共享 |
+| 4. 影音工作台 | `--preset media` | 文件、下载、资料库、视频 |
+| 5. 独立视觉训练版 | `--preset vision-full` | 标注、训练、识别 |
+| 6. 独立视觉识别版 | `--preset vision-runtime` | 识别与联动 |
+| 7. 自定义组合 | `--features <功能列表>` | 自选模块、视觉能力、运行库、下载工具和产物 |
+
+自定义菜单接受编号或英文名，可用空格或逗号多选。如选择 `5 6`，再选产物 `3`，就会打包带文件管理、书架和视频的服务端。单选视觉生成独立应用。若要将视觉整合到主程序，选择文件管理和视觉即可。
+
+```powershell
+pnpm package:release --list
+pnpm package:release --interactive --dry-run
+pnpm package:release --preset all
+pnpm package:release --preset vision-runtime --targets portable,installer
+pnpm package:release --features files,books,videos,vision-inference --targets server --vision-runtime-dir .dev/vision/vision-runtime
+```
+
+预设默认生成便携桌面版。用 `--targets installer` 只生成安装包，`--targets full` 生成全部产物。直接传入参数会跳过菜单。持续集成和无终端的旧式无参调用保持标准工作台与全部产物。只预览时加 `--dry-run`，不构建、不发布、不清理。
+
+Windows 预设需要原生视觉运行库时，优先使用 `.dev/vision/vision-runtime/` 中符合清单的文件。用 `--vision-runtime-dir <目录>` 指定其他来源，或用 `--external-runtime` 由运行环境提供。未找到默认目录时预设会提示运行库外置。外置包名称带 `no-runtime`，与内置包分开。Python 训练需要另配 Python 环境。Everything 需要另配软件及 SDK DLL。
+
+日常使用从项目的 `release/` 打开程序。版本号保留在包名中，升级后仍从同一分类进入。
+
+| 路径 | 用途 |
+| --- | --- |
+| `release/app/` | 全功能集成版和原有的标准完整包 |
+| `release/vision/` | 独立视觉版各配置，训练和纯识别可并存 |
+| `release/variants/` | 自选功能、集成视觉、精简单端等其他组合 |
+| `.dev/<desktop、vision、server 或 demo>/` | 各开发入口的独立数据、共享目录和缓存 |
+| `target/`、`apps/web/dist/` | 普通 Cargo 和前端编译产物 |
+| `.scratch/package-target*/`、`.scratch/package-web/` | 打包专用缓存和前端产物 |
+
+使用开发命令时无需退出已发布的程序。开发桌面使用随机回环端口，关闭局域网共享、历史库导入和剪贴板自动采集。开发 Web、桌面与独立视觉版共用 Vite 1420，三者一次启动一个。调试程序的默认数据库与正式版分开。请勿把 `target/` 或 `.scratch/` 下的可执行文件用作日常启动入口，构建与清理会改动这些目录。
 
 ```sh
 # 仅文件与共享功能，生成一个桌面安装器
@@ -375,28 +445,35 @@ pnpm package:release --features library,books --targets server
 # 文件、剪贴板和解析下载，生成便携版，运行时再提供 yt-dlp
 pnpm package:release --features clipboard,downloads --targets portable --no-ytdlp
 
-# 保留所有功能，只生成桌面便携版和服务端，不带安装器或 yt-dlp
-pnpm package:release --targets portable,server --no-ytdlp
+# 保留全部功能，生成便携版和服务端，运行时另配 yt-dlp
+pnpm package:release --preset all --targets portable,server --no-ytdlp
+
+# 视觉单独打包，或把标注功能集成到文件工作台
+pnpm package:release --preset vision-full
+pnpm package:release --features files,vision-label --targets server,portable
 ```
 
-`files` 始终保留，`downloads`、`library`、`clipboard`、`books` 和 `videos` 五个可选功能可独立组合，共 32 种 Web/UI 功能组合。默认完整包启用这五项全部。Windows 另有仅后端可用的 `everything` 开关，不属于 Web UI，也不由 `full` 默认启用。它与 32 组 UI 组合构成 64 种前后端发布组合，非 Windows 平台拒绝该开关。`--features` 和 `--targets` 都接受逗号分隔的列表，省略某一项或设为 `full` 会选中该项的全部内容。功能和产物可独立组合。
+`--features` 与 `--preset` 二选一。`--features all` 等价于 `--preset all`。旧写法 `--features full` 代表标准工作台，可追加 `vision-full` 或 `everything`。直接使用其他 `--features` 组合时默认生成全部产物，按需使用 `--vision-runtime-dir` 附带原生运行库。只选择 `vision` 或 `vision-*` 生成独立视觉版，其他组合自动包含 `files`。仅 Windows 支持 `everything`。
 
-需要 Windows Everything 适配时，必须显式列出后端开关，例如：
+Windows 上也可以只给标准工作台增加 Everything 支持。
 
 ```sh
-pnpm package:release --features files,downloads,library,clipboard,books,videos,everything --targets full
+pnpm package:release --features full,everything --targets full
 ```
 
 该开关只编译适配器，不会把 Everything 或其 DLL 打进发布包。运行环境还需满足上文“可选 Everything”的配置。
 
 | 功能 | 包含内容 |
 | --- | --- |
-| `files` | 始终保留文件管理、标签、预览、共享与设置。只选此项可生成基础版。本机有 ffmpeg 时仍可生成本地视频缩略图。 |
+| `files` | 除独立 `vision` 外始终保留文件管理、标签、预览、共享与设置。只选此项可生成基础版。本机有 ffmpeg 时仍可生成本地视频缩略图。 |
 | `downloads` | 链接解析、下载队列、查重、历史和媒体工具。关闭后不运行解析和下载任务，仍可从共享目录下载已有文件。 |
 | `library` | 资料库、档案详情和目录扫描。可独立索引本地文件。 |
 | `clipboard` | 剪贴板历史、桌面自动记录和跨设备共享。普通复制粘贴不依赖此模块。 |
 | `books` | 书架、文档导入与阅读器。关闭时排除 PDF.js、Worker、字符映射和备用字体。 |
 | `videos` | 独立视频首页 `/videos`、沉浸播放 `/watch?path=...`、继续观看与客户端收藏/历史。复用资料库内部索引；关闭后相关页面和接口不构建，沿用通用文件预览。 |
+| `vision` | 本机视觉标注、训练与受控识别。单独选择为独立 `Meridian Vision` 产品，与其他功能同选时自动补入 `files`。保留原 Python 入口。 |
+| `vision-label` / `vision-inference` / `vision-runtime` | 纯标注、带标注的 Rust ONNX 识别或精简识别端。均不需要 Python。 |
+| `vision-train-rust` / `vision-train-python` / `vision-full` | 可选 Burn 训练、Python 训练或多后端独立版。外置模型和引擎配置见 [视觉组件](docs/VISION.md#选择训练和识别组件)。 |
 
 | 产物 | Windows | macOS |
 | --- | --- | --- |
@@ -407,11 +484,31 @@ pnpm package:release --features files,downloads,library,clipboard,books,videos,e
 - 启用 `downloads` 时默认内置 yt-dlp，缺少本机平台的工具时自动执行 `pnpm setup:tools`。加 `--no-ytdlp` 可以保留下载功能，运行时通过 PATH、`MERIDIAN_YTDLP` 或「设置 → 媒体工具」提供工具。未开启下载时自动跳过获取和打包。ffmpeg、ffprobe 始终由运行环境提供。
 - 安装器与 macOS 应用自带所选资源，单独分发它们时不重复附带外部副本。服务端和 Windows 便携版共用一份 `resources/bin`。Windows 便携版解压后如有此目录，请与 EXE 一起保留。
 - 前端和 Rust 使用同一组特性。脚本将前端写入 `.scratch/package-web/<功能组合>`，在 `.scratch/package-target`（签名构建使用 `package-target-signed`）编译，保留普通开发构建及运行中的程序。输出目录名为 `Meridian-<版本>-<平台>-<架构>[选项后缀]/` 并生成同名 ZIP；包内有 `release.json`、`使用说明.txt`、`README.md`、`LICENSE` 和 `SHA256SUMS.txt`。相同组合重新打包会替换该组合的输出。
-- Windows 默认输出到仓库的 `dist/`。如果默认输出路径链处于低完整性目录，脚本会自动回退到仓库上级的 `../releases/meridian/<版本>/`；备用目录仍为低完整性时拒绝继续。使用 `--output-dir <目录>` 可指定输出根（相对路径按仓库根解析），显式目录同样必须处于正常完整性；所有暂存文件和 ZIP 在发布前都会拒绝低完整性路径或文件。
+- Windows 默认在项目的 `release/` 下发布。若项目路径带有低完整性标记，会使用项目内的 `release` 目录联接访问普通权限的 `../releases/meridian/current/`。两处看到的是同一份文件。脚本检查实际写入路径，拒绝覆盖已有的其他目录或联接。
+- Windows 默认发布成功后，只清理同分类下更早稳定版本中同架构、功能、目标、签名状态和运行库模式的程序目录与配套 ZIP。发现进程占用、额外文件、链接或校验失败会保留旧包。项目和模型应放在程序包之外。显式指定 `--output-dir <目录>` 或使用 `--dry-run` 时不清理历史版本。
 - Windows 默认生成未签名包，`release.json` 的 `signing` 为 `unsigned`，脚本会核对可执行文件与安装包确实未带签名。仅在显式传入 `--sign-windows` 时签名：证书指纹必须是 40 位 SHA1 十六进制值，只从环境变量 `MERIDIAN_WINDOWS_CERT_THUMBPRINT` 读取；证书须存在于 `Cert:\CurrentUser\My` 且带私钥，系统需有 Windows SDK `signtool.exe`（或通过 `TAURI_WINDOWS_SIGNTOOL_PATH` 指定）。签名采用 SHA256 与时间戳（默认 `http://timestamp.digicert.com`，可用 `MERIDIAN_WINDOWS_TIMESTAMP_URL` 改为其他 HTTP(S) 地址），构建后验证服务端、便携版和安装包；不会自动申请或安装证书。签名可改善分发信任，但不保证 SmartScreen 提示一定消失。完整检查与发布流程见 [docs/WINDOWS_RELEASE.md](docs/WINDOWS_RELEASE.md)。
-- `--skip-install` 跳过依赖安装，`--run-tests` 在发布构建前测试所选 Rust 特性。用 `pnpm test:package` 检查 32 组 UI 与 `everything` 叠加的 64 种组合规则，`pnpm test:package:web` 验证全部 32 种前端组合，`pnpm test:all` 测试完整默认配置。对含服务端的包，解压后可执行 `node scripts/check-server-package.mjs "<解压出的包目录>"`，检查哈希、内嵌资源和接口，测试使用临时数据及随机回环端口。
+- `--skip-install` 跳过依赖安装，`--run-tests` 在发布构建前测试所选 Rust 特性。用 `pnpm test:package` 检查独立 `vision`、集成组合与 `everything` 叠加规则，`pnpm test:package:web` 验证全部 64 种前端组合，`pnpm test:all` 测试完整默认配置。对含服务端的包，解压后可执行 `node scripts/check-server-package.mjs "<解压出的包目录>"`，检查哈希、内嵌资源和接口，测试使用临时数据及随机回环端口。
 - 兼容 `--skip-server` 和 `--skip-desktop`。Windows 仍可双击 `scripts/package-release.cmd` 或运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Features files,clipboard -Targets portable -SkipInstall`，支持 `-NoYtDlp`、`-RunTests` 和 `-DryRun`。
 - macOS 需在装有 Xcode Command Line Tools、Rust 和 Node/pnpm 的 Mac 上运行，也可使用 `pnpm package:release:mac` 加相同参数。正式分发可通过 Tauri 配置 Apple 签名和公证。
+
+### 清理非依赖构建数据
+
+`target` 中反复编译积累的增量缓存和 `.scratch` 临时测试数据可能达到上百 GB。清理脚本默认只删除可再生的非依赖数据，**保留 `target/*/deps`、`target/*/build`、`.scratch/package-target*`（打包依赖缓存）、`node_modules` 与 Cargo/Rustup 缓存**，不会删除共享目录、应用数据库或配置：
+
+```sh
+# 清理增量缓存、.scratch 临时数据和前端构建产物
+pnpm clean:artifacts
+
+# 只预览将删除的路径与大小，不实际删除
+pnpm clean:artifacts -- --dry-run
+
+# 兼容旧参数。所有清理方式均保留 release/、旧 dist/ 和 .dev/ 数据
+pnpm clean:artifacts -- --keep-releases
+
+# 连 target 全部编译缓存和 .scratch/package-target* 一起清理（下次构建需全量编译）
+pnpm clean:artifacts -- --all
+# 或 pnpm clean:all
+```
 
 ## 配置与存储
 
