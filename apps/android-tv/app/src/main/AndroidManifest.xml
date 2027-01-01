@@ -6,11 +6,15 @@
     <application
         android:label="Meridian TV"
         android:allowBackup="false"
+        android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_transfer"
         android:icon="@drawable/ic_launcher"
         android:banner="@drawable/banner"
         android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
+        <activity android:name=".BiliActivity" android:exported="false"
+            android:screenOrientation="landscape" android:windowSoftInputMode="adjustResize"
+            android:theme="@style/BiliTheme"/>
         <activity android:name=".MainActivity" android:exported="true"
             android:screenOrientation="landscape" android:windowSoftInputMode="adjustResize">
             <intent-filter>

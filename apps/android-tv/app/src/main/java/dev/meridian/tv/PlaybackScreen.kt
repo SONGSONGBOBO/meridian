@@ -5,23 +5,33 @@ package dev.meridian.tv
 import android.content.Context
 import android.net.Uri
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup.LayoutParams
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -59,81 +69,82 @@ internal fun playlistItem(play: Playback, server: Server): MediaItem {
         .build()
 }
 
-// Intercept transport keys before PlayerView opens its control bar. When the
-// bar is visible, leave the D-pad to its time bar, subtitle and track menus.
-private class RemotePlayerView(context: Context) : PlayerView(context) {
-    var skip: (Int) -> Unit = {}
-    var showInfo: () -> Unit = {}
-    private var handled = KeyEvent.KEYCODE_UNKNOWN
+// This is a loading target for Media3's sample buffers, not a total memory limit.
+internal fun videoBufferTarget(heapBytes: Long): Int =
+    (heapBytes / 4)
+        .coerceIn(
+            DefaultLoadControl.DEFAULT_MIN_BUFFER_SIZE.toLong(),
+            DefaultLoadControl.DEFAULT_MUXED_BUFFER_SIZE.toLong(),
+        )
+        .toInt()
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        val current = player ?: return super.dispatchKeyEvent(event)
-        if (event.action == KeyEvent.ACTION_UP && code == handled) {
-            handled = KeyEvent.KEYCODE_UNKNOWN
-            return true
-        }
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            when (code) {
-                KeyEvent.KEYCODE_MEDIA_NEXT,
-                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                    if (event.repeatCount == 0)
-                        skip(if (code == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1)
-                }
-                else -> {
-                    if (isControllerFullyVisible) return super.dispatchKeyEvent(event)
-                    when (code) {
-                        KeyEvent.KEYCODE_DPAD_UP -> if (event.repeatCount == 0) showInfo()
-                        KeyEvent.KEYCODE_DPAD_LEFT -> current.seekBack()
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> current.seekForward()
-                        KeyEvent.KEYCODE_DPAD_CENTER,
-                        KeyEvent.KEYCODE_ENTER ->
-                            if (event.repeatCount == 0) {
-                                if (current.playWhenReady) current.pause() else current.play()
-                            }
-                        else -> return super.dispatchKeyEvent(event)
-                    }
-                }
-            }
-            handled = code
-            return true
-        }
-        return super.dispatchKeyEvent(event)
+private fun buildPlayer(
+    context: Context,
+    connection: Session,
+    audioOnly: Boolean,
+    probe: PlaybackProbe,
+): ExoPlayer {
+    val factory = OkHttpDataSource.Factory(connection.server.client).setTransferListener(probe)
+    val loadControl = DefaultLoadControl.Builder()
+    if (!audioOnly) {
+        // Media3's default video target alone can exceed a small TV's entire app heap.
+        loadControl.setTargetBufferBytes(videoBufferTarget(Runtime.getRuntime().maxMemory()))
     }
+    return ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+        .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        .setLoadControl(loadControl.build())
+        .setBandwidthMeter(probe.meter)
+        .setSeekBackIncrementMs(10_000)
+        .setSeekForwardIncrementMs(10_000)
+        .setAudioAttributes(AudioAttributes.DEFAULT, true)
+        .setHandleAudioBecomingNoisy(true)
+        .build()
 }
 
 @Composable
 fun PlaybackScreen(model: TvModel, connection: Session, request: Playback) {
+    key(request, LocalLifecycleOwner.current) { PlaybackContent(model, connection, request) }
+}
+
+@Composable
+private fun PlaybackContent(model: TvModel, connection: Session, request: Playback) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val file = request.media
+    val audioOnly = file.kind == "audio"
+    val namespace = remember { connection.info.namespace }
+    val changedRoot = namespace != connection.info.namespace
     var failure by remember { mutableStateOf("") }
     var intro by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf(false) }
-    val player = remember {
-        val factory = OkHttpDataSource.Factory(connection.server.client)
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
-            .setSeekBackIncrementMs(10_000)
-            .setSeekForwardIncrementMs(10_000)
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-    }
-    var view by remember { mutableStateOf<PlayerView?>(null) }
-    fun save() {
-        if (loaded && player.currentPosition >= 0)
-            model.progress(
-                connection.info.namespace,
-                file,
-                if (ended) 0 else player.currentPosition,
-                player.duration,
-            )
-    }
-    DisposableEffect(player) {
-        val session = MediaSession.Builder(context, player).build()
+    var paused by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(false) }
+    var seekHint by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<Media?>(null) }
+    val probe = remember { PlaybackProbe(context) }
+    val player = remember { buildPlayer(context, connection, audioOnly, probe) }
+    var view by remember { mutableStateOf<RemotePlayerView?>(null) }
+    val save: () -> Unit =
+        remember(player) {
+            // Pause, stop and disposal often arrive together. Save an identical
+            // position only once, without writing on every buffering transition.
+            var previous: Pair<Long, Long>? = null
+            return@remember {
+                val position = if (ended) 0L else player.currentPosition
+                val current = position to player.duration
+                if (loaded && position >= 0 && previous != current) {
+                    previous = current
+                    model.progress(namespace, file, position, current.second)
+                }
+            }
+        }
+
+    DisposableEffect(player, lifecycle) {
+        var session: MediaSession? = null
+        var firstResume = true
         val listener =
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -142,16 +153,26 @@ fun PlaybackScreen(model: TvModel, connection: Session, request: Playback) {
                         ended = false
                     }
                     if (playbackState == Player.STATE_ENDED) {
+                        info = false
                         ended = true
                         save()
                     }
                 }
 
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    if (!isPlaying) save()
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    paused = !playWhenReady
+                    if (!playWhenReady) save()
+                }
+
+                override fun onEvents(player: Player, events: Player.Events) {
+                    view?.keepScreenOn =
+                        player.isPlaying ||
+                            (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    save()
+                    info = false
                     failure =
                         when (error.errorCode) {
                             in 3000..4999 -> "电视无法解码此文件，请尝试其他版本"
@@ -161,47 +182,105 @@ fun PlaybackScreen(model: TvModel, connection: Session, request: Playback) {
                 }
             }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                player.pause()
-                save()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (!ended && failure.isEmpty() && model.error.isEmpty()) player.prepare()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    session = MediaSession.Builder(context, player).build()
+                    if (firstResume && model.error.isEmpty()) player.play()
+                    firstResume = false
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    session?.release()
+                    session = null
+                    player.pause()
+                    view?.keepScreenOn = false
+                    save()
+                }
+                // stop() releases codecs and network loaders, retaining the item,
+                // track choices and playback position for the next prepare().
+                Lifecycle.Event.ON_STOP -> player.stop()
+                else -> Unit
             }
         }
-        lifecycle.addObserver(observer)
+        player.addAnalyticsListener(probe)
         player.addListener(listener)
         player.setMediaItem(playlistItem(request, connection.server), request.start)
-        player.prepare()
-        player.playWhenReady = true
+        lifecycle.addObserver(observer)
         onDispose {
             save()
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
+            player.removeAnalyticsListener(probe)
+            view?.keepScreenOn = false
             view?.player = null
-            session.release()
+            session?.release()
             player.release()
         }
     }
 
+    LaunchedEffect(player, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(10_000)
+                if (player.isPlaying) save()
+            }
+        }
+    }
     LaunchedEffect(player) {
-        delay(3200)
+        delay(3_800)
         intro = false
-        while (true) {
-            delay(10_000)
-            if (player.isPlaying) save()
+    }
+    LaunchedEffect(seekHint) {
+        if (seekHint.isNotEmpty()) {
+            delay(1_200)
+            seekHint = ""
+        }
+    }
+    LaunchedEffect(model.error, changedRoot) {
+        if (changedRoot) player.stop() else if (model.error.isNotEmpty()) player.pause()
+    }
+
+    val error = model.error.ifBlank { failure }
+    val switching = pending != null && model.busy
+    val finished = ended || error.isNotEmpty() || changedRoot
+    val covered = info || finished || switching
+    fun leave() {
+        model.cancel()
+        model.back()
+    }
+    fun closeInfo(controls: Boolean = false) {
+        info = false
+        view?.setOverlayVisible(false)
+        if (controls) view?.showController()
+    }
+    fun switchTo(item: Media) {
+        if (model.busy) return
+        pending = item
+        info = false
+        model.open(item)
+    }
+    fun skipItem(step: Int) {
+        val item = model.neighbor(step)
+        if (item != null) switchTo(item) else seekHint = if (step > 0) "本页已是最后一项" else "本页已是第一项"
+    }
+    BackHandler {
+        when {
+            switching -> {
+                model.cancel()
+                pending = null
+            }
+            finished -> leave()
+            info -> closeInfo()
+            view?.isControllerFullyVisible == true -> {
+                view?.hideController()
+                view?.requestFocus()
+            }
+            else -> leave()
         }
     }
 
-    fun exit() {
-        if (info) {
-            info = false
-            view?.requestFocus()
-        } else if (view?.isControllerFullyVisible == true && failure.isEmpty() && !ended)
-            view?.hideController()
-        else {
-            model.cancel()
-            model.back()
-        }
-    }
-    BackHandler { exit() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
@@ -209,103 +288,184 @@ fun PlaybackScreen(model: TvModel, connection: Session, request: Playback) {
                     layoutParams =
                         LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
                     this.player = player
-                    controllerShowTimeoutMs = 3800
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    setShowSubtitleButton(true)
-                    setShowNextButton(false)
-                    setShowPreviousButton(false)
-                    setShowFastForwardButton(true)
-                    setShowRewindButton(true)
-                    isFocusable = true
-                    showInfo = { info = true }
-                    skip = { step -> model.neighbor(step)?.let { model.open(it) } }
+                    setControllerVisibilityListener(
+                        PlayerView.ControllerVisibilityListener {
+                            controlsVisible = it == View.VISIBLE
+                        }
+                    )
+                    showInfo = {
+                        intro = false
+                        info = true
+                    }
+                    feedback = { seekHint = it }
+                    skip = { skipItem(it) }
                     view = this
                     requestFocus()
                 }
             },
+            update = { it.setOverlayVisible(covered) },
             modifier = Modifier.fillMaxSize(),
         )
-        if (intro && !info && !ended && failure.isBlank()) {
-            val hint =
-                when {
-                    request.changed -> "文件已更新，从头播放"
-                    request.start > 0 -> "已从 " + clockText(request.start) + " 继续播放"
-                    else -> "左右快进快退  ·  上键查看信息  ·  下键打开控制栏"
+        if (!covered) {
+            if (audioOnly) {
+                Text(
+                    file.title,
+                    Modifier.align(Alignment.Center).padding(horizontal = 48.dp),
+                    color = White,
+                    fontSize = 26.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!controlsVisible && (intro || paused)) {
+                val hint =
+                    when {
+                        paused -> "已暂停   ·   确认键继续播放"
+                        request.changed -> "文件已更新，从头播放"
+                        request.start > 0 -> "已从 " + clockText(request.start) + " 继续播放"
+                        else -> "确认键暂停   ·   左右快退快进 10 秒"
+                    }
+                Column(
+                    Modifier.padding(horizontal = 36.dp, vertical = 26.dp)
+                        .background(Panel.copy(.86f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        file.title,
+                        color = White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(hint, color = Mint, fontSize = 16.sp)
+                    Label("上键查看播放性能   ·   下键打开控制栏", White)
                 }
-            Column(
-                Modifier.padding(32.dp).background(Color(0xb5081420), tileShape).padding(14.dp)
-            ) {
-                Text(file.title, color = White, maxLines = 1)
-                Text(hint, color = Mint, fontSize = small)
+            }
+            if (!controlsVisible && seekHint.isNotEmpty()) {
+                Text(
+                    seekHint,
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = 72.dp)
+                        .background(Ink.copy(.94f), tileShape)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    color = Mint,
+                    fontSize = 19.sp,
+                )
             }
         }
-        if (file.kind == "audio" && failure.isBlank() && !ended)
-            Text(file.title, modifier = Modifier.align(Alignment.Center), color = White)
-        if (info && !ended && failure.isEmpty() && model.error.isEmpty()) {
-            val video = player.videoFormat
-            val audio = player.audioFormat
-            val format =
-                listOfNotNull(
-                        video
-                            ?.takeIf { it.width > 0 && it.height > 0 }
-                            ?.let { it.width.toString() + " × " + it.height },
-                        video?.sampleMimeType?.removePrefix("video/"),
-                        audio?.sampleMimeType?.removePrefix("audio/"),
-                        if (player.duration > 0) clockText(player.duration) else null,
-                    )
-                    .joinToString("   ·   ")
+        if (info && !finished && !switching) {
             Column(
                 Modifier.align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Ink.copy(.95f))
-                    .padding(horizontal = 34.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 26.dp, vertical = 18.dp)
+                    .background(Panel.copy(.94f), RoundedCornerShape(22.dp))
+                    .padding(horizontal = 36.dp, vertical = 22.dp)
+                    .onPreviewKeyEvent { key ->
+                        val event = key.nativeKeyEvent
+                        val code = event.keyCode
+                        val first = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+                        when (code) {
+                            KeyEvent.KEYCODE_INFO,
+                            KeyEvent.KEYCODE_MENU -> if (first) closeInfo()
+                            KeyEvent.KEYCODE_DPAD_DOWN -> if (first) closeInfo(controls = true)
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (first) skipItem(-1)
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> if (first) skipItem(1)
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
+                    },
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(file.title, color = White, fontSize = 20.sp, maxLines = 1)
-                Label(connection.info.label + "   ·   原片直放   ·   " + format, Mint)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Action("收起", initial = true) { exit() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text("播放性能", color = Mint, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        file.title,
+                        Modifier.weight(1f),
+                        color = White,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Label(
+                        connection.info.label + "   ·   原片直放",
+                        Mist,
+                        Modifier.widthIn(max = 235.dp),
+                    )
+                }
+                PlaybackMetrics(player, probe, audioOnly)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Action("收起", initial = true) { closeInfo() }
                     Action("从头播放") {
                         player.seekTo(0)
                         player.play()
-                        exit()
+                        closeInfo()
                     }
-                    model.neighbor(-1)?.let { previous -> Action("上一项") { model.open(previous) } }
-                    model.neighbor(1)?.let { next -> Action("下一项") { model.open(next) } }
-                    Action(if (model.records[file.path]?.favorite == true) "取消收藏" else "收藏") {
+                    model.neighbor(-1)?.let { previous -> Action("上一项") { switchTo(previous) } }
+                    model.neighbor(1)?.let { next -> Action("下一项") { switchTo(next) } }
+                    val favorite = model.records[file.path]?.favorite == true
+                    Action(if (favorite) "取消收藏" else "收藏", selected = favorite) {
                         model.bookmark(file)
                     }
+                    Action("控制栏") { closeInfo(controls = true) }
                 }
             }
         }
-        if (ended || failure.isNotEmpty() || model.error.isNotEmpty()) {
-            val error = model.error.ifBlank { failure }
+        if (switching) {
+            Text(
+                "正在打开  " + pending?.title,
+                Modifier.align(Alignment.Center)
+                    .padding(32.dp)
+                    .background(Ink.copy(.95f), tileShape)
+                    .padding(20.dp),
+                color = White,
+                fontSize = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else if (finished) {
+            val target = pending?.takeIf { model.error.isNotEmpty() }
             Column(
-                Modifier.align(Alignment.Center).background(Ink, tileShape).padding(28.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.align(Alignment.Center)
+                    .padding(32.dp)
+                    .widthIn(max = 540.dp)
+                    .background(Panel.copy(.96f), RoundedCornerShape(24.dp))
+                    .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text(error.ifBlank { "已播放完毕" }, color = White)
+                Label(target?.title ?: file.title, if (error.isBlank()) Mint else Amber)
+                Text(
+                    error.ifBlank { if (changedRoot) "共享目录已切换，请重新选择" else "已播放完毕" },
+                    color = White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val next = model.neighbor(1)
-                    if (ended && next != null && error.isBlank()) {
-                        Action("下一项", initial = true) { model.open(next) }
+                    val next =
+                        if (ended && error.isBlank() && !changedRoot) model.neighbor(1) else null
+                    if (next != null) Action("下一项", initial = true) { switchTo(next) }
+                    if (!changedRoot) {
+                        Action(if (error.isBlank()) "重新播放" else "重试", initial = next == null) {
+                            if (target != null) switchTo(target)
+                            else {
+                                model.cancel()
+                                if (ended) player.seekTo(0)
+                                failure = ""
+                                ended = false
+                                player.prepare()
+                                player.play()
+                            }
+                        }
                     }
-                    Action(
-                        if (ended) "重新播放" else "重试",
-                        initial = !ended || next == null || error.isNotEmpty(),
-                    ) {
-                        model.cancel()
-                        if (ended) player.seekTo(0)
-                        failure = ""
-                        ended = false
-                        player.prepare()
-                        player.play()
-                        view?.requestFocus()
-                    }
-                    Action("返回") {
-                        model.cancel()
-                        model.back()
-                    }
+                    Action("返回", initial = changedRoot) { leave() }
                 }
             }
         }

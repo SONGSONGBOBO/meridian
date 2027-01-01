@@ -5,6 +5,14 @@ import org.junit.Test
 
 class ModelTest {
     @Test
+    fun artworkBudgetScalesWithMemoryClass() {
+        assertEquals(12, artBudgetMiB(128, true))
+        assertEquals(8, artBudgetMiB(48, true))
+        assertEquals(28, artBudgetMiB(256, false))
+        assertEquals(16, artBudgetMiB(96, false))
+    }
+
+    @Test
     fun explicitLanOnly() {
         assertEquals("http://192.168.0.4:9001", lanOrigin("192.168.0.4"))
         assertEquals("http://10.0.0.9:3000", lanOrigin("http://10.0.0.9:3000/"))

@@ -15,6 +15,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -91,6 +93,12 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     var focusPath by mutableStateOf<String?>(null)
         private set
+
+    private val visible = MutableStateFlow(true)
+
+    fun foreground(active: Boolean) {
+        visible.value = active
+    }
 
     private var job: Job? = null
     private val trail = mutableListOf<Pair<Browse, String?>>()
@@ -274,6 +282,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                     // Stop polling once the scan finishes; never poll off-page.
                     while (page.scanning) {
                         delay(3000)
+                        visible.first { it }
                         val updated = fetch()
                         // Don't move a focused card during a background scan.
                         if (page.entries.isEmpty() || !updated.scanning) page = updated

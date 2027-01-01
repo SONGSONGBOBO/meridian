@@ -1,9 +1,13 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#091522</item>
+        <item name="android:windowBackground">#08090C</item>
         <item name="android:windowFullscreen">true</item>
-        <item name="android:colorAccent">#85DFCB</item>
+        <item name="android:colorAccent">#A2DBFF</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="BiliTheme" parent="AppTheme">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#ffabc6</item>
     </style>
 </resources>

@@ -1,15 +1,19 @@
 package dev.meridian.tv
 
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -17,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -24,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -31,13 +37,14 @@ import coil.request.ImageRequest
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-internal val Ink = Color(0xff091522)
-internal val Panel = Color(0xff162838)
-internal val White = Color(0xfff6f6eb)
-internal val Mist = Color(0xffadbdca)
-internal val Mint = Color(0xff85dfcb)
-internal val Amber = Color(0xffffcd9c)
-internal val tileShape = RoundedCornerShape(9.dp)
+internal val Ink = Color(0xff08090c)
+internal val Panel = Color(0xff202126)
+internal val White = Color(0xfffafafc)
+internal val Mist = Color(0xffbfc1c9)
+internal val Mint = Color(0xffa2dbff)
+internal val Amber = Color(0xffffcf92)
+internal val tileShape = RoundedCornerShape(12.dp)
+internal val pill = RoundedCornerShape(50)
 internal val small = 13.sp
 
 internal fun clockText(ms: Long): String {
@@ -46,19 +53,35 @@ internal fun clockText(ms: Long): String {
     else "%d:%02d".format(Locale.ROOT, sec / 60, sec % 60)
 }
 
-internal fun Media.caption() =
-    listOfNotNull(
-            format.takeIf { !folder && it.isNotBlank() },
-            if (duration > 0) clockText(duration) else null,
-            if (bytes >= 1073741824) "%.1f GB".format(Locale.ROOT, bytes / 1073741824.0)
-            else if (bytes > 0) "%.1f MB".format(Locale.ROOT, bytes / 1048576.0) else null,
-            author.takeIf { it.isNotBlank() },
-        )
-        .joinToString("   ·   ")
+internal fun Media.displayTitle(): String =
+    if (playable && title.endsWith(".$format", true)) title.substringBeforeLast('.') else title
+
+internal fun Media.sizeLabel(): String? =
+    when {
+        bytes >= 1073741824 -> "%.1f GB".format(Locale.ROOT, bytes / 1073741824.0)
+        bytes > 0 -> "%.1f MB".format(Locale.ROOT, bytes / 1048576.0)
+        else -> null
+    }
 
 @Composable
 internal fun Label(text: String, color: Color = Mist, modifier: Modifier = Modifier) {
     Text(text, modifier, color, fontSize = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+// Animate only a composited layer so horizontal navigation doesn't lay out the
+// adjacent controls a second time. Keep focus state visible without animation.
+@Composable
+internal fun Modifier.lift(focused: Boolean, peak: Float = 1.055f): Modifier {
+    val scale =
+        animateFloatAsState(
+            if (focused) peak else 1f,
+            tween(if (focused) 150 else 115),
+            label = "Focus lift",
+        )
+    return graphicsLayer {
+        scaleX = scale.value
+        scaleY = scale.value
+    }
 }
 
 @Composable
@@ -67,34 +90,73 @@ internal fun Action(
     modifier: Modifier = Modifier,
     initial: Boolean = false,
     selected: Boolean = false,
+    icon: ImageVector? = null,
+    emphasis: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
     if (initial)
-        LaunchedEffect(Unit) {
+        LaunchedEffect(requester) {
             withFrameNanos {}
             requester.requestFocus()
         }
-    Box(
+    val foreground = if (focused) Ink else if (selected && !emphasis) Mint else White
+    val fill =
+        when {
+            focused -> White
+            emphasis -> Color(0xffefeff4).copy(.23f)
+            selected -> Mint.copy(.16f)
+            else -> White.copy(.115f)
+        }
+    Row(
         modifier
             .focusRequester(requester)
             .onFocusChanged { focused = it.isFocused }
-            .clip(tileShape)
-            .background(if (focused) White else if (selected) Mint.copy(.15f) else Panel)
+            .lift(focused, if (emphasis) 1.065f else 1.026f)
+            .clip(pill)
+            .background(fill)
             .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 38.dp)
-            .padding(horizontal = 15.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = if (emphasis) 43.dp else 38.dp)
+            .padding(horizontal = if (emphasis) 22.dp else 15.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
+        if (icon != null)
+            Icon(icon, null, Modifier.size(if (emphasis) 22.dp else 17.dp), tint = foreground)
         Text(
             label,
-            color = if (focused) Ink else if (selected) Mint else White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
+            color = foreground,
+            fontSize = if (emphasis) 16.sp else 14.sp,
+            fontWeight = if (emphasis) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+internal fun RoundAction(
+    label: String,
+    icon: ImageVector,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier.onFocusChanged { focused = it.isFocused }
+            .lift(focused, 1.09f)
+            .size(42.dp)
+            .clip(pill)
+            .background(
+                if (focused) White
+                else if (active) White.copy(.31f) else Color(0xff54565e).copy(.58f)
+            )
+            .border(.7.dp, White.copy(.17f), pill)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(21.dp), tint = if (focused) Ink else White)
     }
 }
 
@@ -104,173 +166,103 @@ internal fun Brand(large: Boolean = false) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Canvas(Modifier.size(if (large) 42.dp else 26.dp)) {
-            drawCircle(Mist.copy(.52f), size.width * .326f, style = Stroke(size.width * .04f))
-            rotate(-32f) {
-                drawOval(
-                    White,
-                    Offset(size.width * .04f, size.height * .33f),
-                    androidx.compose.ui.geometry.Size(size.width * .92f, size.height * .34f),
-                    style = Stroke(size.width * .055f),
-                )
-            }
-            drawCircle(Mint, size.width * .112f)
-        }
+        OrbitMark(if (large) 40 else 26)
         Text(
             "Meridian",
             color = White,
-            fontSize = if (large) 25.sp else 16.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = if (large) 24.sp else 17.sp,
+            fontWeight = FontWeight.Bold,
             letterSpacing = (-.5).sp,
         )
     }
 }
 
-// Draw once per size. The contour lines echo Meridian's tilted orbit without
-// decoding a large splash bitmap on a 4K device.
 @Composable
-internal fun Horizon(modifier: Modifier, seed: Int = 0) {
-    Box(
-        modifier.drawWithCache {
-            val w = size.width
-            val h = size.height
-            val variant = (seed xor (seed ushr 12)) and 7
-            val colors =
-                when (variant) {
-                    3 -> listOf(Color(0xff19273d), Color(0xff4b85a4), Color(0xfff4b89f))
-                    4 -> listOf(Color(0xff241531), Color(0xff9f4a63), Color(0xffe8a284))
-                    5 -> listOf(Color(0xff152843), Color(0xff305477), Color(0xff98d1ea))
-                    6 -> listOf(Color(0xff191c37), Color(0xff43477f), Color(0xffda9dae))
-                    7 -> listOf(Color(0xff103440), Color(0xff388b89), Color(0xffecdca7))
-                    1 -> listOf(Color(0xff243558), Color(0xff865d6c), Color(0xfff4bc8a))
-                    2 -> listOf(Color(0xff17223e), Color(0xff535e9b), Color(0xffd7a8be))
-                    else -> listOf(Color(0xff0e2337), Color(0xff21606a), Color(0xff8acad0))
-                }
-            val sky = Brush.verticalGradient(colors, endY = h * .73f)
-            val moon =
-                Offset(
-                    w * (if (w > 2.15f * h || seed == 0) .735f else .28f + variant * .058f),
-                    h * (.32f + .025f * (variant % 5)),
-                )
-            val radius = minOf(w, h) * .165f
-            val glow =
-                Brush.radialGradient(
-                    listOf(Amber.copy(.24f), Color.Transparent),
-                    moon,
-                    radius * 2.5f,
-                )
-            val ridges =
-                (0..3).map { band ->
-                    Path().apply {
-                        moveTo(0f, h)
-                        for (i in 0..55) {
-                            val x = i / 55f
-                            val y =
-                                .60 +
-                                    .095 * band +
-                                    .09 * kotlin.math.sin(8.0 * x + band * 2 + seed % 5) +
-                                    .025 * kotlin.math.cos(i * 1.18 + band * 5) +
-                                    .012 * kotlin.math.sin(i * 11.2)
-                            lineTo(x * w, (y * h).toFloat())
-                        }
-                        lineTo(w, h)
-                        close()
-                    }
-                }
-            onDrawBehind {
-                drawRect(sky)
-                drawRect(glow)
-                for (i in 1..24) {
-                    drawCircle(
-                        White.copy(.42f),
-                        if (i % 3 == 0) 1.1.dp.toPx() else .6.dp.toPx(),
-                        Offset(w * ((i * 73 % 109) / 109f), h * ((i * 29 % 53) / 114f)),
-                    )
-                }
-                drawCircle(if (variant in 1..3) White else Color(0xffffe0ad), radius, moon)
-                if (variant == 1 || variant == 6) {
-                    drawCircle(
-                        colors.first(),
-                        radius * .9f,
-                        moon - Offset(radius * .3f, radius * .2f),
-                    )
-                }
-                if (variant % 3 == 0)
-                    rotate(-21f, moon) {
-                        drawOval(
-                            White.copy(.55f),
-                            moon - Offset(radius * 2.6f, radius * .55f),
-                            androidx.compose.ui.geometry.Size(radius * 5.2f, radius * 1.1f),
-                            style = Stroke(.9.dp.toPx()),
-                        )
-                    }
-                if (variant == 2 || variant == 5 || variant == 7) {
-                    drawRect(Ink.copy(.42f), Offset(0f, h * .61f))
-                    for (i in 0..18) {
-                        val y = h * (.62f + i * .018f)
-                        val reach = radius * (.12f + (i * 13 % 23) * .021f)
-                        drawLine(
-                            White.copy(.44f - i * .02f),
-                            Offset(moon.x - reach, y),
-                            Offset(moon.x + reach, y),
-                            strokeWidth = h * .005f,
-                        )
-                    }
-                    drawPath(ridges.last(), Ink.copy(.76f))
-                } else if (variant == 1 || variant == 4) {
-                    for (i in 0..20) {
-                        val x = i * w / 20f
-                        val y = h * (.44f + (i * 19 % 29) * .012f)
-                        drawRect(
-                            Ink.copy(.87f),
-                            Offset(x, y),
-                            androidx.compose.ui.geometry.Size(w * .052f, h - y),
-                        )
-                        for (j in 1..4) if ((i + j) % 3 != 0)
-                            drawLine(
-                                Amber.copy(.5f),
-                                Offset(x + w * .012f, y + h * .044f * j),
-                                Offset(x + w * .026f, y + h * .044f * j),
-                                h * .009f,
-                            )
-                    }
-                } else {
-                    ridges.forEachIndexed { i, p -> drawPath(p, Ink.copy(.42f + i * .19f)) }
-                }
-            }
+internal fun OrbitMark(edge: Int) {
+    Canvas(Modifier.size(edge.dp)) {
+        drawCircle(Mist.copy(.52f), size.width * .326f, style = Stroke(size.width * .04f))
+        rotate(-32f) {
+            drawOval(
+                White,
+                Offset(size.width * .04f, size.height * .33f),
+                androidx.compose.ui.geometry.Size(size.width * .92f, size.height * .34f),
+                style = Stroke(size.width * .055f),
+            )
         }
-    )
+        drawCircle(White, size.width * .112f)
+    }
 }
 
 @Composable
-internal fun Artwork(item: Media, server: Server, loader: ImageLoader, large: Boolean = false) {
-    if (!item.playable && item.kind != "image") return
-    val context = LocalContext.current
-    // During fast D-pad travel the large backdrop only follows a settled selection.
-    var displayed by remember(server) { mutableStateOf<Media?>(if (large) null else item) }
-    LaunchedEffect(item, large) {
-        if (large) delay(190)
-        displayed = item
+internal fun Artwork(
+    item: Media,
+    server: Server,
+    loader: ImageLoader,
+    large: Boolean = false,
+    placeholder: Int = 0,
+) {
+    if (!item.playable && item.kind != "image") {
+        MissingArt(placeholder, Modifier.fillMaxSize())
+        return
     }
-    val image = displayed ?: return
-    var useLocal by remember(image) { mutableStateOf(false) }
-    val request =
-        remember(server, image, large, useLocal) {
-            val source = if (useLocal) image.copy(poster = null) else image
-            ImageRequest.Builder(context)
-                .data(server.art(source, large))
-                .size(if (large) 1280 else 426, if (large) 720 else 240)
-                .crossfade(false)
-                .build()
+    val context = LocalContext.current
+    if (large) {
+        // Only commit a finished request. While travelling across a shelf, leave
+        // the previous image in place. Never draw the generic backdrop between
+        // two successful loads. Cancel old requests when the selection changes.
+        val frame by
+            produceState<ImageBitmap?>(null, loader, item.path, item.version, item.poster) {
+                delay(100)
+                suspend fun fetch(source: Media): ImageBitmap? {
+                    val request =
+                        ImageRequest.Builder(context)
+                            .data(server.art(source, large = true))
+                            .size(1280, 720)
+                            .build()
+                    val result = loader.execute(request)
+                    return (result.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                }
+                value =
+                    fetch(item)
+                        ?: if (item.poster != null) fetch(item.copy(poster = null)) else null
+            }
+        Crossfade(
+            targetState = frame,
+            modifier = Modifier.fillMaxSize(),
+            animationSpec = tween(240),
+            label = "Featured artwork",
+        ) { image ->
+            if (image != null)
+                Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Fjords(Modifier.fillMaxSize())
         }
-    AsyncImage(
-        request,
-        null,
-        loader,
-        Modifier.fillMaxSize(),
-        contentScale = ContentScale.Crop,
-        onError = { if (image.poster != null) useLocal = true },
-    )
+        return
+    }
+    var localFallback by remember(item.path, item.version) { mutableStateOf(false) }
+    val source = if (localFallback) item.copy(poster = null) else item
+    val url = remember(server, source.path, source.version, source.poster) { server.art(source) }
+    val request =
+        remember(url) {
+            ImageRequest.Builder(context).data(url).size(426, 240).crossfade(120).build()
+        }
+    // A quickly traversed card never enters Coil or occupies a server slot.
+    var ready by remember(url) { mutableStateOf(false) }
+    var loaded by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(url) {
+        delay(55L)
+        ready = true
+    }
+    if (!loaded) MissingArt(placeholder, Modifier.fillMaxSize())
+    if (ready)
+        AsyncImage(
+            request,
+            null,
+            loader,
+            Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            onSuccess = { loaded = true },
+            onError = { if (item.poster != null) localFallback = true },
+        )
 }
 
 @Composable
@@ -280,12 +272,13 @@ internal fun Poster(
     loader: ImageLoader,
     record: Record?,
     modifier: Modifier,
+    slot: Int,
     initial: Boolean,
     onFocus: () -> Unit,
     click: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.035f else 1f, tween(110), label = "poster")
+    val scale = animateFloatAsState(if (focused) 1.06f else 1f, tween(150), label = "poster")
     val requester = remember { FocusRequester() }
     if (initial)
         LaunchedEffect(Unit) {
@@ -300,18 +293,20 @@ internal fun Poster(
                 if (focused) onFocus()
             }
             .clickable(role = Role.Button, onClick = click),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Box(
             Modifier.fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
+                    scaleX = scale.value
+                    scaleY = scale.value
+                    shadowElevation = if (focused) 14.dp.toPx() else 0f
+                    shape = tileShape
                 }
                 .clip(tileShape)
                 .background(Panel)
-                .then(if (focused) Modifier.border(2.5.dp, White, tileShape) else Modifier)
+                .then(if (focused) Modifier.border(2.dp, White, tileShape) else Modifier)
         ) {
             if (item.folder || !item.playable && item.kind != "image") {
                 Canvas(Modifier.align(Alignment.Center).size(42.dp)) {
@@ -333,40 +328,68 @@ internal fun Poster(
                 }
                 if (!item.folder) Label(item.format, White, Modifier.align(Alignment.Center))
             } else {
-                Horizon(Modifier.fillMaxSize(), item.path.hashCode())
-                Artwork(item, server, loader)
+                Artwork(item, server, loader, placeholder = slot)
             }
-            if (item.duration > 0 || (record?.item?.duration ?: 0L) > 0L) {
-                val duration = record?.item?.duration?.takeIf { it > 0 } ?: item.duration
+            val validRecord = record?.takeIf { it.item.version == item.version }
+            val duration = validRecord?.item?.duration?.takeIf { it > 0 } ?: item.duration
+            if (duration > 0) {
+                val pos = resumePoint(validRecord, item)
+                Box(
+                    Modifier.align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(.46f)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(.64f))
+                            )
+                        )
+                )
                 Text(
                     clockText(duration),
-                    modifier =
-                        Modifier.align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .background(Color.Black.copy(.72f), RoundedCornerShape(4.dp))
-                            .padding(4.dp, 1.dp),
+                    Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = if (pos > 0) 13.dp else 7.dp),
+                    fontWeight = FontWeight.SemiBold,
                     color = White,
                     fontSize = 11.sp,
                 )
-                val pos = resumePoint(record, item)
-                if (pos > 0 && duration > 0)
-                    Box(
-                        Modifier.align(Alignment.BottomStart)
-                            .padding(5.dp)
-                            .fillMaxWidth((pos.toFloat() / duration).coerceIn(0f, 1f))
-                            .height(3.dp)
-                            .background(Mint)
+                if (pos > 0)
+                    ProgressLine(
+                        pos,
+                        duration,
+                        Modifier.align(Alignment.BottomCenter).padding(9.dp),
                     )
             }
-            if (record?.favorite == true) Text("★", Modifier.padding(8.dp), color = Amber)
+            if (record?.favorite == true)
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(23.dp)
+                        .clip(pill)
+                        .background(Color.Black.copy(.5f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Favorite, "已收藏", Modifier.size(14.dp), tint = White)
+                }
         }
         Text(
-            item.title,
-            color = if (focused) White else Mist,
+            item.displayTitle(),
+            color = if (focused) White else Color(0xffd2d2d7),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontSize = 14.sp,
-            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+internal fun ProgressLine(position: Long, duration: Long, modifier: Modifier) {
+    if (duration <= 0) return
+    Box(modifier.fillMaxWidth().height(3.dp).clip(pill).background(White.copy(.32f))) {
+        Box(
+            Modifier.fillMaxHeight()
+                .fillMaxWidth((position.toFloat() / duration).coerceIn(0f, 1f))
+                .background(White)
         )
     }
 }
