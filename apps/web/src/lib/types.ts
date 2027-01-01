@@ -67,6 +67,7 @@ export interface SystemInfo extends ParseSettings {
   tools: ToolsInfo;
   remoteRoots: SharedRootInfo[];
   localAccess: boolean;
+  visionEnabled?: boolean;
   server?: ServerMeta;
 }
 
