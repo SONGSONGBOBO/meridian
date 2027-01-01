@@ -14,6 +14,16 @@ import {
   resolveWindowsSigningOptions,
   verifyWindowsAuthenticode,
 } from './windows-release.mjs';
+import {
+  assertStandaloneDataIsolation,
+  isVisionStandalonePlan,
+  sanitizedBaseEnvironment,
+  verifyStandalonePackageFiles,
+  verifyVisionPackageRuntime,
+} from './check-server-package.mjs';
+import {
+  visionProfileRequiresRuntime,
+} from './vision-profiles.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -22,18 +32,14 @@ export function buildIsolatedLaunchEnv(baseEnv, {
   rootDir,
   profileDir,
   startupLog,
+  standalone = false,
 }) {
-  const env = { ...baseEnv };
-  for (const key of [
-    'MERIDIAN_TOKEN', 'MERIDIAN_LEGACY_DB', 'LANF_DB',
-    'MERIDIAN_YTDLP', 'MERIDIAN_FFMPEG', 'MERIDIAN_FFPROBE',
-  ]) {
-    delete env[key];
-  }
+  const env = sanitizedBaseEnvironment(baseEnv);
   return {
     ...env,
-    MERIDIAN_DATA_DIR: dataDir,
-    MERIDIAN_ROOT: rootDir,
+    ...(standalone
+      ? { MERIDIAN_VISION_DATA_DIR: dataDir }
+      : { MERIDIAN_DATA_DIR: dataDir, MERIDIAN_ROOT: rootDir }),
     WEBVIEW2_USER_DATA_FOLDER: profileDir,
     MERIDIAN_DISABLE_CLIPBOARD: '1',
     MERIDIAN_DISABLE_NETWORK_SHARE: '1',
@@ -80,7 +86,7 @@ function verifyHashes(root) {
   }
 }
 
-function assertOrdinaryPermissions() {
+function assertOrdinaryPermissions(env = process.env) {
   const check = spawnSync(
     'powershell.exe',
     [
@@ -89,7 +95,7 @@ function assertOrdinaryPermissions() {
       "$principal=New-Object Security.Principal.WindowsPrincipal($identity); " +
       "if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 43 }",
     ],
-    { encoding: 'utf8', windowsHide: true },
+    { encoding: 'utf8', windowsHide: true, env: sanitizedBaseEnvironment(env) },
   );
   if (check.error) throw check.error;
   if (check.status !== 0) {
@@ -97,7 +103,7 @@ function assertOrdinaryPermissions() {
   }
 }
 
-function extractZip(zip, destination) {
+function extractZip(zip, destination, env = process.env) {
   const result = spawnSync(
     'powershell.exe',
     [
@@ -106,7 +112,11 @@ function extractZip(zip, destination) {
       '[IO.Compression.ZipFile]::ExtractToDirectory($env:MERIDIAN_ZIP, $env:MERIDIAN_EXTRACT)',
     ],
     {
-      env: { ...process.env, MERIDIAN_ZIP: zip, MERIDIAN_EXTRACT: destination },
+      env: {
+        ...sanitizedBaseEnvironment(env),
+        MERIDIAN_ZIP: zip,
+        MERIDIAN_EXTRACT: destination,
+      },
       encoding: 'utf8',
       windowsHide: true,
     },
@@ -143,21 +153,27 @@ function verifySigningMetadata(root, metadata, env) {
     ownExecutables.push(path.join(root, installers[0]));
   }
   if (signing === 'unsigned') {
-    for (const file of ownExecutables) assertWindowsExecutableUnsigned(file, env);
+    const toolEnv = sanitizedBaseEnvironment(env);
+    for (const file of ownExecutables) assertWindowsExecutableUnsigned(file, toolEnv);
     return;
   }
   const options = resolveWindowsSigningOptions(true, env);
+  const toolEnv = sanitizedBaseEnvironment(env);
+  if (env.TAURI_WINDOWS_SIGNTOOL_PATH) {
+    toolEnv.TAURI_WINDOWS_SIGNTOOL_PATH = env.TAURI_WINDOWS_SIGNTOOL_PATH;
+  }
   for (const file of ownExecutables) {
-    verifyWindowsAuthenticode(file, options.certificateThumbprint, env);
+    verifyWindowsAuthenticode(file, options.certificateThumbprint, toolEnv);
   }
 }
 
-async function stopChild(child, exited) {
+async function stopChild(child, exited, env = process.env) {
   if (exited || child.exitCode !== null) return;
   if (child.pid) {
     spawnSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
       stdio: 'ignore',
       windowsHide: true,
+      env: sanitizedBaseEnvironment(env),
     });
   }
   await Promise.race([
@@ -180,7 +196,7 @@ export async function checkWindowsRelease({
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120) {
     throw new Error('--timeout 必须在 1 到 120 秒之间');
   }
-  assertOrdinaryPermissions();
+  assertOrdinaryPermissions(env);
 
   const artifactPath = path.resolve(artifact);
   assert.ok(fs.existsSync(artifactPath), `找不到产物：${artifactPath}`);
@@ -195,14 +211,27 @@ export async function checkWindowsRelease({
     if (fs.statSync(artifactPath).isDirectory()) {
       fs.cpSync(artifactPath, extracted, { recursive: true });
     } else {
-      extractZip(artifactPath, extracted);
+      extractZip(artifactPath, extracted, env);
     }
     const packageRoot = findPackageRoot(extracted);
     const metadata = JSON.parse(fs.readFileSync(path.join(packageRoot, 'release.json'), 'utf8'));
     assert.ok(Array.isArray(metadata.features) && Array.isArray(metadata.targets), 'release.json 缺少 features/targets');
+    const standalone = isVisionStandalonePlan(metadata);
+    const visionProfile = verifyVisionPackageRuntime(packageRoot, metadata, { windows: true });
     verifyHashes(packageRoot);
     assertWindowsPathsNormal(collectTree(packageRoot), '解压后的产物');
     verifySigningMetadata(packageRoot, metadata, env);
+    if (standalone) {
+      assert.equal(metadata.bundledYtDlp, false, '独立版不应附带 yt-dlp');
+      verifyStandalonePackageFiles(packageRoot, {
+        windows: true,
+        requireLauncher:
+          metadata.targets.includes('portable') || metadata.targets.includes('server'),
+        visionProfile,
+        legacyCompatibility:
+          metadata.visionProfile === undefined && metadata.visionRuntime === undefined,
+      });
+    }
 
     if (metadata.targets.includes('portable')) {
       assert.ok(fs.existsSync(path.join(packageRoot, 'meridian-desktop.exe')), '缺少 meridian-desktop.exe');
@@ -226,6 +255,17 @@ export async function checkWindowsRelease({
       return { metadata, packageRoot };
     }
     assert.ok(fs.existsSync(desktop), '缺少 meridian-desktop.exe');
+    if (
+      visionProfile
+      && visionProfileRequiresRuntime(visionProfile)
+      && metadata.visionRuntime?.mode === 'external'
+      && !fs.existsSync(path.join(packageRoot, 'vision-runtime'))
+    ) {
+      console.log(
+        `视觉 profile ${visionProfile} 的原生运行库按约定外置且未随包提供；跳过桌面启动检查。`,
+      );
+      return { metadata, packageRoot };
+    }
 
     const runRoot = path.join(tempRoot, 'run');
     const dataDir = path.join(runRoot, 'data');
@@ -238,6 +278,7 @@ export async function checkWindowsRelease({
       rootDir,
       profileDir,
       startupLog,
+      standalone,
     });
 
     let stderr = '';
@@ -281,14 +322,21 @@ export async function checkWindowsRelease({
         (diagnostics.length ? `\n${diagnostics.join('\n')}` : ''),
       );
     }
-    assert.ok(
-      fs.existsSync(path.join(dataDir, 'meridian.sqlite')),
-      '桌面程序未完成数据目录与内置服务初始化',
-    );
-    console.log(`普通权限启动检查 OK（${timeoutSeconds}s 内保持运行，隔离数据目录已初始化）`);
+    if (standalone) {
+      assertStandaloneDataIsolation(runRoot, dataDir);
+      console.log(
+        `独立版普通权限启动检查 OK（${timeoutSeconds}s 内保持运行，MERIDIAN_VISION_DATA_DIR 已初始化 vision-v1，未创建主程序 SQLite）`,
+      );
+    } else {
+      assert.ok(
+        fs.existsSync(path.join(dataDir, 'meridian.sqlite')),
+        '桌面程序未完成数据目录与内置服务初始化',
+      );
+      console.log(`普通权限启动检查 OK（${timeoutSeconds}s 内保持运行，隔离数据目录已初始化）`);
+    }
     return { metadata, packageRoot };
   } finally {
-    if (child) await stopChild(child, exited);
+    if (child) await stopChild(child, exited, env);
     if (!keepTemp) {
       try {
         fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -309,8 +357,10 @@ function usage() {
     '  --check-only       只检查结构、哈希、完整性标签和签名元数据，不启动桌面程序',
     '  --keep-temp        保留隔离临时目录以便排查',
     '',
-    '检查在普通权限下运行，仅启动本次子进程；使用独立 MERIDIAN_DATA_DIR、',
-    'MERIDIAN_ROOT、WEBVIEW2_USER_DATA_FOLDER，并关闭剪贴板、网络共享与旧库导入。',
+    '检查在普通权限下运行，仅启动本次子进程，并清理继承的 API 密钥与外部配置。',
+    '普通版使用独立 MERIDIAN_DATA_DIR、MERIDIAN_ROOT；独立版使用 MERIDIAN_VISION_DATA_DIR，',
+    '并校验 vision-v1 初始化且不创建主程序 SQLite。两者均使用隔离 WEBVIEW2_USER_DATA_FOLDER。',
+    '视觉 profile 包会校验白名单运行库；外置且未随包提供时跳过启动检查。',
     '签名包校验需要 MERIDIAN_WINDOWS_CERT_THUMBPRINT（仅环境变量）。',
   ].join('\n');
 }
