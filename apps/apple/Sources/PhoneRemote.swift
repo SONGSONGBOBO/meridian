@@ -66,7 +66,8 @@ final class PhoneRemote: NSObject, WCSessionDelegate {
         guard let player else { return .idle }
         if let live {
             return NowPlaying(id: id, title: title, playing: !live.paused,
-                              live: live.target.isLive, buffering: live.waiting, canStep: live.canStep)
+                              live: live.target.isLive, buffering: live.waiting, canStep: live.canStep,
+                              canSeek: live.canSeek)
         }
         guard player.currentItem?.status == .readyToPlay else { return .idle }
         return NowPlaying(id: id, title: title, playing: player.rate != 0)
@@ -133,8 +134,12 @@ final class PhoneRemote: NSObject, WCSessionDelegate {
         case .previousChannel, .nextChannel:
             live?.step(request.action == .nextChannel ? 1 : -1)
         case .forward, .backward:
-            if let target = request.destination(at: player.currentTime().seconds, duration: item.duration.seconds) {
-                if let live { live.seek(to: target); break }
+            if let live {
+                // Catch-up HLS can have a moving seekable range and no finite duration.
+                if let window = live.window, let offset = request.seekOffset {
+                    live.seek(to: window.seek(by: offset))
+                }
+            } else if let target = request.destination(at: player.currentTime().seconds, duration: item.duration.seconds) {
                 await player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                                   toleranceBefore: .zero, toleranceAfter: .zero)
             }

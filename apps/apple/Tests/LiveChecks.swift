@@ -1,4 +1,7 @@
 import Foundation
+#if CHECKS && canImport(AVFoundation)
+import AVFoundation
+#endif
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -180,6 +183,14 @@ enum LiveChecks {
     }
 
     private static func progress() throws {
+        #if CHECKS && canImport(AVFoundation)
+        let interruption = AVPlayer.RateDidChangeReason.audioSessionInterrupted.rawValue
+        let failedRate = AVPlayer.RateDidChangeReason.setRateFailed.rawValue
+        try verifyLive(LivePlayback.isAudioInterruption(interruption, rate: 0) &&
+                       !LivePlayback.isAudioInterruption(interruption, rate: 1) &&
+                       !LivePlayback.isAudioInterruption(failedRate, rate: 0) &&
+                       !LivePlayback.isAudioInterruption(nil, rate: 0), "Stall or stale rate event treated as a pause")
+        #endif
         var audio = LiveHeartbeat(now: 0)
         for i in 0..<18 {
             let state = audio.sample(now: Double(i), seconds: Double(i), frame: nil, paused: false)
@@ -197,6 +208,8 @@ enum LiveChecks {
         try verifyLive(video.sample(now: 500, seconds: 13, frame: nil, paused: true) == .paused, "Pause started fallback")
         _ = video.sample(now: 501, seconds: 3, frame: 3, paused: false)
         try verifyLive(video.sample(now: 502, seconds: 4, frame: 4, paused: false) == .playing, "Resume after seek")
+        try verifyLive(video.sample(now: 514, seconds: 4, frame: nil, paused: false) == .stalled,
+                       "Watchdog did not restart after a pause")
         let range = LiveWindow(start: 90, end: 125, current: 100)
         try verifyLive(range?.seek(by: -30) == 90 && range?.seek(by: 30) == 124 &&
                        LiveWindow(start: .nan, end: 5, current: 0) == nil, "Time-shift clamping")
@@ -214,12 +227,28 @@ enum LiveChecks {
                        !next.controls(old) && !skip.controls(channel) && skip.controls(old), "Watch action isolation")
         let only = NowPlaying(id: id, title: "单台", playing: true, live: true, canStep: false)
         try verifyLive(!next.controls(only) && !skip.controls(only), "Single-channel controls")
+        var replay = NowPlaying(id: id, title: "回看", playing: true, live: false, canSeek: false)
+        let forward = RemoteRequest(action: .forward, id: id, now: now)
+        let pause = RemoteRequest(action: .pause, id: id, now: now)
+        try verifyLive(!skip.controls(replay, now: now) && !forward.controls(replay, now: now) &&
+                       pause.controls(replay, now: now), "Replay controls before a seekable window")
+        replay.canSeek = true
+        guard let window = LiveWindow(start: 90, end: 113, current: 97),
+              let backwardOffset = skip.seekOffset, let forwardOffset = forward.seekOffset else { throw LiveIssue.invalid }
+        try verifyLive(skip.controls(replay, now: now) && forward.controls(replay, now: now) &&
+                       !next.controls(replay, now: now) && pause.seekOffset == nil &&
+                       skip.destination(at: 97, duration: .infinity) == nil &&
+                       window.seek(by: backwardOffset) == 90 && window.seek(by: forwardOffset) == 107,
+                       "Watch replay skips must use the moving window when duration is indefinite")
+        let replayBytes = try JSONEncoder().encode(replay)
+        try verifyLive(try JSONDecoder().decode(NowPlaying.self, from: replayBytes) == replay, "Replay capability")
         try verifyLive(!next.controls(channel, now: now.addingTimeInterval(6)) && !next.controls(UUID()), "Stale Watch")
         let data = try JSONEncoder().encode(channel)
         try verifyLive(try JSONDecoder().decode(NowPlaying.self, from: data) == channel && data.count < 256,
                        "Watch snapshot")
         let oldBytes = Data(#"{"title":"old","playing":false}"#.utf8)
-        try verifyLive(try JSONDecoder().decode(NowPlaying.self, from: oldBytes).live == nil, "Old Watch")
+        let legacy = try JSONDecoder().decode(NowPlaying.self, from: oldBytes)
+        try verifyLive(legacy.live == nil && legacy.canSeek == nil && old.supportsSeeking, "Old Watch")
     }
 
     private static func gateway() async throws {

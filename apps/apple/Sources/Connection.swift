@@ -59,6 +59,14 @@ final class Session {
     private(set) var failure: String?
     private(set) var rememberedAddress: String?
 
+    // Simulator UI tests advertise only the temporary loopback fixture in the
+    // list. They use ordinary pairing and never touch the user's Keychain.
+    #if DEBUG && targetEnvironment(simulator)
+    static let fixturePort = ProcessInfo.processInfo.environment["MERIDIAN_UI_PORT"].flatMap(UInt16.init)
+    #else
+    private static let fixturePort: UInt16? = nil
+    #endif
+
     @ObservationIgnored private let keychain = Keychain()
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var restored = false
@@ -76,23 +84,34 @@ final class Session {
     func restore() async {
         guard !restored else { return }
         restored = true
+        if let fixturePort = Self.fixturePort {
+            address = "127.0.0.1:\(fixturePort)"
+            return
+        }
         busy = true
         let saved = await keychain.load(Login.self)
         busy = false
         guard let saved else { return }
         rememberedAddress = saved.address
-        address = saved.address
         connect(saved: saved)
     }
 
     func reconnect() async {
         guard let saved = await keychain.load(Login.self), !busy, saved.address == rememberedAddress else { return }
-        address = saved.address
         connect(saved: saved)
+    }
+
+    // Only an explicit choice starts a fresh pairing. The current connection
+    // stays usable until the new grant and its capabilities are verified.
+    func pair(with host: NearbyComputer) {
+        guard !busy, active?.client.endpoint.address != host.address else { return }
+        address = host.address
+        connect()
     }
 
     func connect(token: String? = nil, saved: Login? = nil) {
         guard !busy else { return }
+        if let saved { address = saved.address }
         failure = nil
         busy = true
         let input = address
@@ -105,6 +124,7 @@ final class Session {
                 }
             }
             do {
+                try Task.checkCancellation()
                 let endpoint = try Endpoint(input)
                 let login: Login
                 if let saved {
@@ -128,12 +148,15 @@ final class Session {
                 let caps = try await client.capabilities()
                 try Task.checkCancellation()
                 var remembered = saved != nil
-                if !remembered { remembered = await keychain.save(login) }
+                if !remembered && Self.fixturePort == nil { remembered = await keychain.save(login) }
                 try Task.checkCancellation()
                 if remembered { rememberedAddress = login.address }
                 active = Connection(client: client, caps: caps, remembered: remembered)
             } catch {
-                if !Task.isCancelled { failure = message(for: error) }
+                if !Task.isCancelled {
+                    if let active { address = active.client.endpoint.address }
+                    failure = message(for: error)
+                }
             }
         }
     }
@@ -144,6 +167,7 @@ final class Session {
         busy = false
         pending = nil
         failure = nil
+        if let active { address = active.client.endpoint.address }
     }
 
     func disconnect() {
@@ -183,52 +207,3 @@ final class Session {
 #if os(iOS)
 import UIKit
 #endif
-
-// NetServiceBrowser schedules callbacks on the main run loop. Only display
-// validated IPv4 endpoints. An advertisement can never initiate a login.
-@Observable
-final class Discovery: NSObject, NetServiceBrowserDelegate, NetServiceDelegate {
-    private(set) var hosts: [String: String] = [:]
-    @ObservationIgnored private var browser: NetServiceBrowser?
-    @ObservationIgnored private var services = [NetService]()
-
-    func start() {
-        guard browser == nil else { return }
-        let browser = NetServiceBrowser()
-        self.browser = browser
-        browser.delegate = self
-        browser.searchForServices(ofType: "_meridian._tcp.", inDomain: "local.")
-    }
-
-    func stop() {
-        browser?.stop()
-        browser = nil
-        services.forEach { $0.stop() }
-        services.removeAll()
-        hosts.removeAll()
-    }
-
-    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
-        guard browser === self.browser, services.count < 32 else { return }
-        services.append(service)
-        service.delegate = self
-        service.resolve(withTimeout: 5)
-    }
-
-    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
-        services.removeAll { $0 == service }
-        hosts = hosts.filter { $0.value != service.name }
-    }
-
-    func netServiceDidResolveAddress(_ sender: NetService) {
-        guard services.contains(sender) else { return }
-        for value in sender.addresses ?? [] where value.count >= MemoryLayout<sockaddr_in>.size {
-            let address = value.withUnsafeBytes { $0.loadUnaligned(as: sockaddr_in.self) }
-            guard address.sin_family == AF_INET else { continue }
-            let ip = String(cString: inet_ntoa(address.sin_addr))
-            if let endpoint = try? Endpoint("\(ip):\(sender.port)") {
-                hosts[endpoint.address] = sender.name
-            }
-        }
-    }
-}

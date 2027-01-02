@@ -10,6 +10,9 @@ actor Artwork {
     private let cache = NSCache<NSString, CGImage>()
     private var unavailable: [String: ContinuousClock.Instant] = [:]
     private var pending: [String: Pending] = [:]
+    #if CHECKS
+    private(set) var loads = 0
+    #endif
 
     init() {
         cache.totalCostLimit = 32 * 1024 * 1024
@@ -17,7 +20,24 @@ actor Artwork {
     }
 
     func image(client: Client, entry: Entry, size: Int) async -> CGImage? {
-        let key = "\(size):\(entry.size):\(entry.modifiedAt):\(entry.path)"
+        let key = "\(size):\(entry.poster ?? 0):\(entry.size):\(entry.modifiedAt):\(entry.path)"
+        return await shared(key: key, cacheMisses: size < 1600 || entry.kind == "video") {
+            await self.load(client: client, entry: entry, size: size)
+        }
+    }
+
+    func liveLogo(_ channel: LiveChannel, workspace: String, gateway: LiveGateway) async -> CGImage? {
+        guard let logo = channel.logo, let request = try? gateway.logoRequest(channel) else { return nil }
+        return await shared(key: "logo:\(workspace):\(logo)", cacheMisses: true) {
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return nil }
+            guard let (bytes, _) = try? await Transport.fetch(request, limit: 512 * 1024, pool: Transport.images),
+                  !Task.isCancelled else { return nil }
+            return Self.decode(bytes, size: 160)
+        }
+    }
+
+    private func shared(key: String, cacheMisses: Bool,
+                        load: @Sendable @escaping () async -> CGImage?) async -> CGImage? {
         if let cached = cache.object(forKey: key as NSString) { return cached }
         if let retry = unavailable[key], retry > .now { return nil }
         guard !Task.isCancelled else { return nil }
@@ -27,14 +47,17 @@ actor Artwork {
             pending[key]?.viewers.insert(id)
             task = existing.task
         } else {
-            task = Task { await load(client: client, entry: entry, size: size) }
+            #if CHECKS
+            loads += 1
+            #endif
+            task = Task { await load() }
             pending[key] = Pending(task: task, viewers: [id])
         }
         return await withTaskCancellationHandler {
             let image = await task.value
             if let image, !Task.isCancelled {
                 cache.setObject(image, forKey: key as NSString, cost: image.bytesPerRow * image.height)
-            } else if !task.isCancelled && !Task.isCancelled && size < 1600 {
+            } else if !task.isCancelled && !Task.isCancelled && cacheMisses {
                 // Avoid retrying an unavailable poster on every scroll pass.
                 if unavailable.count >= 180 { unavailable.removeAll(keepingCapacity: true) }
                 unavailable[key] = .now + .seconds(30)
@@ -54,6 +77,11 @@ actor Artwork {
     }
 
     private func load(client: Client, entry: Entry, size: Int) async -> CGImage? {
+        // Only delay new grid requests. A returning card can immediately reuse
+        // a cached image, a negative result or the same in-flight request.
+        if size < 1600 {
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return nil }
+        }
         var candidates = [(URLRequest, Int)]()
         let limit = 8 * 1024 * 1024
         if let poster = entry.poster, let request = try? client.request("videos/\(poster)/thumb") {
@@ -92,7 +120,7 @@ actor Artwork {
     // missing-poster cards in this connection. Photo previews never use it.
     private var tiles: [CGImage]?
 
-    func placeholder(for path: String) -> CGImage? {
+    func placeholder(for entry: Entry) -> CGImage? {
         if tiles == nil {
             guard let url = Bundle.main.url(forResource: "scenes", withExtension: "webp"),
                   let data = try? Data(contentsOf: url), let sheet = Self.decode(data, size: 1672)
@@ -104,7 +132,8 @@ actor Artwork {
             }
         }
         guard let tiles, !tiles.isEmpty else { return nil }
-        let slot = path.utf8.reduce(0) { ($0 * 31 + Int($1)) % tiles.count }
+        if let index = entry.fallbackIndex, index >= 0 { return tiles[index % tiles.count] }
+        let slot = entry.path.utf8.reduce(0) { ($0 * 31 + Int($1)) % tiles.count }
         return tiles[slot]
     }
 }

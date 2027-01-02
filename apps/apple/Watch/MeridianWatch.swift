@@ -21,6 +21,7 @@ struct MeridianWatch: App {
                                         .disabled(!item.supportsChannelChange)
                                 } else {
                                     control(.backward, "gobackward.10", "后退 10 秒")
+                                        .disabled(!item.supportsSeeking)
                                 }
                                 control(item.playing ? .pause : .play, item.playing ? "pause.fill" : "play.fill",
                                         item.playing ? "暂停" : "播放").tint(.mint)
@@ -29,6 +30,7 @@ struct MeridianWatch: App {
                                         .disabled(!item.supportsChannelChange)
                                 } else {
                                     control(.forward, "goforward.10", "前进 10 秒")
+                                        .disabled(!item.supportsSeeking)
                                 }
                             }
                         } else {

@@ -20,3 +20,7 @@ SWIFT_EMIT_LOC_STRINGS = NO
 ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
 ASSETCATALOG_COMPILER_APPICON_NAME[sdk=iphone*] = AppIcon
 ASSETCATALOG_COMPILER_APPICON_NAME[sdk=appletv*] = TV
+// iOS and tvOS use their asset catalogs. Only the Mac app needs the icns file.
+EXCLUDED_SOURCE_FILE_NAMES[sdk=iphone*] = $(inherited) icon.icns MeridianSigning.py
+EXCLUDED_SOURCE_FILE_NAMES[sdk=appletv*] = $(inherited) icon.icns MeridianSigning.py
+#include? "Meridian.xcodeproj/xcuserdata/LocalSigning.xcconfig"

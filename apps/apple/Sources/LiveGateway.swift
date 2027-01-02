@@ -85,6 +85,7 @@ struct LiveGateway: Sendable {
             row.lines.removeAll { $0.enabled == false }
             return row.lines.isEmpty ? nil : row
         }
+        active.channels.sort { $0.number < $1.number }
         return active
     }
 

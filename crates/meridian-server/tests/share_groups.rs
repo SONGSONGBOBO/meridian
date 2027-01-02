@@ -602,7 +602,6 @@ async fn live_tv_fixture(
 #[tokio::test]
 #[ignore = "run via apps/apple/check.sh live"]
 async fn apple_roundtrip() {
-    use std::time::Duration;
     let probe = std::env::var_os("MERIDIAN_APPLE_TEST").expect("run apps/apple/check.sh live");
     let host = Node::start("Meridian").await;
     let root = host.data.path().join("files");
@@ -626,21 +625,29 @@ async fn apple_roundtrip() {
         std::fs::write(large.join(format!("item{i}.txt")), "x").unwrap();
     }
 
-    let mut client = tokio::process::Command::new(probe)
-        .arg("--live")
-        .arg(&host.server.base_url)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut client = tokio::process::Command::new(probe);
+    client.arg("--live").arg(&host.server.base_url);
+    exercise_apple(host, client, &["Meridian Apple probe"], 90).await;
+}
+
+#[cfg(all(target_os = "macos", feature = "library"))]
+async fn exercise_apple(
+    host: Node,
+    mut command: tokio::process::Command,
+    expected: &[&str],
+    timeout: u64,
+) {
+    use std::time::Duration;
+    let mut client = command.kill_on_drop(true).spawn().unwrap();
     let lan = host.server.lan.as_ref().unwrap();
     let mut approved = false;
-    let result = tokio::time::timeout(Duration::from_secs(90), async {
+    let result = tokio::time::timeout(Duration::from_secs(timeout), async {
         loop {
             if let Some(status) = client.try_wait().unwrap() {
                 break status;
             }
             if let Some(request) = lan.pending_pair_requests().first() {
-                assert_eq!(request.name, "Meridian Apple probe");
+                assert!(expected.contains(&request.name.as_str()));
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 let device = lan.approve_pair_request(&request.id).unwrap();
                 assert_eq!(device.permissions, DevicePermissions::default());
@@ -651,6 +658,88 @@ async fn apple_roundtrip() {
     })
     .await
     .unwrap();
-    assert!(result.success() && approved);
     host.server.shutdown().await;
+    assert!(result.success() && approved);
+}
+
+/// Exercise the native UI with real read-only pairing and a throwaway library.
+/// Only this loopback server can receive an automatic approval.
+#[cfg(all(target_os = "macos", feature = "library"))]
+#[tokio::test]
+#[ignore = "run via apps/apple/check.sh ui <mac or simulator UUID>"]
+async fn apple_ui() {
+    let probe = std::env::var_os("MERIDIAN_APPLE_TEST").expect("run apps/apple/check.sh ui");
+    let device = std::env::var("MERIDIAN_APPLE_UI").expect("simulator UUID");
+    let host = Node::start("Meridian").await;
+    let root = host.data.path().join("files");
+    let movie = root.join("北岸漫游.mp4");
+    assert!(tokio::process::Command::new(&probe)
+        .arg("--ui-movie")
+        .arg(&movie)
+        .status()
+        .await
+        .unwrap()
+        .success());
+    for title in [
+        "群山之间",
+        "暮色与晨光",
+        "夜航",
+        "海岸线散记",
+        "河谷",
+        "云雾森林",
+        "很长的影片名称用来确认小屏幕上标题换行和播放按钮的位置",
+    ] {
+        std::fs::copy(&movie, root.join(format!("{title}.mp4"))).unwrap();
+    }
+    for i in 1..=24 {
+        std::fs::copy(&movie, root.join(format!("旅程 {i:02}.mp4"))).unwrap();
+    }
+    let docs = root.join("随笔");
+    std::fs::create_dir(&docs).unwrap();
+    for i in 0..128 {
+        std::fs::write(
+            docs.join(format!("笔记 {i:03}.txt")),
+            format!("随笔正文 {i:03}"),
+        )
+        .unwrap();
+    }
+    host.service.scan_library().await.unwrap();
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    if device == "mac" {
+        std::fs::copy(
+            project.join("apps/apple/Sources/Assets.xcassets/AppIcon.appiconset/Icon.png"),
+            root.join("cover.png"),
+        )
+        .unwrap();
+        let mut client = tokio::process::Command::new(probe);
+        client.arg("--mac-ui").arg(&host.server.base_url);
+        exercise_apple(host, client, &["Meridian Apple probe"], 90).await;
+        return;
+    }
+    let port = host
+        .server
+        .base_url
+        .strip_prefix("http://127.0.0.1:")
+        .unwrap();
+    let mut test = tokio::process::Command::new("xcodebuild");
+    test.current_dir(&project)
+        .env("TEST_RUNNER_MERIDIAN_UI_PORT", port)
+        .args([
+            "-project",
+            "apps/apple/Meridian.xcodeproj",
+            "-scheme",
+            "Meridian",
+            "-destination",
+            &format!("id={device}"),
+            "-derivedDataPath",
+            ".scratch/apple-ui/Derived",
+            "-parallel-testing-enabled",
+            "NO",
+            "MERIDIAN_BUNDLE_ID=dev.meridian.viewer.qa",
+            "test",
+        ]);
+    exercise_apple(host, test, &["iPhone", "iPad", "Apple TV"], 600).await;
 }

@@ -9,8 +9,10 @@ struct NowPlaying: Codable, Equatable, Sendable {
     var live: Bool?
     var buffering: Bool?
     var canStep: Bool?
+    var canSeek: Bool?
 
     var supportsChannelChange: Bool { id != nil && live == true && canStep != false }
+    var supportsSeeking: Bool { id != nil && live != true && canSeek != false }
 
     static let idle = NowPlaying(id: nil, title: "", playing: false)
     static let inactive = NowPlaying(id: nil, title: "", playing: false, phoneInactive: true)
@@ -52,15 +54,22 @@ struct RemoteRequest: Codable, Sendable {
         guard snapshot.phoneInactive != true, controls(snapshot.id, now: now) else { return false }
         switch action {
         case .previousChannel, .nextChannel: return snapshot.supportsChannelChange
-        case .forward, .backward: return snapshot.live != true
+        case .forward, .backward: return snapshot.supportsSeeking
         case .play, .pause: return true
         case .status: return false
         }
     }
 
+    var seekOffset: Double? {
+        switch action {
+        case .forward: 10
+        case .backward: -10
+        default: nil
+        }
+    }
+
     func destination(at seconds: Double, duration: Double) -> Double? {
-        guard action == .backward || action == .forward, seconds.isFinite,
-              duration.isFinite, duration > 0 else { return nil }
-        return min(duration, max(0, seconds + (action == .forward ? 10 : -10)))
+        guard let seekOffset, seconds.isFinite, duration.isFinite, duration > 0 else { return nil }
+        return min(duration, max(0, seconds + seekOffset))
     }
 }

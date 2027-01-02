@@ -6,7 +6,8 @@ private struct LivePresentation: Identifiable {
 }
 
 struct LiveTVView: View {
-    @State private var directory: LiveDirectory
+    let directory: LiveDirectory
+    @State private var visible = false
     @State private var adding = false
     @State private var guide: LiveChannel?
     @State private var pending: LiveTarget?
@@ -15,8 +16,8 @@ struct LiveTVView: View {
     @Environment(\.scenePhase) private var phase
     private let close: (() -> Void)?
 
-    init(connection: Connection?, close: (() -> Void)? = nil) {
-        _directory = State(initialValue: LiveDirectory(connection: connection))
+    init(directory: LiveDirectory, close: (() -> Void)? = nil) {
+        self.directory = directory
         self.close = close
     }
 
@@ -56,10 +57,14 @@ struct LiveTVView: View {
             .frame(maxWidth: .infinity)
         }
         .task { await directory.start() }
-        .onDisappear { directory.cancel() }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            directory.suspend()
+        }
         .onChange(of: phase) { _, next in
-            if next == .background { directory.cancel() }
-            if next == .active, directory.hostSelected, !directory.loading { directory.loadHost() }
+            if next == .background { directory.suspend(background: true) }
+            if visible, next == .active { directory.resume() }
         }
         .confirmationDialog("从本机钥匙串移除这个地址及其直播记录？", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
@@ -139,6 +144,7 @@ struct LiveTVView: View {
                 Label("添加", systemImage: "plus").frame(minHeight: 44)
             }
             .disabled(directory.saving)
+            .accessibilityIdentifier("live.add")
         }
     }
 
@@ -277,6 +283,7 @@ private struct LiveChannelRow: View {
                 }.frame(minHeight: television ? 78 : 52).contentShape(Rectangle())
             }
             .disabled(channel.lines.isEmpty)
+            .accessibilityIdentifier("live.channel")
             #if !os(tvOS)
             .buttonStyle(.plain)
             #endif
@@ -290,16 +297,17 @@ private struct LiveChannelRow: View {
                     .frame(minWidth: 36, minHeight: 44)
             }
             .accessibilityLabel(favorite ? "取消收藏" : "收藏频道")
+            .accessibilityIdentifier("live.favorite")
         }
-        .task(id: channel.logo) {
+        .task(id: [directory.catalog?.workspaceId, channel.logo]) {
             logo = nil
-            guard directory.hostSelected, let gateway = directory.gateway,
-                  let request = try? gateway.logoRequest(channel),
-                  let (data, _) = try? await Transport.fetch(request, limit: 512 * 1024, pool: Transport.images)
+            guard directory.hostSelected, let gateway = directory.gateway, let workspace = directory.catalog?.workspaceId,
+                  let images = directory.connection?.images
             else { return }
-            let image = await Task.detached(priority: .utility) { Artwork.decode(data, size: 160) }.value
+            let image = await images.liveLogo(channel, workspace: workspace, gateway: gateway)
             if !Task.isCancelled { logo = image }
         }
+        .onDisappear { logo = nil }
     }
 }
 

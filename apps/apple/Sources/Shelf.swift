@@ -46,8 +46,17 @@ final class Shelf {
 
     func record(_ entry: Entry, seconds: Double, duration: Double) {
         guard seconds.isFinite, seconds >= 0, duration.isFinite, duration > 0 else { return }
+        // Pause, backgrounding and dismissal can report exactly the same time.
+        // Avoid notifying all visible cards and re-encoding an unchanged shelf.
+        let keep = seconds >= 5 && duration - seconds > min(duration * 0.05, 30)
+        if keep {
+            if let latest = recent.first, latest.entry == entry,
+               latest.seconds == seconds, latest.duration == duration { return }
+        } else if !recent.contains(where: { $0.entry.path == entry.path }) {
+            return
+        }
         records.recent.removeAll { $0.entry.path == entry.path }
-        if seconds >= 5 && duration - seconds > min(duration * 0.05, 30) {
+        if keep {
             records.recent.insert(Checkpoint(entry: entry, seconds: seconds, duration: duration), at: 0)
             if records.recent.count > 60 { records.recent.removeLast() }
         }
@@ -55,6 +64,7 @@ final class Shelf {
     }
 
     func clearHistory() {
+        guard !recent.isEmpty else { return }
         records.recent = []
         persist()
     }

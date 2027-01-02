@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import SwiftUI
 
 // This URL is entered on the watch. It never comes from a phone snapshot.
@@ -33,6 +34,11 @@ struct WatchLiveView: View {
             }
         }
         .navigationTitle("手表试播")
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
+            .receive(on: DispatchQueue.main)) { notification in
+            guard let item = notification.object as? AVPlayerItem, player?.currentItem === item else { return }
+            stop(message: "播放结束。")
+        }
         .onChange(of: phase) { _, value in
             if value != .active, player != nil { stop() }
             if value == .background { address = "" }
@@ -59,6 +65,7 @@ struct WatchLiveView: View {
             var heartbeat = LiveHeartbeat(now: ProcessInfo.processInfo.systemUptime)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard !Task.isCancelled, player === instance else { return }
                 guard let item = instance.currentItem, item.status != .failed, instance.status != .failed else {
                     stop(message: "手表无法播放此视频。请改用 iPhone 播放并在手表上遥控。")
                     return

@@ -29,6 +29,32 @@ private enum LocalList {
     }
 }
 
+// Build lookups once off the UI actor. The list may contain 5,000 channels,
+// while the recent and favorites sections only need a small ordered subset.
+private struct ChannelIndex: Sendable {
+    var identifiers: [String: String] = [:]
+    var positions: [String: Int] = [:]
+    var groups: [String] = []
+
+    static func digest(_ value: String) -> String {
+        Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+    }
+
+    static func make(_ channels: [LiveChannel]) async throws -> Self {
+        var index = Self()
+        var groups = Set<String>()
+        for (position, channel) in channels.enumerated() {
+            try Task.checkCancellation()
+            let key = digest(channel.id)
+            guard index.positions.updateValue(position, forKey: key) == nil else { throw LiveIssue.invalid }
+            index.identifiers[channel.id] = key
+            groups.insert(channel.category)
+        }
+        index.groups = groups.sorted()
+        return index
+    }
+}
+
 @MainActor @Observable
 final class LiveDirectory {
     enum Section: String, CaseIterable {
@@ -58,9 +84,16 @@ final class LiveDirectory {
     @ObservationIgnored private let vault = Keychain(account: "live-addresses")
     @ObservationIgnored private let store: UserDefaults
     @ObservationIgnored private var key: String?
-    @ObservationIgnored private var identifiers: [String: String] = [:]
+    @ObservationIgnored private var index = ChannelIndex()
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    private enum Request {
+        case host
+        case bookmark(LiveBookmark, remember: Bool)
+        case text(String)
+    }
+    @ObservationIgnored private var request: Request?
+    @ObservationIgnored private var userCancelled = false
     private static let directScope = "saved-direct-channels"
 
     init(connection: Connection?, store: UserDefaults = .standard) {
@@ -86,8 +119,7 @@ final class LiveDirectory {
         case .all: rows = channels
         case .favorites, .recent:
             let order = section == .favorites ? history.favorites : history.recent
-            let map = Dictionary(uniqueKeysWithValues: channels.map { (identifier($0), $0) })
-            rows = order.compactMap { map[$0] }
+            rows = order.compactMap { key in index.positions[key].map { channels[$0] } }
         case .recordings: return []
         }
         if group == nil && query.isEmpty { return rows }
@@ -95,29 +127,57 @@ final class LiveDirectory {
     }
 
     func start() async {
-        guard !started else { return }
+        if started { resume(); return }
+        #if DEBUG && targetEnvironment(simulator)
+        if Session.fixturePort != nil {
+            started = true
+            if hostSelected { loadHost() }
+            return
+        }
+        #endif
         let saved = await vault.load([LiveBookmark].self) ?? []
         guard !Task.isCancelled, !started else { return }
         started = true
         bookmarks = saved
+        guard !loading, !userCancelled else { return }
+        if request != nil { resume(); return }
         if hostSelected { loadHost() }
-        else if current == nil, channels.isEmpty, !loading, let first = saved.first { load(first) }
+        else if current == nil, channels.isEmpty, let first = saved.first { load(first) }
     }
 
-    func cancel() {
+    func suspend(background: Bool = false) {
         work?.cancel()
         work = nil
         loading = false
+        if background, hostSelected, !userCancelled { request = .host }
+    }
+
+    func resume() {
+        guard !loading, !Task.isCancelled, let request else { return }
+        switch request {
+        case .host: loadHost()
+        case .bookmark(let input, let remember): load(input, remember: remember)
+        case .text(let text): paste(text)
+        }
+    }
+
+    func cancel() {
+        suspend()
+        request = nil
+        userCancelled = true
     }
 
     private func prepare(host: Bool, input: LiveBookmark? = nil) {
-        cancel()
+        suspend()
+        userCancelled = false
+        request = nil
         if host != hostSelected || current?.id != input?.id || (!host && input == nil) {
             catalog = nil
             current = input
             hostSelected = host
             channels = []
             groups = []
+            index = ChannelIndex()
             key = nil
             section = .all
             history = LiveHistory()
@@ -137,18 +197,19 @@ final class LiveDirectory {
     func loadHost() {
         guard let gateway, let connection else { return }
         prepare(host: true)
+        request = .host
         work = Task {
             do {
                 let value = try await gateway.catalog()
                 try Task.checkCancellation()
-                catalog = value
                 let scope = connection.caps.scope + "/" + value.workspaceId
-                apply(value.channels.sorted { $0.number < $1.number }, scope: scope)
+                try await apply(value.channels, scope: scope)
+                catalog = value
             } catch {
                 if !Task.isCancelled {
                     if case ClientError.http(let code) = error, [401, 403, 404].contains(code) {
                         catalog = nil
-                        apply([], scope: nil)
+                        clearChannels()
                     }
                     fail(error)
                 }
@@ -158,6 +219,7 @@ final class LiveDirectory {
 
     func load(_ input: LiveBookmark, remember: Bool = false) {
         prepare(host: false, input: input)
+        request = .bookmark(input, remember: remember)
         work = Task {
             do {
                 let rows = try await LocalList.channels(input)
@@ -168,10 +230,10 @@ final class LiveDirectory {
                     try Task.checkCancellation()
                 }
                 if savedDirect {
-                    apply(LiveBookmark.lineup(in: bookmarks), scope: Self.directScope)
+                    try await apply(LiveBookmark.lineup(in: bookmarks), scope: Self.directScope)
                 } else {
                     let saved = bookmarks.contains { $0.id == input.id }
-                    apply(rows, scope: saved ? input.id.uuidString : nil)
+                    try await apply(rows, scope: saved ? input.id.uuidString : nil)
                 }
             } catch {
                 if !Task.isCancelled { fail(error) }
@@ -181,11 +243,12 @@ final class LiveDirectory {
 
     func paste(_ text: String) {
         prepare(host: false)
+        request = .text(text)
         work = Task {
             do {
                 let rows = try await LocalList.pasted(text)
                 try Task.checkCancellation()
-                apply(rows, scope: nil)
+                try await apply(rows, scope: nil)
             } catch {
                 if !Task.isCancelled { fail(error) }
             }
@@ -204,7 +267,7 @@ final class LiveDirectory {
                 store.removeObject(forKey: groupKey)
             } else if let data = store.data(forKey: groupKey),
                       var saved = try? JSONDecoder().decode(LiveHistory.self, from: data) {
-                saved.remove(digest(input.id.uuidString))
+                saved.remove(ChannelIndex.digest(input.id.uuidString))
                 store.set(try? JSONEncoder().encode(saved), forKey: groupKey)
             }
             if directActive, let remaining {
@@ -216,7 +279,7 @@ final class LiveDirectory {
         }
         if current?.id == input.id {
             prepare(host: false)
-            apply([], scope: nil)
+            clearChannels()
         }
     }
 
@@ -231,16 +294,29 @@ final class LiveDirectory {
         saving = false
     }
 
-    private func apply(_ rows: [LiveChannel], scope: String?) {
-        identifiers = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, digest($0.id)) })
+    private func clearChannels() {
+        index = ChannelIndex()
+        channels = []
+        groups = []
+        history = LiveHistory()
+        key = nil
+        loading = false
+        request = nil
+    }
+
+    private func apply(_ rows: [LiveChannel], scope: String?) async throws {
+        let prepared = try await ChannelIndex.make(rows)
+        try Task.checkCancellation()
+        index = prepared
         channels = rows
-        groups = Set(rows.map(\.category)).sorted()
+        groups = prepared.groups
         if let group, !groups.contains(group) { self.group = nil }
         key = scope.map(historyKey)
         history = key.flatMap { store.data(forKey: $0) }
             .flatMap { try? JSONDecoder().decode(LiveHistory.self, from: $0) } ?? LiveHistory()
         loading = false
         work = nil
+        request = nil
     }
 
     private func fail(_ error: Error) {
@@ -253,14 +329,13 @@ final class LiveDirectory {
         }
         loading = false
         work = nil
+        request = nil
     }
 
-    private func digest(_ value: String) -> String {
-        Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+    private func historyKey(_ scope: String) -> String { "Meridian.live." + ChannelIndex.digest(scope) }
+    private func identifier(_ channel: LiveChannel) -> String {
+        index.identifiers[channel.id] ?? ChannelIndex.digest(channel.id)
     }
-
-    private func historyKey(_ scope: String) -> String { "Meridian.live." + digest(scope) }
-    private func identifier(_ channel: LiveChannel) -> String { identifiers[channel.id] ?? digest(channel.id) }
 
     func favorite(_ channel: LiveChannel) -> Bool { history.favorites.contains(identifier(channel)) }
 

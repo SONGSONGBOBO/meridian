@@ -65,14 +65,14 @@ private struct PairButtonStyle: ButtonStyle {
 struct PairingView: View {
     @Bindable var session: Session
     var openLive: () -> Void = {}
-    @State private var discovery = Discovery()
     @State private var token = ""
     @State private var manual = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { bounds in
-            let wide = bounds.size.width >= 820 && bounds.size.height >= 500
+            let wide = bounds.size.width >= 820 && bounds.size.height >= 500 && !typeSize.isAccessibilitySize
             ScrollView {
                 Group {
                     if wide {
@@ -82,6 +82,14 @@ struct PairingView: View {
                                 Text("浏览共享文件\n看影片和直播")
                                     .font(.system(size: television ? 78 : 45, weight: .bold))
                                     .fixedSize(horizontal: false, vertical: true)
+                                #if os(tvOS)
+                                if !session.busy {
+                                    nearby
+                                        .padding(36)
+                                        .background(Color.ocean.opacity(0.92), in: RoundedRectangle(cornerRadius: 26))
+                                        .padding(.top, 24)
+                                }
+                                #endif
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             panel
@@ -89,6 +97,9 @@ struct PairingView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 24) {
                             Wordmark()
+                            #if os(tvOS)
+                            if !session.busy { nearby }
+                            #endif
                             panel
                         }
                     }
@@ -111,25 +122,22 @@ struct PairingView: View {
         .environment(\.colorScheme, .dark)
         #endif
         .onChange(of: phase, initial: true) { _, value in
-            if value == .active { discovery.start() } else { discovery.stop() }
             if value == .background { session.cancel() }
         }
-        .onDisappear { discovery.stop() }
+    }
+
+    private var nearby: some View {
+        NearbyComputers(current: nil) { host in
+            manual = false
+            token = ""
+            session.pair(with: host)
+        }
     }
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: television ? 32 : 18) {
             if let ticket = session.pending {
-                Text("确认配对").font(.title.bold())
-                Text(ticket.code)
-                    .font(.system(size: television ? 96 : 42, weight: .semibold, design: .monospaced))
-                    .tracking(television ? 10 : 5)
-                    .foregroundStyle(Color.tide)
-                    .minimumScaleFactor(0.65).lineLimit(1)
-                    .accessibilityLabel(ticket.code.map(String.init).joined(separator: " "))
-                Text("在电脑的「授权设备」中核对这六位数字，然后批准 \(Session.device) 访问。申请 5 分钟内有效。")
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("取消申请") { session.cancel() }
+                PairingApproval(session: session, ticket: ticket)
             } else {
                 Button {
                     openLive()
@@ -152,27 +160,9 @@ struct PairingView: View {
                     }
                     Button("忘记已保存的连接", role: .destructive) { Task { await session.forget() } }
                 }
-                if !discovery.hosts.isEmpty {
-                    VStack(alignment: .leading, spacing: television ? 20 : 10) {
-                        ForEach(discovery.hosts.keys.sorted(), id: \.self) { address in
-                            Button {
-                                session.address = address
-                                manual = false
-                                token = ""
-                            } label: {
-                                HStack {
-                                    Image(systemName: "desktopcomputer")
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(discovery.hosts[address] ?? "Meridian").lineLimit(1).truncationMode(.middle)
-                                        Text(address).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                    if session.address == address { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.tide) }
-                                }.frame(minHeight: 44).contentShape(Rectangle())
-                            }.disabled(session.busy)
-                        }
-                    }
-                }
+                #if !os(tvOS)
+                if !session.busy { nearby }
+                #endif
                 credentials.disabled(session.busy)
                 if let failure = session.failure {
                     Label(failure, systemImage: "exclamationmark.circle")
@@ -199,6 +189,7 @@ struct PairingView: View {
                     .buttonStyle(PairButtonStyle())
                     .keyboardShortcut(.defaultAction)
                     #endif
+                    .accessibilityIdentifier("session.connect")
                     .disabled(session.address.isEmpty || (manual && token.isEmpty))
                     Button(manual ? "使用电脑配对" : "已有令牌？手动连接") {
                         manual.toggle()
@@ -213,7 +204,7 @@ struct PairingView: View {
                 .font(.caption).foregroundStyle(.white.opacity(0.72))
         }
         .padding(television ? 48 : 26)
-        .frame(maxWidth: television ? 850 : 410, alignment: .leading)
+        .frame(maxWidth: television ? 850 : (typeSize.isAccessibilitySize ? 540 : 410), alignment: .leading)
         .background(Color.ocean.opacity(0.92), in: RoundedRectangle(cornerRadius: 26))
         .overlay { RoundedRectangle(cornerRadius: 26).stroke(.white.opacity(0.16)) }
         #if os(tvOS)

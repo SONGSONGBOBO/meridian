@@ -92,6 +92,20 @@ extension Checks {
         link.replies[11](second)
         remote.send(.previousChannel)
         try check(link.requests.count == 12 && !remote.busy, "Channel change dispatched for a movie")
+        var replay = NowPlaying(id: UUID(), title: "回看", playing: false, live: false, canSeek: false)
+        link.onChange?()
+        link.replies[12](replay)
+        remote.send(.forward)
+        remote.send(.backward)
+        try check(link.requests.count == 13 && !remote.busy, "Seek dispatched before replay was ready")
+        replay.canSeek = true
+        link.onChange?()
+        link.replies[13](replay)
+        remote.send(.backward)
+        try check(link.requests.last?.action == .backward && link.requests.last?.controls(replay) == true,
+                  "Replay seek missing after a window became available")
+        link.replies[14](replay)
+        try check(remote.item == replay && !remote.busy, "Skipping resumed a paused replay")
         print("Passed Watch first activation, reconnection, backoff, stale replies and foreground checks")
     }
 }

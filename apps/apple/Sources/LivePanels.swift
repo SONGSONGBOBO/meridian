@@ -40,6 +40,7 @@ struct LiveInputView: View {
                         .font(.body.monospaced()).frame(minHeight: 170)
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.4)))
                         .autocorrectionDisabled().privacySensitive().accessibilityLabel("频道列表")
+                        .accessibilityIdentifier("live.playlist")
                     #endif
                     Text("临时列表只在本次打开期间可用。").font(.callout)
                 } else {
@@ -63,6 +64,7 @@ struct LiveInputView: View {
                     Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                 }
                 Button(kind == .direct ? "添加频道" : "读取频道") { submit() }
+                    .accessibilityIdentifier("live.submit")
                     .disabled(kind == .pasted ? text.isEmpty : address.isEmpty)
                     #if !os(tvOS)
                     .buttonStyle(.borderedProminent).controlSize(.large)

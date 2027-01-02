@@ -33,3 +33,9 @@ apps/desktop/src-tauri/target/
 # Per-user Xcode state
 apps/apple/**/xcuserdata/
 apps/apple/DerivedData/
+apps/apple/**/__pycache__/
+apps/apple/**/*.xcresult/
+apps/apple/**/*.mobileprovision
+apps/apple/**/*.provisionprofile
+apps/apple/**/*.p12
+apps/apple/**/*.p8

@@ -15,10 +15,31 @@ case "${1:-test}" in
       apps/apple/Tests/LiveChecks.swift -o "$out/live-core"
     "$out/live-core"
     ;;
-  test|live|screens)
+  bench)
+    "${swift[@]}" -O -whole-module-optimization -D CHECKS -warnings-as-errors "${sources[@]}" \
+      apps/apple/Watch/WatchRemote.swift apps/apple/Tests/*.swift -o "$out/bench"
+    "$out/bench" --bench
+    ;;
+  test|live|screens|ui)
+    if [[ "${1:-test}" == test || "${1:-test}" == live ]]; then
+      /usr/bin/python3 -IB apps/apple/Tests/SigningTests.py
+    fi
+    if [[ "${1:-test}" == ui ]]; then
+      if [[ "${2:-}" != mac ]]; then
+        if [[ ! "${2:-}" =~ ^[0-9a-fA-F-]{36}$ ]] || ! xcrun simctl list devices available | grep -iF "($2)" > /dev/null; then
+          echo "Usage: $0 ui <mac or simulator UUID>" >&2
+          exit 2
+        fi
+      fi
+      cp "${art[@]}" "$out/"
+      export MERIDIAN_APPLE_UI="$2"
+    fi
     "${swift[@]}" -D CHECKS -warnings-as-errors "${sources[@]}" apps/apple/Watch/WatchRemote.swift apps/apple/Tests/*.swift -o "$out/checks"
     "$out/checks"
-    if [[ "${1:-test}" == live ]]; then
+    if [[ "${1:-test}" == ui ]]; then
+      export MERIDIAN_APPLE_TEST="$out/checks"
+      cargo test --locked -p meridian-server --test share_groups apple_ui -- --ignored --exact --nocapture
+    elif [[ "${1:-test}" == live ]]; then
       export MERIDIAN_APPLE_TEST="$out/checks"
       cargo test --locked -p meridian-server --test share_groups apple_roundtrip -- --ignored --nocapture
     elif [[ "${1:-test}" == screens ]]; then
@@ -31,7 +52,7 @@ case "${1:-test}" in
     contents="$app/Contents"
     mkdir -p "$contents/MacOS" "$contents/Resources"
     "${swift[@]}" -O -whole-module-optimization "${sources[@]}" -o "$contents/MacOS/Meridian"
-    cp "${art[@]}" apps/desktop/src-tauri/icons/icon.icns "$contents/Resources/"
+    cp "${art[@]}" apps/desktop/src-tauri/icons/icon.icns apps/apple/Signing/MeridianSigning.py "$contents/Resources/"
     info="$contents/Info.plist"
     cp apps/apple/Info.plist "$info"
     plutil -replace CFBundleExecutable -string Meridian "$info"
@@ -51,6 +72,7 @@ case "${1:-test}" in
     xcodebuild -version
     xcodebuild -showsdks
     xcrun simctl list runtimes
+    xcrun simctl list devices available
     ;;
   xcode)
     for destination in "platform=macOS" "generic/platform=iOS Simulator" "generic/platform=tvOS Simulator"; do
@@ -66,11 +88,18 @@ case "${1:-test}" in
     test "$companion" = "$(plutil -extract CFBundleIdentifier raw "$products/Release-iphonesimulator/$viewer/Info.plist")"
     test ! -d "$products/Release-appletvsimulator/$viewer/Watch"
     test ! -d "$products/Release/$viewer/Contents/Watch"
+    test -f "$products/Release/$viewer/Contents/Resources/icon.icns"
+    test -f "$products/Release/$viewer/Contents/Resources/MeridianSigning.py"
+    for platform in iphonesimulator appletvsimulator; do
+      test ! -f "$products/Release-$platform/$viewer/icon.icns"
+      test ! -f "$products/Release-$platform/$viewer/MeridianSigning.py"
+      test -s "$products/Release-$platform/$viewer/Assets.car"
+    done
     if find "$watch" \( -name '*.webp' -o -name '*.mp4' -o -name '*.icns' \) | grep .; then
       echo "Unexpected Viewer resources in watch app" >&2
       exit 1
     fi
     du -sh "$watch"
     ;;
-  *) echo "Usage: $0 [test|live-core|live|screens|mac|status|xcode]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [test|live-core|live|screens|bench|mac|status|xcode|ui <mac or simulator UUID>]" >&2; exit 2 ;;
 esac

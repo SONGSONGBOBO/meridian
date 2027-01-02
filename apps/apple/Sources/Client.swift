@@ -2,7 +2,7 @@ import Foundation
 import os
 
 enum ClientError: LocalizedError, Equatable {
-    case address, token, invalid, tooLarge, http(Int), changed, unsupported
+    case address, token, invalid, tooLarge, http(Int), changed, mediaChanged, unsupported
 
     var errorDescription: String? {
         switch self {
@@ -17,7 +17,8 @@ enum ClientError: LocalizedError, Equatable {
         case .http(429): "申请次数过多，请稍后重试。"
         case .http(let code): "连接未成功（HTTP \(code)）。"
         case .changed: "共享位置已变化，请重新连接。"
-        case .unsupported: "系统无法播放这个文件，请检查网络和媒体格式。"
+        case .mediaChanged: "影片数据与文件信息不一致，请刷新列表后重试。"
+        case .unsupported: "当前设备无法解码此文件。请检查文件是否完整，或选择其他编码版本。"
         }
     }
 }

@@ -24,7 +24,7 @@ final class LivePlayback {
     @ObservationIgnored private var observer: [NSObjectProtocol] = []
     @ObservationIgnored private var inspect: Task<Void, Never>?
     @ObservationIgnored private var ended = false
-    @ObservationIgnored private var interrupted = false
+    @ObservationIgnored private var failedToFinish = false
     @ObservationIgnored private var sought = false
     @ObservationIgnored private var resumeAt: Double?
     @ObservationIgnored private let lineup: [LiveChannel]
@@ -40,6 +40,7 @@ final class LivePlayback {
 
     var waiting: Bool { phase == .starting || phase == .buffering }
     var canStep: Bool { target.channel != nil && lineup.count > 1 }
+    var canSeek: Bool { !target.isLive && ready && window != nil }
     var canShift: Bool { target.isLive && directory.catalog != nil && directory.catalog?.ffmpeg != false }
     var canDirect: Bool { target.isLive && directory.catalog != nil && target.channel?.lines.contains { $0.direct != nil } == true }
 
@@ -127,7 +128,8 @@ final class LivePlayback {
         let frames = LiveFrames(item: item)
         observe(item)
         player.replaceCurrentItem(with: item)
-        player.play()
+        // Automatic fallback must not undo a pause on the previous line.
+        if !paused { player.play() }
         #if os(iOS)
         PhoneRemote.shared.attach(player, name: target.title, live: self)
         #endif
@@ -140,9 +142,12 @@ final class LivePlayback {
             try await Task.sleep(for: .milliseconds(400))
             try Task.checkCancellation()
             guard player.currentItem === item else { throw CancellationError() }
-            if interrupted || item.status == .failed || player.status == .failed { throw LiveIssue.unsupported }
+            if failedToFinish || item.status == .failed || player.status == .failed { throw LiveIssue.unsupported }
             if ended { throw target.isLive ? LiveIssue.stalled : LiveIssue.ended }
             let now = ProcessInfo.processInfo.systemUptime
+            #if os(iOS)
+            let couldSeek = canSeek
+            #endif
             if item.status == .readyToPlay {
                 if !ready { ready = true }
                 #if os(macOS)
@@ -174,12 +179,10 @@ final class LivePlayback {
             let previous = phase
             let frame = frames.timestamp(at: time)
             let next = heartbeat.sample(now: now, seconds: seconds, frame: frame, paused: paused)
-            if next != previous {
-                phase = next
-                #if os(iOS)
-                PhoneRemote.shared.changed()
-                #endif
-            }
+            if next != previous { phase = next }
+            #if os(iOS)
+            if next != previous || couldSeek != canSeek { PhoneRemote.shared.changed() }
+            #endif
             switch next {
             case .noVideo: throw LiveIssue.noVideo
             case .stalled: throw LiveIssue.stalled
@@ -194,6 +197,11 @@ final class LivePlayback {
         }
     }
 
+    // Buffer starvation and failed rate changes must still run the watchdog.
+    nonisolated static func isAudioInterruption(_ reason: String?, rate: Float) -> Bool {
+        rate == 0 && reason == AVPlayer.RateDidChangeReason.audioSessionInterrupted.rawValue
+    }
+
     private func observe(_ item: AVPlayerItem) {
         let center = NotificationCenter.default
         observer = [
@@ -206,10 +214,35 @@ final class LivePlayback {
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) {
                 [weak self, weak item] _ in
                 Task { @MainActor in
-                    if let self, let item, self.player.currentItem === item { self.interrupted = true }
+                    if let self, let item, self.player.currentItem === item { self.failedToFinish = true }
                 }
             }
         ]
+        #if !os(macOS)
+        observer.append(center.addObserver(forName: AVPlayer.rateDidChangeNotification, object: player,
+                                           queue: .main) { [weak self, weak item] note in
+            let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? String
+            Task { @MainActor in
+                guard let self, let item, self.player.currentItem === item,
+                      Self.isAudioInterruption(reason, rate: self.player.rate) else { return }
+                self.setPaused(true)
+            }
+        })
+        observer.append(center.addObserver(forName: AVAudioSession.routeChangeNotification,
+                                           object: AVAudioSession.sharedInstance(), queue: .main) {
+            [weak self, weak item] note in
+            guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+                  let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            else { return }
+            let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+            guard previous.outputs.contains(where: { old in !outputs.contains { $0.uid == old.uid } }) else { return }
+            Task { @MainActor in
+                guard let self, let item, self.player.currentItem === item else { return }
+                self.setPaused(true)
+            }
+        })
+        #endif
     }
 
     private func updateWindow(_ item: AVPlayerItem, current: Double) {
@@ -251,6 +284,7 @@ final class LivePlayback {
     func stop() {
         run?.cancel()
         run = nil
+        paused = false
         unload()
     }
 
@@ -265,11 +299,10 @@ final class LivePlayback {
         player.pause()
         player.replaceCurrentItem(with: nil)
         ready = false
-        paused = false
-        phase = .starting
+        phase = paused ? .paused : .starting
         window = nil
         ended = false
-        interrupted = false
+        failedToFinish = false
         sought = false
         route = ""
         diagnostics = VideoDiagnostics.general

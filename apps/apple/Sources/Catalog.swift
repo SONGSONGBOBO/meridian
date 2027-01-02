@@ -9,10 +9,17 @@ struct Entry: Identifiable, Codable, Hashable, Sendable {
     var modifiedAt: Int64
     var poster: Int64?
     var duration: Double?
+    var fallbackIndex: Int?
 
     var id: String { path }
     var isFolder: Bool { kind == "folder" }
     var canPlay: Bool { kind == "video" || kind == "audio" }
+    // Preserve catalog titles. Only suppress a redundant extension on a filename.
+    var mediaTitle: String {
+        guard canPlay, (path as NSString).lastPathComponent == name else { return name }
+        let base = (name as NSString).deletingPathExtension
+        return base.isEmpty ? name : base
+    }
     var hasCover: Bool { kind == "video" || kind == "image" }
     var symbol: String {
         switch kind {
@@ -128,8 +135,35 @@ extension Client {
     }
 }
 
+// The split view and tab view have different SwiftUI identities. Keep browser
+// state with the connection's active navigation paths, not the transient views.
+@MainActor
+final class BrowsingHistory {
+    private var pages: [Source: Catalog] = [:]
+
+    func page(_ source: Source) -> Catalog {
+        if let page = pages[source] { return page }
+        let page = Catalog(source: source)
+        pages[source] = page
+        return page
+    }
+
+    func retain(folders: Set<String>) {
+        pages = pages.filter { source, _ in
+            if case let .directory(path) = source { return path == "@locations" || folders.contains(path) }
+            return true
+        }
+    }
+}
+
 @MainActor @Observable
 final class Catalog {
+    let source: Source
+    var search = ""
+    var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private(set) var loadedQuery: String?
+    private(set) var revision = 0
+    @ObservationIgnored private var handledRevision = 0
     private(set) var entries: [Entry] = []
     private(set) var next: Int?
     private(set) var loading = false
@@ -138,13 +172,28 @@ final class Catalog {
     @ObservationIgnored private var seen = Set<String>()
     @ObservationIgnored private var generation = 0
 
-    func load(client: Client, source: Source, query: String, offset: Int = 0, refresh: Bool = false) async {
-        if offset != 0 && (loading || offset != next) { return }
+    init(source: Source) { self.source = source }
+
+    func refresh() {
+        loadedQuery = nil
+        revision += 1
+    }
+
+    func show(client: Client) async {
+        guard loadedQuery != query, !Task.isCancelled else { return }
+        let manual = handledRevision != revision
+        handledRevision = revision
+        await load(client: client, query: query, refresh: manual)
+    }
+
+    func load(client: Client, query: String, offset: Int = 0, refresh: Bool = false) async {
+        if offset != 0 && (loading || offset != next || loadedQuery != query) { return }
         generation += 1
         let current = generation
         loading = true
         failure = nil
         if offset == 0 {
+            loadedQuery = nil
             seen.removeAll(keepingCapacity: true)
             entries.removeAll(keepingCapacity: true)
             next = nil
@@ -157,7 +206,13 @@ final class Catalog {
             }
             let result = try await client.page(source, query: query, offset: offset, refresh: refresh)
             guard current == generation, !Task.isCancelled else { return }
-            entries.append(contentsOf: result.entries.filter { seen.insert($0.path).inserted })
+            var page = result.entries.filter { seen.insert($0.path).inserted }
+            // Keep the illustration with the item through navigation and favorites.
+            for index in page.indices where page[index].kind == "video" {
+                page[index].fallbackIndex = entries.count + index
+            }
+            entries.append(contentsOf: page)
+            loadedQuery = query
             next = result.next
             truncated = result.truncated
         } catch {

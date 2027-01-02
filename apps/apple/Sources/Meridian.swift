@@ -3,12 +3,29 @@ import SwiftUI
 #if !CHECKS
 @main
 struct Meridian: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(SigningAppDelegate.self) private var delegate
+    @State private var signing = SigningCenter.shared
+    #endif
     var body: some Scene {
         #if os(macOS)
         Window("Meridian", id: "viewer") {
-            RootView().frame(minWidth: 640, minHeight: 500)
+            ViewerWindow()
         }
         .defaultSize(width: 1120, height: 740)
+        .commands {
+            CommandMenu("设备") {
+                SigningEntry().keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+        }
+        Window("Apple 设备签名", id: SigningCenter.windowID) {
+            SigningView(center: signing).onAppear { signing.run(.status) }
+        }
+        .defaultSize(width: 946, height: 658)
+        MenuBarExtra("Meridian 签名", systemImage: "checkmark.shield",
+                     isInserted: Binding(get: { signing.menuVisible }, set: { _ in })) {
+            SigningMenu(center: signing)
+        }
         #else
         WindowGroup { RootView() }
         #endif
@@ -16,16 +33,33 @@ struct Meridian: App {
 }
 #endif
 
+#if os(macOS)
+private struct ViewerWindow: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        RootView().frame(minWidth: 640, minHeight: 500)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) { SigningEntry() }
+            }
+            .onAppear {
+                if CommandLine.arguments.contains("--device-signing") {
+                    openWindow(id: SigningCenter.windowID)
+                }
+            }
+    }
+}
+#endif
+
 struct RootView: View {
     @State private var session = Session()
-    @State private var standalone = false
+    @State private var standalone: LiveDirectory?
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
-            if standalone {
+            if let standalone {
                 NavigationStack {
-                    LiveTVView(connection: nil) { standalone = false }
+                    LiveTVView(directory: standalone) { self.standalone = nil }
                         .navigationTitle("直播")
                 }
             } else if let connection = session.active {
@@ -37,7 +71,7 @@ struct RootView: View {
             } else {
                 PairingView(session: session) {
                     session.cancel()
-                    standalone = true
+                    standalone = LiveDirectory(connection: nil)
                 }
             }
         }
@@ -74,6 +108,8 @@ struct Workspace: View {
     let connection: Connection
     @State private var shelf: Shelf
     @State private var selection: Destination
+    @State private var history = BrowsingHistory()
+    @State private var live: LiveDirectory
     @State private var paths: [Destination: [Entry]] = [:]
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var size
@@ -83,6 +119,9 @@ struct Workspace: View {
         self.session = session
         self.connection = connection
         _shelf = State(initialValue: Shelf(scope: connection.caps.scope))
+        // Keep temporary channels and filters across tab and split-view changes.
+        // The surrounding connection identity resets them when switching hosts.
+        _live = State(initialValue: LiveDirectory(connection: connection))
         _selection = State(initialValue: connection.caps.library ? .library : .files)
     }
 
@@ -99,7 +138,11 @@ struct Workspace: View {
             #else
             tabs.preferredColorScheme(.dark)
             #endif
-        }.environment(shelf)
+        }
+        .environment(shelf)
+        .onChange(of: paths) { _, newPaths in
+            history.retain(folders: Set(newPaths.values.joined().filter(\.isFolder).map(\.path)))
+        }
     }
 
     #if !os(tvOS)
@@ -118,8 +161,19 @@ struct Workspace: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding()
             }
         } detail: {
-            section(selection).id(selection)
+            NavigationStack(path: Binding(
+                get: { paths[selection] ?? [] },
+                set: { paths[selection] = $0 }
+            )) {
+                root(selection)
+            }
         }
+        #if os(iOS)
+        // UIKit may retain a pushed detail even after the path becomes empty.
+        // Scope the split controller to the selected sidebar item. Paths and
+        // loaded pages live above it so switching sections restores both.
+        .id(selection)
+        #endif
     }
     #endif
 
@@ -127,41 +181,43 @@ struct Workspace: View {
     private var tabs: some View {
         TabView(selection: $selection) {
             ForEach(destinations) { item in
-                section(item)
-                    .tabItem { Label(item.rawValue, systemImage: item.symbol) }
-                    .tag(item)
+                NavigationStack(path: Binding(
+                    get: { paths[item] ?? [] },
+                    set: { paths[item] = $0 }
+                )) {
+                    root(item)
+                }
+                .tabItem { Label(item.rawValue, systemImage: item.symbol) }
+                .tag(item)
             }
         }
     }
     #endif
 
-    private func section(_ item: Destination) -> some View {
-        NavigationStack(path: Binding(
-            get: { paths[item] ?? [] },
-            set: { paths[item] = $0 }
-        )) {
-            Group {
-                switch item {
-                case .library:
-                    BrowserView(connection: connection, source: .library) { selection = .files }
-                case .files:
-                    BrowserView(connection: connection, source: .directory("@locations"))
-                case .live:
-                    LiveTVView(connection: connection)
-                case .saved:
-                    SavedView(connection: connection)
-                case .host:
-                    HostView(session: session, connection: connection)
-                }
+    private func root(_ item: Destination) -> some View {
+        Group {
+            switch item {
+            case .library:
+                BrowserView(connection: connection, catalog: history.page(.library)) { selection = .files }
+            case .files:
+                BrowserView(connection: connection, catalog: history.page(.directory("@locations")))
+            case .live:
+                LiveTVView(directory: live)
+            case .saved:
+                SavedView(connection: connection)
+            case .host:
+                HostView(session: session, connection: connection)
             }
-            .navigationTitle(item.rawValue)
-            .navigationDestination(for: Entry.self) { entry in
-                if entry.isFolder {
-                    BrowserView(connection: connection, source: .directory(entry.path))
-                        .navigationTitle(entry.name)
-                } else {
-                    DetailView(connection: connection, entry: entry)
-                }
+        }
+        #if !os(tvOS)
+        .navigationTitle(item.rawValue)
+        #endif
+        .navigationDestination(for: Entry.self) { entry in
+            if entry.isFolder {
+                BrowserView(connection: connection, catalog: history.page(.directory(entry.path)))
+                    .navigationTitle(entry.name)
+            } else {
+                DetailView(connection: connection, entry: entry)
             }
         }
     }
@@ -171,31 +227,103 @@ struct HostView: View {
     let session: Session
     let connection: Connection
     @State private var confirming = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: television ? 32 : 18) {
-                Image(systemName: "desktopcomputer").font(.largeTitle).foregroundStyle(.tint)
-                Text(connection.client.endpoint.address).font(.title.monospacedDigit())
-                Text(connection.remembered ? "此设备已在钥匙串中保存授权。" : "钥匙串不可用，本次连接仅在应用运行期间有效。")
-                Text("客户端以只读方式访问文件。请仅在可信局域网中使用。")
-                    .foregroundStyle(.secondary)
-                Divider()
-                Button("切换电脑") { session.disconnect() }
-                if connection.remembered {
-                    Button("忘记这台电脑", role: .destructive) { confirming = true }
-                        .confirmationDialog("移除本设备保存的令牌？电脑端授权和本地收藏会保留。",
-                                            isPresented: $confirming, titleVisibility: .visible) {
-                            Button("忘记连接", role: .destructive) { Task { await session.forget() } }
-                        }
-                }
+            #if os(tvOS)
+            HStack(alignment: .top, spacing: 48) {
+                current
+                    .frame(width: 620, alignment: .leading)
+                nearby
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: television ? 1000 : 540, alignment: .leading)
-            .padding(32)
+            .padding(.horizontal, 72).padding(.vertical, 64)
+            .frame(maxWidth: 1750)
             .frame(maxWidth: .infinity)
+            #else
+            VStack(alignment: .leading, spacing: 24) {
+                current
+                Divider()
+                nearby
+            }
+            .frame(maxWidth: 560, alignment: .leading)
+            .padding(24)
+            #endif
         }
-        #if !os(tvOS)
+        #if os(tvOS)
+        .background {
+            Landscape().overlay(Color.ocean.opacity(0.70)).ignoresSafeArea()
+        }
+        .onExitCommand(perform: session.busy ? { session.cancel() } : nil)
+        #else
         .buttonStyle(.bordered).controlSize(.large)
+        #endif
+        .onChange(of: phase) { _, next in
+            if next == .background { cancelPairing() }
+        }
+        .onDisappear { cancelPairing() }
+    }
+
+    private func cancelPairing() {
+        if session.active?.id == connection.id && session.busy { session.cancel() }
+    }
+
+    private var current: some View {
+        VStack(alignment: .leading, spacing: television ? 28 : 16) {
+            Label("当前电脑", systemImage: "desktopcomputer")
+                .font(television ? .title3.bold() : .headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(connection.client.endpoint.address)
+                .font(.title2.monospacedDigit().bold())
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .accessibilityIdentifier("session.current")
+            Text(connection.remembered ? "已保存授权 · 只读访问" : "只读访问 · 本次连接结束后需要重新配对")
+                .font(.callout).foregroundStyle(Color.primary.opacity(0.82))
+            Divider()
+            Button("手动切换电脑") { session.disconnect() }
+                .accessibilityIdentifier("session.switch")
+            if connection.remembered {
+                Button("忘记这台电脑", role: .destructive) { confirming = true }
+                    .confirmationDialog("移除本设备保存的令牌？电脑端授权和本地收藏会保留。",
+                                        isPresented: $confirming, titleVisibility: .visible) {
+                        Button("忘记连接", role: .destructive) { Task { await session.forget() } }
+                    }
+            }
+            Text("仅在可信局域网使用，HTTP 传输未加密。")
+                .font(.caption).foregroundStyle(Color.primary.opacity(0.76))
+        }
+        .disabled(session.busy)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(tvOS)
+        .padding(42)
+        .background(Color.ocean.opacity(0.88), in: RoundedRectangle(cornerRadius: 26))
+        #endif
+    }
+
+    private var nearby: some View {
+        VStack(alignment: .leading, spacing: television ? 28 : 16) {
+            if let ticket = session.pending {
+                PairingApproval(session: session, ticket: ticket)
+            } else if session.busy {
+                ProgressView("正在连接…")
+                Button("取消") { session.cancel() }
+            } else {
+                NearbyComputers(current: connection.client.endpoint.address) { host in
+                    session.pair(with: host)
+                }
+                if let failure = session.failure {
+                    Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                }
+                Text("与其他电脑配对成功后，将切换连接并更新本机保存的授权。")
+                    .font(.callout).foregroundStyle(Color.primary.opacity(0.82))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #if os(tvOS)
+        .padding(42)
+        .background(Color.ocean.opacity(0.88), in: RoundedRectangle(cornerRadius: 26))
         #endif
     }
 }

@@ -2,43 +2,46 @@ import SwiftUI
 
 struct BrowserView: View {
     let connection: Connection
-    let source: Source
+    @Bindable var catalog: Catalog
     var openFiles: (() -> Void)?
     @Environment(Shelf.self) private var shelf
-    @State private var catalog = Catalog()
-    @State private var search = ""
-    @State private var loadedQuery: String?
-    @State private var revision = 0
-    @State private var handledRevision = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var source: Source { catalog.source }
+    private var query: String { catalog.query }
+    private var searchPrompt: String { source == .library ? "搜索影片" : "搜索此目录" }
+    private var cardWidth: CGFloat { television ? 360 : (typeSize.isAccessibilitySize ? 280 : 152) }
     @State private var featured: Entry?
     #if os(tvOS)
     @FocusState private var focused: Entry?
     #endif
 
-    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var inset: CGFloat { television ? 44 : 18 }
 
     var body: some View {
         Group {
+            #if os(tvOS)
+            content
+            #else
             if source.searchable {
-                content.searchable(text: $search, prompt: source == .library ? "搜索影片" : "搜索此目录")
+                #if os(iOS)
+                content.searchable(text: $catalog.search, placement: .navigationBarDrawer(displayMode: .always),
+                                   prompt: Text(searchPrompt))
+                #else
+                content.searchable(text: $catalog.search, prompt: Text(searchPrompt))
+                #endif
             } else {
                 content
             }
+            #endif
         }
-        .task(id: "\(revision):" + query) {
-            guard loadedQuery != query else { return }
-            loadedQuery = nil
-            featured = nil
-            let manualRefresh = handledRevision != revision
-            handledRevision = revision
-            await catalog.load(client: connection.client, source: source, query: query, refresh: manualRefresh)
-            if !Task.isCancelled && catalog.failure == nil { loadedQuery = query }
+        .task(id: "\(catalog.revision):" + query) {
+            if catalog.loadedQuery != query { featured = nil }
+            await catalog.show(client: connection.client)
         }
         #if !os(tvOS)
         .toolbar {
             Button {
-                refresh()
+                catalog.refresh()
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
             }
@@ -54,10 +57,34 @@ struct BrowserView: View {
         #endif
     }
 
-    private func refresh() {
-        loadedQuery = nil
-        revision += 1
+    #if os(tvOS)
+    // .searchable permanently occupies the first row with the tvOS keyboard.
+    // A native field opens text entry only after the viewer selects it.
+    private var tvTitle: String {
+        if !query.isEmpty { return "搜索结果" }
+        if source == .library { return "所有影片" }
+        return source.searchable ? "文件" : "共享位置"
     }
+
+    private var tvHeader: some View {
+        HStack(spacing: 26) {
+            Text(tvTitle)
+                .font(.title2.bold())
+            Spacer()
+            if source.searchable {
+                TextField(searchPrompt, text: $catalog.search, prompt: Text(searchPrompt).foregroundColor(.secondary))
+                    .frame(width: 500)
+                    .accessibilityLabel(searchPrompt)
+                if !catalog.search.isEmpty {
+                    Button("清除") { catalog.search = "" }
+                }
+            }
+            Button { catalog.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                .accessibilityLabel("刷新")
+                .disabled(catalog.loading)
+        }
+    }
+    #endif
 
     private var content: some View {
         ScrollView {
@@ -65,10 +92,15 @@ struct BrowserView: View {
                 if source == .library && query.isEmpty, let item = featured ?? shelf.recent.first?.entry ?? catalog.entries.first {
                     Spotlight(connection: connection, entry: item)
                 }
+                #if os(tvOS)
+                tvHeader
+                #endif
                 if !catalog.entries.isEmpty {
                     if source == .library {
+                        #if !os(tvOS)
                         Text(query.isEmpty ? "所有影片" : "搜索结果").font(.title2.bold())
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: television ? 360 : 152),
+                        #endif
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: cardWidth),
                                                      spacing: television ? 40 : 14)],
                                   spacing: television ? 44 : 22) {
                             ForEach(catalog.entries) { entry in
@@ -79,7 +111,9 @@ struct BrowserView: View {
                             }
                         }
                     } else {
+                        #if !os(tvOS)
                         if !source.searchable { Text("共享位置").font(.title2.bold()) }
+                        #endif
                         ForEach(catalog.entries) { entry in
                             FileRow(connection: connection, entry: entry, showPath: !query.isEmpty)
                         }
@@ -90,7 +124,7 @@ struct BrowserView: View {
                     if let offset = catalog.next {
                         Button("重试加载") { Task { await more(offset) } }
                     } else {
-                        Button("重试") { refresh() }
+                        Button("重试") { catalog.refresh() }
                     }
                 } else if let offset = catalog.next {
                     Button("加载更多") { Task { await more(offset) } }
@@ -101,15 +135,12 @@ struct BrowserView: View {
                         #endif
                 } else if catalog.loading {
                     ProgressView().padding().frame(maxWidth: .infinity)
-                } else if catalog.entries.isEmpty && loadedQuery != nil {
+                } else if catalog.entries.isEmpty && catalog.loadedQuery != nil {
                     empty
                 }
                 if catalog.truncated {
                     Text("结果已截断，请缩小搜索范围。").font(.callout).foregroundStyle(.secondary)
                 }
-                #if os(tvOS)
-                Button("刷新") { refresh() }.disabled(catalog.loading)
-                #endif
             }
             .padding(inset)
         }
@@ -117,7 +148,7 @@ struct BrowserView: View {
     }
 
     private func more(_ offset: Int) async {
-        await catalog.load(client: connection.client, source: source, query: query, offset: offset)
+        await catalog.load(client: connection.client, query: query, offset: offset)
     }
 
     @ViewBuilder private var empty: some View {
@@ -159,7 +190,7 @@ struct Cover: View {
         }
         .clipped()
         .overlay(alignment: .topLeading) {
-            if decorative && size > 192 {
+            if decorative && !scenic && size > 192 {
                 Image(systemName: "film").font(.caption).foregroundStyle(.white)
                     .padding(5).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
                     .padding(8)
@@ -167,14 +198,13 @@ struct Cover: View {
         }
         .accessibilityHidden(true)
         .task(id: entry) {
-            if !scenic { image = nil }
+            image = nil
             decorative = false
             guard entry.hasCover else { return }
-            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             let poster = await connection.images.image(client: connection.client, entry: entry, size: size)
             guard !Task.isCancelled else { return }
-            if poster == nil && entry.kind == "video" && !scenic {
-                let tile = await connection.images.placeholder(for: entry.path)
+            if poster == nil && entry.kind == "video" {
+                let tile = await connection.images.placeholder(for: entry)
                 guard !Task.isCancelled else { return }
                 image = tile
                 decorative = tile != nil
@@ -195,8 +225,8 @@ struct Spotlight: View {
         NavigationLink(value: entry) {
             ZStack(alignment: .bottomLeading) {
                 Cover(connection: connection, entry: entry, size: 1600, scenic: true)
-                LinearGradient(colors: [.black.opacity(0.04), .black.opacity(0.85)],
-                               startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.78), .black.opacity(0.08)],
+                               startPoint: .bottomLeading, endPoint: .topTrailing)
                 VStack(alignment: .leading, spacing: television ? 18 : 9) {
                     if let progress = shelf.checkpoint(entry) {
                         Label("继续播放 · \(clockText(progress.seconds))", systemImage: "play.fill")
@@ -204,16 +234,17 @@ struct Spotlight: View {
                     } else {
                         Label("影片详情", systemImage: "play.circle.fill").foregroundStyle(Color.tide)
                     }
-                    Text(entry.name).font(television ? .largeTitle.bold() : .title.bold())
+                    Text(entry.mediaTitle).font(.title.bold())
                         .lineLimit(2).multilineTextAlignment(.leading)
                 }
                 .font(.headline).foregroundStyle(.white)
                 .padding(television ? 48 : 20)
             }
-            .frame(height: television ? 380 : 215)
+            .frame(minHeight: television ? 290 : 215)
             .clipShape(RoundedRectangle(cornerRadius: television ? 24 : 18))
             .contentShape(Rectangle())
         }
+        .accessibilityIdentifier("browser.spotlight")
         .mediaStyle()
     }
 }
@@ -224,30 +255,37 @@ struct FilmCard: View {
     @Environment(Shelf.self) private var shelf
 
     var body: some View {
+        let progress = shelf.checkpoint(entry)
         NavigationLink(value: entry) {
             VStack(alignment: .leading, spacing: television ? 14 : 8) {
                 Cover(connection: connection, entry: entry)
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .overlay(alignment: .bottomTrailing) {
-                        if let duration = shelf.checkpoint(entry)?.seconds ?? entry.duration, duration > 0 {
+                        if let duration = progress?.seconds ?? entry.duration, duration > 0 {
                             Text(clockText(duration)).font(.caption.monospacedDigit())
                                 .padding(4).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 5))
                                 .foregroundStyle(.white).padding(7)
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if let progress = shelf.checkpoint(entry) {
+                        if let progress {
                             GeometryReader { track in
                                 Color.tide.frame(width: track.size.width * progress.fraction)
                             }.frame(height: television ? 7 : 4).background(.black.opacity(0.5))
-                            .accessibilityLabel("播放进度")
-                            .accessibilityValue(progress.fraction.formatted(.percent))
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: television ? 16 : 10))
-                Text(entry.name).font(.headline).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                Text(entry.mediaTitle).font(.headline)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, television ? 18 : 0)
+                    .padding(.bottom, television ? 12 : 0)
             }.contentShape(Rectangle())
         }
+        .accessibilityIdentifier("browser.movie")
+        .accessibilityLabel(entry.mediaTitle)
+        .accessibilityValue(progress.map { "已播放 \(clockText($0.seconds))，共 \(clockText($0.duration))" }
+            ?? entry.duration.map { "时长 \(clockText($0))" } ?? "")
         .mediaStyle()
     }
 }
@@ -287,6 +325,7 @@ struct FileRow: View {
             }
             .padding(television ? 18 : 4).contentShape(Rectangle())
         }
+        .accessibilityIdentifier("browser.file")
         .mediaStyle()
     }
 }

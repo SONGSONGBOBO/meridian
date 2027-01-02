@@ -20,6 +20,8 @@ Meridian Viewer 使用 SwiftUI 和系统播放器，面向 tvOS 17、iOS / iPadO
 2. 在 Viewer 允许本地网络访问，选择发现的电脑或填写局域网 IPv4 和端口，点击「申请配对」。在电脑上核对六位数字并批准只读访问。
 3. 从「文件」进入共享位置。要使用「资料库」，先在电脑端扫描媒体来源。收藏和续播记录保存在当前设备。
 
+Apple TV 支持在「连接 → 附近的电脑」重新扫描，换机配对成功前保留当前连接。播放器支持部分标记为 `hev1` 的 HEVC 原片，兼容处理只更改交给系统播放器的内存数据。Mac 版 Viewer 用 ⇧⌘D 打开[设备签名管理](apps/apple/README.md#mac-上的-apple-设备签名管理)，可按设备开启自动续签。应用运行中或状态不明时会推迟覆盖安装。
+
 仅限可信局域网，HTTP 传输未加密。Mac 可以运行 `apps/apple/check.sh mac` 构建 Viewer。其他设备请使用 [Xcode 工程](apps/apple/Meridian.xcodeproj) 和 [构建与验收说明](apps/apple/README.md)。
 
 ## 电视直播
