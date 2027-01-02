@@ -86,17 +86,18 @@ impl AppService {
         .await
     }
 
-    #[cfg(feature = "videos")]
     pub async fn list_media_folder_page(
         &self,
         scope: AccessScope,
         rel: &str,
+        kind: &str,
         around: Option<&str>,
         limit: usize,
         offset: usize,
     ) -> Result<FileListing, CoreError> {
         let ctx = self.access_context(scope);
-        listing::list_media_folder_page(&self.inner.pool, &ctx, rel, around, limit, offset).await
+        listing::list_media_folder_page(&self.inner.pool, &ctx, rel, kind, around, limit, offset)
+            .await
     }
 
     pub async fn search_files(

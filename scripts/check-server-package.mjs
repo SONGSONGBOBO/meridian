@@ -433,7 +433,7 @@ async function checkServerPackage(directory) {
         files: 'files',
         'media/videos': 'videos',
         'music/library': 'music',
-        'media/folder?path=': 'videos',
+        'media/folder?path=': 'files',
         downloads: 'downloads',
         'parse-items': 'downloads',
         'library/scan': 'library',

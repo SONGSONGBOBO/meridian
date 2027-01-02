@@ -1,6 +1,6 @@
 //! Directory listing, recursive search, sorting and metadata enrichment.
 
-use super::cache::{BrowseCache, PageKey, PageSlot, Snapshot};
+use super::cache::{BrowseCache, MediaFolderKind, PageKey, PageSlot, Snapshot};
 use crate::error::CoreError;
 use crate::models::{
     AccessScope, AuthorFacet, DirEntry, DirListing, FileEntry, FileFacets, FileListing,
@@ -638,20 +638,13 @@ async fn ensure_snapshot(
             .enumerate()
             .filter_map(|(i, e)| (!e.is_dir && super::paths::is_previewable(&e.kind)).then_some(i))
             .collect();
-        let video_index_cost = {
-            #[cfg(feature = "videos")]
-            {
-                entries
-                    .iter()
-                    .filter(|entry| !entry.is_dir && entry.kind == "video" && entry.size > 0)
-                    .count()
-                    * std::mem::size_of::<usize>()
-            }
-            #[cfg(not(feature = "videos"))]
-            {
-                0usize
-            }
-        };
+        let media_index_cost = entries
+            .iter()
+            .filter(|entry| {
+                !entry.is_dir && entry.size > 0 && matches!(entry.kind.as_str(), "video" | "audio")
+            })
+            .count()
+            * std::mem::size_of::<usize>();
         let cost = entries.capacity() * std::mem::size_of::<FileEntry>()
             + previews.capacity() * std::mem::size_of::<usize>()
             + entries
@@ -673,7 +666,7 @@ async fn ensure_snapshot(
                         })
                 })
                 .sum::<usize>()
-            + video_index_cost;
+            + media_index_cost;
         ctx.cache.account(&slot, cost);
         Ok::<_, CoreError>(Snapshot::new(total, entries, previews))
     })
@@ -807,16 +800,17 @@ pub async fn list_page(
     })
 }
 
-#[cfg(feature = "videos")]
 pub async fn list_media_folder_page(
     pool: &SqlitePool,
     ctx: &AccessContext,
     path: &str,
+    kind: &str,
     around: Option<&str>,
     limit: usize,
     offset: usize,
 ) -> Result<FileListing, CoreError> {
     let limit = limit.clamp(1, 200);
+    let kind = MediaFolderKind::parse(kind)?;
     let resolved = access::resolve_dir_path(ctx, path)?;
     let sort_mode = SortMode::NameAsc;
     if resolved.kind == SpaceKind::Locations {
@@ -855,19 +849,19 @@ pub async fn list_media_folder_page(
     )
     .await?;
     let snapshot = slot.get().expect("snapshot initialized");
-    let videos = snapshot.video_indices();
+    let items = snapshot.media_indices(kind);
     let preview_index = around.and_then(|wanted| {
-        videos
+        items
             .iter()
             .position(|&index| snapshot.entries[index].path == wanted)
     });
     let start = preview_index.map_or(offset, |index| (index / limit) * limit);
     let mut entries = Vec::new();
-    if start < videos.len() {
-        let end = videos.len().min(start.saturating_add(limit));
+    if start < items.len() {
+        let end = items.len().min(start.saturating_add(limit));
         entries.reserve(end - start);
         entries.extend(
-            videos[start..end]
+            items[start..end]
                 .iter()
                 .map(|&index| snapshot.entries[index].clone()),
         );
@@ -876,7 +870,7 @@ pub async fn list_media_folder_page(
         enrich(pool, ctx, &mut entries).await?;
     }
     Ok(FileListing {
-        matched: videos.len(),
+        matched: items.len(),
         preview_paths: None,
         preview_index,
         preview_total: None,

@@ -13,7 +13,6 @@ pub(crate) mod history;
 pub(crate) mod library;
 #[cfg(feature = "videos")]
 pub(crate) mod live;
-#[cfg(feature = "videos")]
 pub(crate) mod media;
 #[cfg(feature = "music")]
 pub(crate) mod music;

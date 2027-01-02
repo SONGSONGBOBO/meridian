@@ -538,12 +538,12 @@ node scripts/test-live-tv.mjs --server <带视频的发布版服务端路径> --
 
 ## 视频
 
-以下 JSON 接口仅在启用 `videos` 的构建中注册，沿用请求头鉴权，不接受查询令牌；未启用时不提供 `/videos`、`/watch` 及这些路由，文件和资料库继续使用通用预览。
+`GET /api/media/folder` 属于基础文件能力，仅启用 `files` 的构建也可用，沿用请求头鉴权，不接受查询令牌，并执行与 `GET /api/files` 相同的逻辑路径、共享范围和目录组权限校验。`GET /api/media/videos` 仅在启用 `videos` 的构建中注册；未启用时不提供 `/videos`、`/watch` 及视频索引路由，文件和资料库继续使用通用预览。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/media/videos?q=&limit=24&offset=0` | 只读媒体索引快照，复用可播放视频筛选语义：仅返回可读、非空且扩展名属于视频的本地文件，不验证解码器。响应结构与 `GET /api/library?playableOnly=true&category=video&limit=24&offset=0` 相同；`q` 搜索，`limit` 默认 24 并夹取到 1–100，`offset` 默认 0。`totalIsExact=false` 时 `total` 是下限，下一页按 `offset + items.length` 前进，新的 offset 小于 `total` 表示仍有下一页；`totalIsExact=true` 时 `total` 为准确值。 |
-| GET | `/api/media/folder?path=目录&around=完整逻辑路径&offset=0&limit=60` | 返回 `FileListing`。`path` 为目录逻辑路径，`around` 为完整逻辑路径，`limit` 默认 60 并夹取到 1–200，`offset` 默认 0；`entries` 仅包含非空视频文件并按自然排序，`matched` 是视频数。`around` 命中时优先返回其所在页，`previewIndex` 是 `around` 在整个目录视频列表中的零基序号。 |
+| GET | `/api/media/folder?path=目录&kind=video&around=完整逻辑路径&offset=0&limit=60` | 返回 `FileListing`。`path` 为目录逻辑路径；`kind` 可选 `video`（默认，与旧行为一致）或 `audio`，其他值返回 400。`around` 为完整逻辑路径，`limit` 默认 60 并夹取到 1–200，`offset` 默认 0；仅列举当前目录顶层非空且类型匹配的文件，不递归，按自然排序，`matched` 为匹配文件数，`total` 为目录全部条目数。`around` 命中当前类型列表时优先返回其所在页，`previewIndex` 是 `around` 在整目录该类型列表中的零基序号；锚点不存在时忽略并采用分页参数。只读当前目录快照，不触发资料库或索引扫描。 |
 
 这些接口不触发转码，也不存储跨端进度；播放器通过 `GET /api/files/raw` 读取原片，收藏、历史和续播记录保存在当前客户端。既有的 `GET /api/media/info`、`GET /api/files/raw` 与 Android TV API 保持原行为。
 

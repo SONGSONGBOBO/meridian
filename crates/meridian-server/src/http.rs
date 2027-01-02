@@ -6,13 +6,11 @@ use crate::middleware::{cors_layer, inject_access_scope, require_token, AuthStat
 use crate::routes::clipboard;
 #[cfg(feature = "library")]
 use crate::routes::library;
-#[cfg(feature = "videos")]
-use crate::routes::media;
 #[cfg(any(feature = "library", feature = "videos"))]
 use crate::routes::sources;
 #[cfg(feature = "downloads")]
 use crate::routes::{downloads, history, parse};
-use crate::routes::{files, system};
+use crate::routes::{files, media, system};
 use axum::extract::DefaultBodyLimit;
 use axum::http::header::{CONTENT_ENCODING, CONTENT_TYPE};
 use axum::http::{Extensions, HeaderMap, StatusCode, Version};
@@ -182,6 +180,7 @@ pub fn build_router(
         .route("/api/files/facets", get(files::file_facets))
         .route("/api/files/raw", get(files::raw_file))
         .route("/api/media/info", get(files::media_info))
+        .route("/api/media/folder", get(media::list_folder))
         .route("/api/files/thumb", get(files::file_thumbnail))
         .route("/api/files/tags/add", post(files::add_file_tag))
         .route("/api/files/tags/remove", post(files::remove_file_tag));
@@ -269,9 +268,7 @@ pub fn build_router(
         )
         .route("/api/library/{id}", get(library::get_library));
     #[cfg(feature = "videos")]
-    let api = api
-        .route("/api/media/videos", get(media::list_videos))
-        .route("/api/media/folder", get(media::list_folder));
+    let api = api.route("/api/media/videos", get(media::list_videos));
     #[cfg(any(feature = "library", feature = "videos"))]
     let api = api
         .route(

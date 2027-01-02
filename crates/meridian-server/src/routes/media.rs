@@ -1,10 +1,16 @@
 use crate::error::{ApiQuery, ApiResult, ApiScope};
-use crate::http::{AppState, FileState};
+#[cfg(feature = "videos")]
+use crate::http::AppState;
+use crate::http::FileState;
+#[cfg(feature = "videos")]
 use axum::extract::State;
 use axum::Json;
-use meridian_core::models::*;
+use meridian_core::models::FileListing;
+#[cfg(feature = "videos")]
+use meridian_core::models::{LibraryFilter, LibraryResponse};
 use serde::Deserialize;
 
+#[cfg(feature = "videos")]
 #[derive(Deserialize)]
 pub(crate) struct VideosQuery {
     #[serde(default)]
@@ -20,6 +26,8 @@ pub(crate) struct FolderQuery {
     #[serde(default)]
     path: String,
     #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
     around: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
@@ -27,6 +35,7 @@ pub(crate) struct FolderQuery {
     offset: usize,
 }
 
+#[cfg(feature = "videos")]
 pub(crate) async fn list_videos(
     State(state): State<AppState>,
     ApiQuery(query): ApiQuery<VideosQuery>,
@@ -61,6 +70,7 @@ pub(crate) async fn list_folder(
             .list_media_folder_page(
                 scope,
                 &query.path,
+                query.kind.as_deref().unwrap_or("video"),
                 query.around.as_deref(),
                 limit,
                 query.offset,

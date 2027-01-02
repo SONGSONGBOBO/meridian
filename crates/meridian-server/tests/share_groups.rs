@@ -279,6 +279,95 @@ async fn directory_grants_apply_to_browse_search_read_write_and_revocation() {
 }
 
 #[tokio::test]
+async fn media_folder_honors_directory_group_grants_and_revocation() {
+    let node = Node::start("home").await;
+    let allowed = node.data.path().join("Allowed");
+    let private = node.data.path().join("Private");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(allowed.join("可见.mp4"), b"video").unwrap();
+    std::fs::write(allowed.join("可见.mp3"), b"audio").unwrap();
+    std::fs::write(allowed.join("空.mp4"), b"").unwrap();
+    std::fs::write(allowed.join("封面.jpg"), b"image").unwrap();
+    std::fs::write(private.join("私密.mp4"), b"video").unwrap();
+    std::fs::write(private.join("私密.mp3"), b"audio").unwrap();
+    node.db
+        .save_directory_group(None, "Allowed", vec![allowed.display().to_string()])
+        .unwrap();
+    let group = node.db.directory_groups().unwrap()[0].id.clone();
+    let tv = node
+        .db
+        .create_with_policy(
+            Some("TV"),
+            DevicePermissions::default(),
+            None,
+            DeviceAccess::Directories {
+                groups: vec![group.clone()],
+            },
+        )
+        .unwrap();
+    let sys: Value = node.read(&tv.token, "system").await.json().await.unwrap();
+    let roots = sys["remoteRoots"].as_array().unwrap();
+    assert_eq!(roots.len(), 1);
+    let base = format!("@root/{}", roots[0]["id"].as_str().unwrap());
+    let client = Client::builder().no_proxy().build().unwrap();
+    let fetch = |path: &str, kind: Option<&str>| {
+        let mut request = client
+            .get(node.url("media/folder"))
+            .query(&[("path", path)])
+            .bearer_auth(&tv.token);
+        if let Some(kind) = kind {
+            request = request.query(&[("kind", kind)]);
+        }
+        request.send()
+    };
+
+    let video: Value = fetch(&base, None)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(video["matched"], 1);
+    assert_eq!(video["entries"][0]["name"], "可见.mp4");
+    assert!(!video.to_string().contains("私密"));
+
+    let audio: Value = fetch(&base, Some("audio"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(audio["matched"], 1);
+    assert_eq!(audio["entries"][0]["name"], "可见.mp3");
+    assert!(!audio.to_string().contains("私密"));
+
+    assert_eq!(
+        fetch(&base, Some("image")).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    for forbidden in [
+        "../Private",
+        private.to_str().unwrap(),
+        "identity.txt",
+        "@root/unknown",
+    ] {
+        assert!(
+            !fetch(forbidden, None).await.unwrap().status().is_success(),
+            "{forbidden}"
+        );
+    }
+
+    node.db.delete_directory_group(&group).unwrap();
+    assert!(!fetch(&base, None).await.unwrap().status().is_success());
+    node.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn three_nodes_scope_grants_permissions_and_revocation() {
     let a = Node::start("host").await;
     let b = Node::start("archive").await;
@@ -843,9 +932,23 @@ async fn apple_roundtrip() {
     // fetch only the requested slice, including after a jump to a deep page.
     let large = root.join("large");
     std::fs::create_dir(&large).unwrap();
-    for i in 0..2_000 {
+    for i in 1..2_000 {
         std::fs::write(large.join(format!("item{i}.txt")), "x").unwrap();
     }
+    let mixed = large.join("mixed");
+    std::fs::create_dir(&mixed).unwrap();
+    for i in 1..=61 {
+        std::fs::write(mixed.join(format!("第{i}集 + 海 #{i}.mp4")), b"video").unwrap();
+    }
+    for i in 1..=65 {
+        std::fs::write(mixed.join(format!("曲目 {i} + 海 #{i}.mp3")), b"audio").unwrap();
+    }
+    std::fs::write(mixed.join("说明.txt"), "x").unwrap();
+    std::fs::write(mixed.join("封面.jpg"), "image").unwrap();
+    std::fs::write(mixed.join("空视频.mp4"), "").unwrap();
+    std::fs::write(mixed.join("空音乐.mp3"), "").unwrap();
+    std::fs::create_dir(mixed.join("子目录")).unwrap();
+    std::fs::write(mixed.join("子目录").join("嵌套.mp4"), "video").unwrap();
 
     let mut client = tokio::process::Command::new(probe);
     client.arg("--live").arg(&host.server.base_url);
