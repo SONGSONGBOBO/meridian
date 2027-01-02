@@ -1,4 +1,5 @@
 use crate::modules::files::access::{self, RemoteRoot};
+use crate::modules::files::paths::is_link_or_reparse;
 use crate::{models::MediaSourceConfig, AppService, CoreError};
 use std::path::{Path, PathBuf};
 
@@ -154,21 +155,6 @@ pub(super) fn normalize_config_shape(
     })
 }
 
-fn is_link_like(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
-
 fn is_whole_disk_root(path: &Path) -> bool {
     path.parent().is_none()
 }
@@ -201,7 +187,7 @@ fn logical_prefixes_overlap(left: &str, right: &str) -> bool {
 fn resolve_directory(base: &Path, relative: &str, label: &str) -> Result<PathBuf, CoreError> {
     let base_meta = std::fs::symlink_metadata(base)
         .map_err(|_| CoreError::bad_request(format!("媒体来源目录不存在或无法访问：{label}")))?;
-    if is_link_like(&base_meta) {
+    if is_link_or_reparse(&base_meta) {
         return Err(CoreError::forbidden(format!(
             "媒体来源不能使用符号链接或别名目录：{label}"
         )));
@@ -219,7 +205,7 @@ fn resolve_directory(base: &Path, relative: &str, label: &str) -> Result<PathBuf
         let metadata = std::fs::symlink_metadata(&candidate).map_err(|_| {
             CoreError::bad_request(format!("媒体来源目录不存在或无法访问：{label}"))
         })?;
-        if is_link_like(&metadata) {
+        if is_link_or_reparse(&metadata) {
             return Err(CoreError::forbidden(format!(
                 "媒体来源不能使用符号链接或别名目录：{label}"
             )));

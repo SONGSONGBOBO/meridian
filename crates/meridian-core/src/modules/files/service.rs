@@ -6,6 +6,7 @@ use crate::models::{
     SearchOptions, SearchResponse,
 };
 use crate::modules::files::access::{self, AccessContext};
+use crate::modules::files::paths::is_link_or_reparse;
 use crate::modules::files::{listing, tags};
 use crate::service::AppService;
 use std::path::PathBuf;
@@ -316,19 +317,4 @@ fn count_cover_cache(cache_dir: &std::path::Path) -> CoverCacheStats {
 fn is_cover_cache_file(name: &str) -> bool {
     (name.starts_with("file-") && name.ends_with(".jpg"))
         || (name.starts_with("media-") && name.ends_with(".img"))
-}
-
-fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
 }

@@ -3,6 +3,7 @@ use crate::error::CoreError;
 use crate::models::AccessScope;
 use crate::modules::files::access::{self, SpaceKind};
 use crate::modules::files::listing::skip_entry_name;
+pub(super) use crate::modules::files::paths::is_link_or_reparse;
 use crate::modules::files::paths::{file_kind_from_name, normalize_rel};
 use crate::platform::settings::display_path;
 use crate::service::AppService;
@@ -78,21 +79,6 @@ pub(super) fn accepts_file(kinds: &[String], name: &str) -> bool {
     }
     let file_kind = file_kind_from_name(name);
     kinds.contains(&file_kind)
-}
-
-pub(super) fn is_link_or_reparse(metadata: &fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 pub(super) fn is_hidden_or_system(metadata: &fs::Metadata) -> bool {

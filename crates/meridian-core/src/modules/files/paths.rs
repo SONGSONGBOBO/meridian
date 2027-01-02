@@ -4,6 +4,20 @@ use crate::error::CoreError;
 use crate::models::now_ms;
 use std::path::{Path, PathBuf};
 
+/// Pass metadata from symlink_metadata so the link itself is inspected.
+/// A Windows junction or another reparse point need not be a symlink.
+pub(crate) fn is_link_or_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    metadata.file_type().is_symlink()
+}
+
 /// Normalize and validate a path relative to the shared root.
 ///
 /// Backslashes are accepted for convenience. Absolute paths, drive prefixes,
@@ -367,6 +381,30 @@ pub fn now_ms_for_files() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_check_allows_ordinary_entries_and_rejects_unix_links() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, b"example").unwrap();
+        for path in [root.path(), file.as_path()] {
+            assert!(!is_link_or_reparse(
+                &std::fs::symlink_metadata(path).unwrap()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(is_link_or_reparse(
+                &std::fs::symlink_metadata(&link).unwrap()
+            ));
+            std::fs::remove_file(&file).unwrap();
+            assert!(is_link_or_reparse(
+                &std::fs::symlink_metadata(&link).unwrap()
+            ));
+        }
+    }
 
     #[test]
     fn relative_paths_block_traversal_and_absolute_paths() {

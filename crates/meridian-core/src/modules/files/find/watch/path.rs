@@ -1,3 +1,4 @@
+use crate::modules::files::paths::is_link_or_reparse;
 use crate::modules::files::{access, listing::skip_entry_name};
 use std::path::{Component, Path};
 
@@ -17,7 +18,7 @@ pub(super) fn validate_root(root: &Path, data_dir: &Path) -> Result<(), String> 
     validate_root_hint(root, data_dir)?;
     let metadata = std::fs::symlink_metadata(root)
         .map_err(|error| bounded_error("无法访问监听目录", error))?;
-    if !metadata.is_dir() || is_reparse_point(&metadata) {
+    if !metadata.is_dir() || is_link_or_reparse(&metadata) {
         return Err("监听目录必须是普通目录，不能是链接或重解析点".into());
     }
     let canonical =
@@ -38,27 +39,12 @@ fn is_volume_root(path: &Path) -> bool {
         .any(|component| matches!(component, Component::Normal(_)))
 }
 
-pub(super) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
+pub(super) fn contains_path(base: &Path, child: &Path) -> bool {
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if child.starts_with(base) {
             return true;
         }
-    }
-    false
-}
-
-pub(super) fn contains_path(base: &Path, child: &Path) -> bool {
-    if child.starts_with(base) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
         let base: Vec<_> = base
             .components()
             .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
@@ -74,7 +60,7 @@ pub(super) fn contains_path(base: &Path, child: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        false
+        child.starts_with(base)
     }
 }
 
@@ -136,7 +122,7 @@ pub(super) enum PathState {
 
 pub(super) fn inspect_path(root: &Path, path: &Path) -> PathState {
     match std::fs::symlink_metadata(root) {
-        Ok(metadata) if metadata.is_dir() && !is_reparse_point(&metadata) => {}
+        Ok(metadata) if metadata.is_dir() && !is_link_or_reparse(&metadata) => {}
         Ok(_) => return PathState::Unsafe,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return PathState::Missing,
         Err(_) => return PathState::Unsafe,
@@ -153,7 +139,7 @@ pub(super) fn inspect_path(root: &Path, path: &Path) -> PathState {
         current.push(name);
         let leaf = components.peek().is_none();
         match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if is_reparse_point(&metadata) => return PathState::Unsafe,
+            Ok(metadata) if is_link_or_reparse(&metadata) => return PathState::Unsafe,
             Ok(metadata) if metadata.is_file() => {
                 return if leaf {
                     PathState::File

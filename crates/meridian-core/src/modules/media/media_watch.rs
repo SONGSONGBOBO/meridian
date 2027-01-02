@@ -1,5 +1,6 @@
 //! Native filesystem watch for configured media sources.
 
+use crate::modules::files::paths::is_link_or_reparse;
 use crate::modules::files::{access, listing::skip_entry_name, paths::file_kind_from_name};
 use crate::{models::MediaSourceConfig, AppService};
 use notify::{
@@ -159,21 +160,6 @@ fn bounded_error(prefix: &str, error: impl std::fmt::Display) -> String {
         .collect()
 }
 
-fn is_link_like(metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
-}
-
 fn is_hidden_metadata(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -194,7 +180,7 @@ fn is_whole_disk_root(path: &Path) -> bool {
 
 fn root_is_safe_directory(root: &Path) -> bool {
     std::fs::symlink_metadata(root)
-        .is_ok_and(|metadata| metadata.is_dir() && !is_link_like(&metadata))
+        .is_ok_and(|metadata| metadata.is_dir() && !is_link_or_reparse(&metadata))
 }
 
 fn prepare_watcher(roots: Vec<PathBuf>, recursive: bool) -> Result<WatchParts, String> {
@@ -205,7 +191,7 @@ fn prepare_watcher(roots: Vec<PathBuf>, recursive: bool) -> Result<WatchParts, S
     for root in roots {
         let metadata = std::fs::symlink_metadata(&root)
             .map_err(|error| bounded_error("无法访问媒体来源目录", error))?;
-        if is_link_like(&metadata) {
+        if is_link_or_reparse(&metadata) {
             return Err("媒体来源目录不能是符号链接或别名目录".into());
         }
         if !metadata.is_dir() {
@@ -359,7 +345,7 @@ fn inspect_path(root: &Path, path: &Path) -> PathState {
         current.push(name);
         let last = index + 1 == component_count;
         match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if is_link_like(&metadata) => {
+            Ok(metadata) if is_link_or_reparse(&metadata) => {
                 return if last {
                     PathState::Symlink
                 } else {
