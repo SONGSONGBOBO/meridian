@@ -10,6 +10,7 @@ mod middleware;
 mod routes;
 #[cfg(feature = "vision-standalone")]
 pub mod standalone;
+mod sync;
 #[cfg(feature = "vision")]
 mod vision;
 
@@ -293,6 +294,9 @@ pub async fn spawn_server(
         app
     };
     let shutdown = CancellationToken::new();
+    if let Some(devices) = options.share_devices {
+        sync::start(&service, devices, shutdown.clone()).await?;
+    }
     let discovery = discovery::spawn(&service, has_device_tokens, addr, &shutdown);
     let shutdown_wait = shutdown.clone();
     let join = tokio::spawn(async move {

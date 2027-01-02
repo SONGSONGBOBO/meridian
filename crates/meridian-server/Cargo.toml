@@ -16,13 +16,14 @@ path = "src/main.rs"
 [features]
 # Align the packaged UI with the desktop feature. No HTTP mail endpoints.
 mail = []
-default = ["downloads", "library", "clipboard", "books", "videos"]
+default = ["downloads", "library", "clipboard", "books", "videos", "music"]
+music = ["meridian-core/music"]
 downloads = ["meridian-core/downloads"]
 library = ["meridian-core/library"]
 clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
-videos = ["meridian-core/videos", "dep:chrono", "dep:flate2", "dep:quick-xml", "dep:tempfile", "dep:sha2"]
-vision = ["dep:zip", "dep:sha2", "dep:base64", "dep:tempfile", "meridian-core/vision"]
+videos = ["meridian-core/videos", "dep:chrono", "dep:flate2", "dep:quick-xml", "dep:tempfile"]
+vision = ["dep:zip", "dep:base64", "dep:tempfile", "meridian-core/vision"]
 vision-standalone = ["vision"]
 vision-onnx = ["vision", "dep:ort", "dep:image", "dep:unicode-normalization", "dep:libloading"]
 vision-burn = ["vision"]
@@ -49,13 +50,17 @@ mime_guess.workspace = true
 percent-encoding.workspace = true
 uuid.workspace = true
 url.workspace = true
+getrandom = "0.4"
+hex.workspace = true
+snow = { version = "0.10.3", default-features = false, features = ["std", "ring-accelerated"] }
+zeroize = "1"
 chrono = { workspace = true, optional = true }
 quick-xml = { version = "0.38", optional = true }
 flate2 = { version = "1", optional = true }
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 base64 = { version = "0.22", optional = true }
 tempfile = { version = "3", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }

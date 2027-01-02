@@ -48,12 +48,26 @@ struct Connection: Identifiable {
     let caps: Capabilities
     let images = Artwork()
     let remembered: Bool
+    let personal: PersonalSync
+    let shared: SharedLiveSource?
+
+    @MainActor
+    init(client: Client, caps: Capabilities, remembered: Bool, shared: SharedLiveSource? = nil,
+         personal: PersonalSync? = nil) {
+        self.client = client
+        self.caps = caps
+        self.remembered = remembered
+        self.shared = shared
+        self.personal = personal ?? PersonalSync(api: client.sync, scope: client.pairingScope + "\n" + caps.scope)
+    }
 }
 
 @Observable @MainActor
 final class Session {
     var address = ""
-    private(set) var active: Connection?
+    private(set) var active: Connection? {
+        didSet { oldValue?.personal.suspend() }
+    }
     private(set) var pending: Ticket?
     private(set) var busy = false
     private(set) var failure: String?
@@ -144,6 +158,8 @@ final class Session {
                     guard let credential else { throw ClientError.http(410) }
                     login = Login(address: endpoint.address, token: credential)
                 }
+                // Delegated grants only live inside a single shared-source view.
+                guard !login.token.hasPrefix("mg1.") else { throw ClientError.token }
                 let client = try Client(login)
                 let caps = try await client.capabilities()
                 try Task.checkCancellation()
@@ -176,6 +192,7 @@ final class Session {
     }
 
     func forget() async {
+        active?.personal.disable()
         disconnect()
         busy = true
         if await keychain.forget() {
@@ -197,6 +214,7 @@ final class Session {
             }
         } catch ClientError.http(401) {
             if active?.id == connection.id {
+                connection.personal.disable()
                 disconnect()
                 failure = "此设备的授权已失效，请重新配对。"
             }

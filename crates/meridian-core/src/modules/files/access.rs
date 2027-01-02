@@ -28,6 +28,7 @@ pub struct RemoteRoot {
 
 #[derive(Clone, Debug)]
 pub struct AccessContext {
+    pub(crate) directories_only: bool,
     pub(crate) cache: std::sync::Arc<super::cache::BrowseCache>,
     pub scope: AccessScope,
     pub primary_root: PathBuf,
@@ -43,6 +44,7 @@ impl AccessContext {
         remote_roots: Vec<RemoteRoot>,
     ) -> Self {
         Self {
+            directories_only: false,
             scope,
             primary_root,
             primary_name,
@@ -54,6 +56,7 @@ impl AccessContext {
     pub fn primary_only(scope: AccessScope, primary_root: &Path) -> Self {
         let name = primary_display_name(primary_root);
         Self {
+            directories_only: false,
             scope,
             primary_root: primary_root.to_path_buf(),
             primary_name: name,
@@ -146,7 +149,9 @@ pub fn managed_roots(ctx: &AccessContext) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let primary =
         std::fs::canonicalize(&ctx.primary_root).unwrap_or_else(|_| ctx.primary_root.clone());
-    roots.push(primary);
+    if !ctx.directories_only {
+        roots.push(primary);
+    }
     for root in &ctx.remote_roots {
         let canonical = std::fs::canonicalize(&root.path).unwrap_or_else(|_| root.path.clone());
         if !roots.contains(&canonical) {
@@ -190,8 +195,10 @@ pub(crate) fn managed_path(ctx: &AccessContext, path: &Path) -> Option<String> {
     if virtual_collision(ctx, path) {
         return None;
     }
-    if let Ok(rel) = path.strip_prefix(&ctx.primary_root) {
-        return Some(rel.to_string_lossy().replace('\\', "/"));
+    if !ctx.directories_only {
+        if let Ok(rel) = path.strip_prefix(&ctx.primary_root) {
+            return Some(rel.to_string_lossy().replace('\\', "/"));
+        }
     }
     ctx.remote_roots.iter().find_map(|root| {
         let rel = path.strip_prefix(&root.path).ok()?;
@@ -387,6 +394,9 @@ fn resolve_primary(
     raw: &str,
     expect_dir: bool,
 ) -> Result<ResolvedDir, CoreError> {
+    if ctx.directories_only {
+        return Err(CoreError::forbidden("请从授权目录组进入文件夹"));
+    }
     let normalized = normalize_rel(raw)?;
     if normalized.split('/').next().is_some_and(reserved) {
         return Err(CoreError::forbidden(
@@ -533,7 +543,7 @@ fn resolve_local_absolute(
 }
 
 pub fn resolve_dir_path(ctx: &AccessContext, raw: &str) -> Result<ResolvedDir, CoreError> {
-    if is_locations(raw) {
+    if is_locations(raw) || (ctx.directories_only && raw.is_empty()) {
         return Ok(ResolvedDir {
             logical: LOCATIONS_PATH.to_string(),
             canonical: None,
@@ -642,11 +652,13 @@ fn windows_logical_drives() -> Vec<char> {
 
 pub fn location_entries(ctx: &AccessContext) -> Vec<LocationEntry> {
     let mut entries = Vec::new();
-    entries.push(locations_entry(
-        format!("共享空间 · {}", ctx.primary_name),
-        String::new(),
-        file_modified_ms(&ctx.primary_root),
-    ));
+    if !ctx.directories_only {
+        entries.push(locations_entry(
+            format!("共享空间 · {}", ctx.primary_name),
+            String::new(),
+            file_modified_ms(&ctx.primary_root),
+        ));
+    }
     for root in &ctx.remote_roots {
         entries.push(locations_entry(
             root.name.clone(),

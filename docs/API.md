@@ -6,14 +6,20 @@
 
 - `Authorization: Bearer <token>`
 - `X-Meridian-Token: <token>`
-- 文件原片、缩略图、事件流以及已编入的直播台标 GET 请求可以使用查询令牌。列表、设置和写入操作只接受请求头认证。直播媒体使用下文的临时会话路径，不传设备令牌。
+- 文件原片、缩略图、事件流以及已编入的音乐媒体和直播台标 GET 请求可以使用查询令牌。列表、设置和写入操作只接受请求头认证。直播媒体使用下文的临时会话路径，不传设备令牌。
 
-### Android TV 与 Apple 原生客户端
+### Android TV、Apple 原生客户端与浏览器设备配对
 
-Android TV 与 Apple TV、iPhone、iPad、Mac 上的 Meridian Viewer 共用设备授权模型。以下配对申请仅在桌面端共享监听器提供，普通客户端不能通过 HTTP 批准配对。原先的扫码配对保持兼容。
+设备访问范围由桌面主窗口决定。桌面命令 `approve_pair_request` 可选传入 `access`，省略时为 `{mode:"shared"}`。已有设备通过 `share_groups` 的 `deviceAccess` 操作更新。主机用 `directoryList`、`saveDirectory` 和 `deleteDirectory` 管理目录组。以上均为本机 Tauri 命令，网络申请方没有权限指定或更改授权。
+
+- `{mode:"host"}` 的直接设备令牌对本机工作台 API 具有本机访问范围，`/api/system` 返回 `localAccess:true` 和完整设备权限。此范围不会传递给跨服务器委托。
+- `{mode:"directories",groups:[...组ID]}` 仅允许本机文件接口。根路径和 `@locations` 返回选中目录的并集，使用 `@root/<id>` 路径，`/api/system` 返回 `directoryOnly:true`。主共享根相对路径、绝对路径及未授权根无法访问。能力接口停用全局资料库和跨机访问。组失效时不回退到普通共享。
+
+Android TV、浏览器与 Apple TV、iPhone、iPad、Mac 上的 Meridian Viewer 共用设备授权模型。以下配对申请仅在桌面端共享监听器提供，普通客户端不能通过 HTTP 批准配对。原先的扫码配对保持兼容。服务器间的 `#meridian-join` 邀请与设备配对相互独立，不能用作设备访问令牌。
 
 - `POST /api/pair/request` 提交 `{"name":"客厅电视"}`，返回 `{code, secret, expiresIn}`。code 是六位字符串，保留前导零，仅用于人工核对。secret 是申请者的临时高熵凭据，禁止放进 URL 或日志。有效期 300 秒，同一监听器最多同时保留 16 份申请。每个来源 IP 每 30 秒最多申请 5 次、轮询 90 次。
-- 桌面命令 `list_pair_requests` 列出待确认申请。用户通过 `approve_pair_request` 或 `reject_pair_request` 按申请 ID 批准或拒绝。批准会新建独立只读设备。若设备未领取凭据，可从授权设备列表吊销。
+- 局域网收到申请后只向本机工作台推送 `pair-request` 变更信号。桌面命令 `list_pair_requests` 列出申请 ID、名称、来源地址、六位数字和剩余时间。名称由申请者填写，批准前需核对实际设备显示的数字。
+- 桌面端调用 `approve_pair_request`，参数为 `{id, permissions?, groupId?, access?}`，或调用 `reject_pair_request` 拒绝。默认按普通共享授予本机只读访问。指定目录组时必须提供有效的非空组列表，不能同时指定跨机共享组 `groupId`。设备和成员关系一次写入，写入失败保留待审批请求，不发放凭据。若设备未领取凭据，可从授权设备列表吊销。
 - `POST /api/pair/poll` 提交 `{"secret":"…"}`。等待返回 202 和 `{"status":"pending"}`，成功仅一次返回 200 和 `{"token":"…"}`。无效、过期或拒绝返回 410，限流返回 429。设备凭据用 Authorization Bearer 请求，图片和播放器也走相同的来源校验。
 - `GET /api/capabilities` 返回 `{protocol:1,serverId,rootId,library,groups}`。服务端标识保存在私有数据库，主根标识反映当前共享路径。二者可用于分开本地播放记录。工作区变更保护仍由 workspaceId 负责。开启桌面 LAN 共享时尽力发布 `_meridian._tcp.local.` 服务，TXT 仅含公开 id 和 version。发现结果不是身份证明。
 - `GET /api/library?playableOnly=true&category=video&limit=24&offset=0` 按可读、非空且扩展名属于视频的本地文件筛选档案，不验证解码器。每个档案可包含多个 localFiles，带 size 和 modifiedAt。totalIsExact 为 false 时 total 是下限，下一页按 offset + items.length 前进，小于 total 表示有下一页。统计维度仍基于整个资料库。深页会重新检查之前的候选，列表不会因失效文件而产生分页空位。GET 只读快照，旧客户端附带的 `background=true` 不会触发扫描。
@@ -27,7 +33,15 @@ Android TV 与 Apple TV、iPhone、iPad、Mac 上的 Meridian Viewer 共用设�
 - `GET /s/{code}` 只允许读取一份被明确分享的文件，按附件下载，支持单段 Range。10 分钟后或撤销后返回 404。分享由桌面命令签发，重新校验共享范围和文件版本，关闭共享时清空。已开始的传输可能继续。
 - `GET /api/system` 提供 `maxUploadBytes`、`resumableUploadBytes` 与 `imageThumbnails`，工具的 `probe` 可为 `missing / checking / ready / timeout / failed`。检测成功时按文件路径、大小和修改时间在进程内缓存版本。上传先校验已知长度，同时保留流式上限。
 
-**文件系统访问作用域**：文件接口根据连接来源自动区分作用域。来自本机回环地址（`127.0.0.1` / `::1`）的请求为 `local`：既可以继续使用旧的主共享根相对路径（保持标签与文件关联兼容），也可以使用本机绝对路径（Windows `C:/...`、`\\server\share\...`；Unix `/...`）或 `@locations` 访问整台机器的任意路径。来自其他网络地址的请求为 `remote`：拒绝所有本机绝对路径（403），只允许主共享根相对路径、`@locations`（仅列出主共享目录与配置的远程可访问路径）以及 `@root/<id>/<相对路径>`（设置中配置的额外共享路径）；每条路径都会 canonicalize 并校验位于对应根目录内，拒绝 `..` 与符号链接逃逸。嵌入/测试可通过 `ServerOptions.access_mode` 强制 `local` / `remote`。**写操作（增删改）在 local 与 remote 下都只允许发生在主共享根目录与设置中配置的共享路径内**，本机浏览共享根之外保持只读；禁止重命名 / 删除共享根目录本身。
+**文件系统访问作用域**
+
+连接来自本机回环时默认为 `local`，其他地址默认为 `remote`。嵌入服务可通过 `ServerOptions.access_mode` 设置监听器的基础范围，桌面共享监听器使用 `remote`。直接验证设备令牌后，再按主机保存的设备范围决定实际权限。
+
+- 本机以及直接获得主机级授权的终端可用主共享根相对路径、绝对路径或 `@locations` 浏览进程有权读取的文件。
+- 普通远程终端可用主共享根相对路径、`@locations` 和 `@root/<id>/<相对路径>` 访问主共享及额外共享路径，禁止使用本机绝对路径。
+- 目录组终端的 `@locations` 和空路径都是虚拟入口，仅能通过获准目录的 `@root/<id>` 路径访问实际文件。目录组由主机独立保存，不更改普通共享配置。
+
+文件操作校验规范化后的路径边界，禁止通过 `..` 或符号链接越出授权目录。增删改限于当前范围的受管目录，不能重命名或删除根本身。本机浏览受管目录之外的文件时也只读。普通共享和目录组设备的写入、删除还需相应的设备权限。
 
 错误统一返回（包括 Axum 提取器失败，如缺少 `q`、查询参数类型不合法或畸形 JSON 请求体）：
 
@@ -322,6 +336,64 @@ SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知�
 
 清空 / 移除历史不会删除磁盘文件、`videos` 档案、`file_links` 或标签。
 
+## 在线影视
+
+打开 `videos` 功能时提供 `/api/vod/`。能力查询返回 `vod`，只访问目录的设备不可使用。除临时媒体 GET 外均沿用工作台请求头鉴权，所有写操作及 POST 查询均校验 `X-Meridian-Workspace`。上游地址不接受客户端临时覆盖。主机指本机身份且无设备 ID，设备的主机文件权限不授予来源管理权。
+
+| 方法及路径 | 输入与行为 |
+| --- | --- |
+| GET /api/vod/sources | 返回 workspaceId、admin、sources 和 devices。只在本地主机返回非空的 collections 公开片库定义以及来源 health 统计。配对设备仅见启用且被授权的来源摘要 |
+| POST /api/vod/sources/check | 主机提交 `{config,text?}` 试读目录。返回 count、candidates、skipped、preview、suggestedHosts，不保存配置或自动放行新域名 |
+| POST /api/vod/sources | 主机提交同样内容，保存后返回 id、version、count、skipped。CMS 的 count 为 -1 |
+| GET /api/vod/sources/{id} | 主机读取 config、version 和本地导入的原始 text |
+| PUT /api/vod/sources/{id} | 主机提交 `{version,config,text?}`。仅改权限、优先级或启用状态时不重新联网 |
+| POST /api/vod/sources/{id}/refresh | 主机提交 `{version}` 更新订阅或检查 CMS。失败时保留已保存内容 |
+| DELETE /api/vod/sources/{id} | 主机提交 `{version}` 移除。旧版本修改或删除返回 409 |
+| POST /api/vod/search | `{sourceId,version,keyword,page,cached?}`。空词浏览，第 1 页起。客户端分来源请求，合并结果。CMS 首页设置 cached 为 true 时使用本机保存的首屏元数据，限定空关键词第 1 页。返回 batch、hits、page、hasMore、skipped、unmatched。pending 为 true 时由 open 按 ID 获取详情 |
+| GET /api/vod/poster/{batch}/{index} | 仅当前授权搜索结果，返回经格式检查的 JPEG、PNG 或 WebP，最多 2 MiB。通过请求头取回 Blob |
+| POST /api/vod/open | `{items:[{batch,index}],confirmSameEdition}`。按选择顺序组合，最多 8 个来源。返回 id、uid、info、title、total、episodes 及可选 poster 批次 |
+| POST /api/vod/probe | `{id,index,line,height?}`。检查指定集和首选线路，可选用同集后续线路。可传 HLS 目标档位高度，0 为自动选择。不签发播放票据 |
+| POST /api/vod/play | 同 probe，额外返回 ticket 和 url，仅用于本次播放 |
+| GET /api/vod/stream/{ticket}/{file} | 临时能力路径，限定签发监听器、来源版本和有效设备，媒体请求不传主机令牌。支持单范围 Range，不接受查询参数 |
+| POST /api/vod/stop | `{ticket}` 主动释放自己的播放会话 |
+| POST /api/vod/feedback | `{ticket,success,width,height,firstFrameMs}`。限当前客户端的有效票据，每张票据接受一次。成功反馈还要求主机已响应媒体文件或分片请求 |
+| GET /api/vod/shelf | 当前访问身份的 enabled、items。仅返回其所有关联来源仍可访问的条目 |
+| POST /api/vod/mark | `{id,action,value?,index?,seconds?,duration?,finished?}`。操作为 favorite、follow、watched、read、progress 或 clearProgress。id 为已打开的分集目录，布尔开关用 value，进度以秒为单位 |
+| POST /api/vod/revisit | `{uid,checkOnly?}`。按已保存的来源顺序重新验证作品和版本。checkOnly 只更新新增集记录并返回 item，普通请求重新签发目录句柄并返回 saved 及 sourceIds |
+| POST /api/vod/forget | `{uid}` 清除当前身份的一部作品的全部个人记录，重复调用安全 |
+
+来源检查和搜索仅向本地主机提示 suggestedHosts，客户端应先让操作者逐个确认。来源更新若未改变快照，只更新检查时间和失败状态，返回 unchanged 和原版本。CMS 保存的首屏元数据不包含播放直链。多档 HLS 会返回 heights 与当前 height。format 可为 mp4、webm 或 hls，文件扩展名依次为 mp4、webm 或 m3u8。
+
+主机使用 `vod_shelf` 按工作区和访问身份保存收藏、追剧、上次进度和已看记录。watched 与 newEpisodes 中的集号从 1 开始，position.index 从 0 开始。封面缓存按来源版本和媒体地址摘要区分，最多保留 24 项、10 分钟，读取前后校验设备和来源权限。来源质量表 `vod_health` 按来源和阶段保留最多 32 次记录，统计取近 30 天。play 是播放器上报的首帧结果，read 是主机线路探测结果，search 是实时查询结果。
+
+config 含 name、kind、url、enabled、priority、share、devices、lan、hosts。kind 取 inline、subscription、cms 或 xml。share 取 private、selected、all。priority 为 0–99 的整数。片单内 number 从 1 开始，接口中的 index、line 从 0 开始。合并只接受编号明确且关键版本信息一致的片单。返回的 uid 用于区分观看进度，不可替代 batch 或播放票据。
+
+搜索结果、分集目录、播放会话的最长有效期依次为 30 分钟、4 小时和 2 小时。每个监听器分开保管，内存达到数量或容量上限时会提前淘汰。设备令牌轮换、停用或移除来源会使后续请求失效。详情和示例见[在线影视](ONLINE_VIDEO.md)。
+
+## 共享组数据同步
+
+见 [数据同步使用说明](GROUP_SYNC.md)。同步接口均按当前根隔离。管理接口要求本机嵌入服务的身份。普通配对、主机文件权限或服务器委托均无法获取管理权限。变更请求必须带当前 `X-Meridian-Workspace`，切换工作区后旧值返回 409。同步配对密钥、同步配置和个人记录不得写入访问日志。
+
+| 接口 | 使用范围 |
+| --- | --- |
+| `GET /api/sync/state` | 本机读取现有来源、组及服务器、发布和订阅、权限、审核及最近操作的摘要。不会返回具体配置或密钥 |
+| `POST /api/sync/command` | 本机配对、授权、发布、订阅、检查、版本恢复、处理冲突和维护清单 |
+| `GET /api/sync/directory` | 组主机上的配对设备读取自己所属的组和获准使用的来源。备用节点须拥有相同版本和本机访问授权 |
+| `GET /api/sync/directory/{group}/{id}` | 成员读取指定组当前发布的纯文字清单。不能读取网站配置 |
+| `GET /api/sync/profiles`、`POST /api/sync/profiles` | 桌面管理家庭成员及设备绑定 |
+| `GET /api/sync/me` | 设备核对身份。桌面自身使用 `/api/sync/profiles/me` |
+| `POST /api/sync/me/pull`、`POST /api/sync/me/push` | 分页拉取、提交个人变更。桌面在 `/api/sync/profiles/me` 下使用相同后缀 |
+| `POST /api/share-groups/sync/exchange` | 专供已加入组的电脑。独立配对的 Noise 会话，二进制消息，不接受普通客户端令牌代替配对 |
+
+组主机侧用共享组 ID 选择本地同步范围。加入方使用本地服务器关联 ID。两者均由 `state.groups[].id` 返回，不能传工作区路径或目标 URL。管理命令的 `action` 可取以下值。
+
+- `issue`、`accept`、`revoke` 和 `policy` 管理单个节点的配对及发布、下载、协作权限。重新生成配对码会要求重新确认权限。
+- `publish` 使用 `kind`、`localId` 和 `mode`。可选方式为 `proxy`、`copy` 和 `collab`。后续的 `update`、`withdraw`、`mode`、`rollback`、`preview` 和 `check` 使用发布 ID 和当前版本。回滚用 `target` 选择历史版本。
+- `subscribe`、`pull`、`unsubscribe`、`watch` 管理单个订阅。冲突处理 `resolve` 提供 `local`、`remote`、`detach` 三种选择。`propose` 提交修改，`decide` 根据建议 ID 和 `accept` 布尔值审核。`enable` 控制整个组的自动更新，`sync` 立即检查。
+- `listSave`、`listRead`、`listDelete` 操作本机清单。修改和删除必须带当前本地版本。清单只接受非空文本标题。
+
+个人拉取传入 `bindingId` 和 `after`，初次从 0 开始。服务端按版本递增返回 `items`、`cursor`、`more`，每页最多 200 项。推送每批 1–100 项，每项包含 `kind`、`key`、`base`、`value`。删除使用 `value: null` 并保留版本。服务端按条目返回 `applied`、`conflicts`，推送不推进拉取位置。设备必须重新核对工作区、用户和绑定身份后才可恢复本机队列。用户改绑会生成全新的绑定标识，正文、书签摘录、绝对路径和上游凭据不属于个人协议。
+
 ## 电视直播
 
 启用 `videos` 后，`GET /api/capabilities` 返回 `liveTv: true`。仅授权目录的设备不可使用主机直播库。所有 POST、PUT、DELETE 要同时发送 `X-Meridian-Workspace`，值取自频道库的 `workspaceId`。时间为 Unix 秒。使用步骤见[电视直播说明](LIVE_TV.md)。
@@ -483,23 +555,57 @@ node scripts/test-live-tv.mjs --server <带视频的发布版服务端路径> --
 
 | 方法与路径 | 请求与结果 |
 | --- | --- |
-| GET /api/books/sources | 书源摘要、启用状态、版本、兼容性问题、收藏数 |
+| GET /api/books/sources | 书源摘要、启用状态、版本、兼容性、收藏数、priority 和 capabilities。远程设备看不到 private 书源 |
 | POST /api/books/sources/import | 请求体是原始文件字节。默认仅检查，`?commit=true` 才保存，返回 entries、saved、unchanged、skipped |
 | POST /api/books/sources/remote | `{path}` 获取 HTTPS 规则文件并解包，仅返回 JSON，不保存 |
 | POST /api/books/sources/suggest | `{path}` 从公开目录页和首章生成候选规则，不保存 |
 | GET /api/books/sources/{id} | 原始 JSON，`?previous=true` 查看上一版 |
 | PATCH /api/books/sources/{id} | `{enabled,revision}` 使用当前版本启停，规则检查失败时不能启用 |
 | DELETE /api/books/sources/{id} | 删除未关联收藏的规则 |
-| POST /api/books/sources/{id}/search | `{q,page}` 检索书名或识别同源详情链接，页码从 1 开始 |
-| POST /api/books/sources/{id}/preview | 传入一条搜索结果，返回预览令牌、元数据、章节数量、目录摘要、可选文件与已有收藏 ID |
+| PATCH /api/books/sources/{id}/priority | 本机管理。传入 `{priority,revision}`，优先级为 -100 到 100，数值越大越优先 |
+| GET /api/books/sources/{id}/menu | 启用的书源返回 channels、revision、health 和 catalog。external 栏目只供用户在原站打开 |
+| POST /api/books/sources/{id}/explore | `{channel,page,revision,refresh?}`，channel 取自 menu，页码从 1 开始。同一请求组的多个栏目复用响应，返回 sections、fetchedAt、cached、warning、catalogUpdated |
+| POST /api/books/catalog/search | 查询当前工作区的公开书目。传 `{q,sourceId?,group?,mode?,offset?,limit?}`，返回 `{items,hasMore}`。无需写入权限，不向原站发请求 |
+| GET /api/books/catalog/status | 仅主机本地管理端。返回 `{sources:[{sourceId,revision,books,channels,updatedAt}]}`，仅列出当前版本下有公开记录的来源 |
+| DELETE /api/books/catalog | 仅主机本地管理端。`?sourceId=…` 指定一个来源，省略则清理当前工作区全部公开书目，返回 `{removed}`。不移除书架、收藏、设备副本或正文缓存 |
+| GET /api/books/sources/{id}/cover?key=… | 只接受公开列表或预览返回的同源版本封面引用，要求登录主机或已配对设备的正常鉴权。失效后前端显示本地书封 |
+| POST /api/books/sources/{id}/search | `{q,page}` 检索书名或识别同源详情链接，页码从 1 开始。番茄、红袖招可识别作品和章节网址，关键词站内搜索由用户在原站发起 |
+| POST /api/books/sources/{id}/preview | 传入一条搜索结果，返回预览令牌、元数据、章节数量、目录摘要、可选文件与已有收藏 ID。原站模式返回空令牌、siteLinks 和可选 siteMore。两站也可直接传入带 url 的作品或章节，返回规范作品网址、可选 book.startUrl 及 siteCatalog |
+| POST /api/books/sources/{id}/catalog | `{ticket,page}` 读取选定作品的公开目录段，返回 `{page,chapters:[{url,title,locked}]}`。页码从 1 开始，私密书源只对主机开放 |
+| POST /api/books/sources/{id}/article | `{ticket,revision,number,address,confirmed:true}` 核对所选公开章节，`number` 是原站目录的 1 基章号，`address` 必须与该位置的规范链接完全一致。返回 `{title,paragraphs,characters,requiresLayout,text?}`，`paragraphs` 包含正文段落和卷内标题，`characters` 为非空白 Unicode 标量数。响应设置 `Cache-Control: private, no-store` |
+| POST /api/books/sources/{id}/versions | `{ticket,chapter?}` 只在当前工作区按票据中的书名、作者匹配版本。最多返回 12 项，带书目、目录抽查计数、是否已确认和可选的唯一同名章序号 |
+| PUT /api/books/{id}/association | `{source,ticket,remove?}` 将当前作品与指定藏书关联或解除关联。需要写权限，拒绝私密来源、过期票据和作者冲突 |
+| GET /api/books/{id}/device | `?start=0&sections=总节数&revision=书源版本` 按零基序号返回连续的 `{section,title,text}` 数组，本地书版本为 0。必须使用实际返回数量前移。目录、版本变化返回 409，未许可设备留存或含受限章节时拒绝 |
+| POST /api/books/device/import/{format} | 仅本机窗口上传待解析文件字节，返回逐行 JSON。首行包含 title、author、sections，后续各行为章节数组。响应结束清理临时文件，不创建共享书目。TXT、Markdown 在浏览器中也可完全离线解析 |
+| PUT /api/books/{id}/sync-position | `{position:{section,sections,fraction},expectedReadAt}` 按上次主机时间戳合并进度，未读时传 null。目录或阅读时间有变动返回 409，成功返回新时间戳。需要写权限 |
+| GET /api/books/{id}/export/{format} | `txt` 或 `epub`。在线书须已永久保存全书且允许对应格式，导出期间不访问书站。验证完完整文件后以附件形式发送。PDF 继续使用原文件接口 |
 | POST /api/books/excerpt/{token} | 试读首章，不创建收藏 |
 | POST /api/books/collect | `{token,groupId?,file?}` 收藏文本或导入选中的文件，file 为零基下标。令牌最长有效 10 分钟，过期请重做预览 |
 | POST /api/books/{id}/refresh | 重新检索目录，返回追加章数。原有章节链接不一致时返回 409 |
 | POST /api/books/{id}/follow | JSON 布尔值，切换自动追更 |
+| POST /api/books/{id}/auto-download | JSON 布尔值。为已经追更的书启停新章自动下载，取消追更同时取消自动下载 |
+| POST /api/books/{id}/range | `{first,last}`，零基序号，包含两端。跳过已下载及原站受限章，支持恢复未完成区间 |
+| GET /api/books/{id}/editions | 当前工作区内可能匹配的其他已收藏在线版本 |
+| GET /api/books/{id}/editions/{other} | 对照目录与进度，只有唯一同名章会有 suggested。其他情况需明确选择目标章 |
+| POST /api/books/{id}/editions | 提交上一步返回的对照数据并指定 section。两端进度已改变时返回 409。只更新目标版本的位置，不移动原书书签或缓存 |
 | POST /api/books/{id}/cache 或 /pause | 开始、继续或暂停主机下载，进度见书目的 online 字段 |
 | DELETE /api/books/{id}/cache | 清除所有本书缓存，先暂停下载 |
 
-书架列表可选 `scope=web|following|updates|downloads`。在线书籍复用章节、书签和进度接口。全书已缓存时 original 返回顺序输出的 UTF-8 TXT，未完成返回 409。主机更改书源发送 `book-sources` 事件，下载、追更及进度变化发送 `books` 事件。
+书架列表可选 `scope=web|following|updates|downloads`。在线书籍复用章节、书签和进度接口。在线书的 original 只在允许 TXT 导出且永久保存全书后返回 UTF-8 文本，未完成返回 409。主机更改书源发送 `book-sources` 事件，下载、追更及进度变化发送 `books` 事件。
+
+书源能力新增 `searchMode`、`contentMode`、`embeddedReader`、`deviceCopy`、`exportTxt` 和 `exportEpub`。在线藏书的 `sourceRevision` 用于校验设备副本，`downloadStatus` 表示 running、paused、retry、failed 或无任务，`retryAt` 使用毫秒时间戳。目录的 `availability` 取 local、saved、cached、online、locked 或 unavailable，`canSave` 表示章节可由主机保存。客户端仍须检查当前设备写权限。
+
+原站目录的 `siteCatalog` 包含 `ticket`、`pageSize`、`pages`、`total` 和 `startPage`。总章数使用 `siteCatalog.total`，`siteLinks` 是第一段。票据只在当前工作区、书源及版本有效，持续 30 分钟，过期或淘汰后返回 409。停用、更新、删除会使票据失效。客户端不能指定下一页网址。目录票据不能当作常规试读或收藏令牌。原站登录、选书和单章 PDF 打印属于本机操作，HTTP 接口不接收网页登录凭据。
+
+`capabilities.publicArticle` 只适用于支持原站目录且规则允许本机保存和 EPUB 导出的番茄小说、红袖招。它与常规文本源的 `reader`、`deviceCopy`、`download` 独立。私密来源仅主机本地可见。单章请求会重新检查使用权限、规则版本、目录序号、锁定标记与实际页面。匿名 GET 只访问经验证的公开章节，不带账号或来源自定义请求头，不接受重定向。禁用、未确认、正文损坏、访问受限或身份不符均按失败返回。客户端在长任务中定期更新票据，收到过期响应时最多再更新一次。续传和更新票据时复核所选范围中的章节序号、链接、标题与锁定标志。
+
+可验证的普通文字返回 `text`，另存 TXT 还需 `capabilities.articleTxt`。遇到依赖专用字形的章节，`requiresLayout=true` 且省略 `text`，这一步只确认公开页元数据。桌面本机才能以短时凭据检查独立访客阅读区的可见版面。书架中的图文副本及 EPUB 直接在设备上生成，HTTP 不提供版面、字体、凭据及跨设备私密内容。
+
+### 公开书目
+
+`menu.catalog` 返回 `{indexable,reason,groups:[{key,channel,channels}]}`。更新时以 `channel` 调用一次 `explore`，取 `page=1`、当前 `revision` 和 `refresh=true`，`channels` 是共享此请求的栏目编号。只允许管理页按返回的非空组依次操作。`indexable=true` 且 `groups=[]` 时只能复用正常浏览的合格响应。遇到权限、验证、限流或版本错误应中止本轮。即使 HTTP 成功，也需检查 `warning` 和 `catalogUpdated`。命中缓存或返回旧数据时 `catalogUpdated=false`。
+
+书目检索的 `q` 为 1 至 128 字符，`mode` 可取 `all`（默认）、`title`（标准化后精确书名）或 `author`（作者包含）。`group` 是书源分组。`offset` 从 0 起，`limit` 为 1 至 60，默认 30。每个结果为 `{sourceId,revision,hit,channelId,channelTitle,seenAt}`。`hit` 可提交给同一书源的 `preview`，不携带封面凭据、正文或阅读票据。客户端须按原始结果数推进偏移量，再做跨源展示合并。三个书目接口均使用 `Cache-Control: private, no-store`。
 
 ### 书架与本地导入
 

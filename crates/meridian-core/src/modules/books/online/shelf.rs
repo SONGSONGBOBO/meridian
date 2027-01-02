@@ -28,6 +28,11 @@ pub struct Preview {
     pub book: Entry,
     pub chapters: usize,
     pub sample: Vec<String>,
+    pub locked: usize,
+    pub first_locked: bool,
+    pub site_links: Vec<Link>,
+    pub site_catalog: Option<super::SiteCatalog>,
+    pub site_more: Option<String>,
     pub files: Vec<String>,
     pub existing: Option<String>,
 }
@@ -64,16 +69,87 @@ async fn append(
     Ok(())
 }
 
+async fn set_locks(conn: &mut sqlx::SqliteConnection, id: &str, links: &[Link]) -> Result<()> {
+    let blocked: Vec<_> = links
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.locked.then_some(i as i64))
+        .collect();
+    for batch in blocked.chunks(400) {
+        QueryBuilder::new("INSERT INTO book_locked_chapters(book_id,ordinal) ")
+            .push_values(batch, |mut row, ordinal| {
+                row.push_bind(id).push_bind(*ordinal);
+            })
+            .build()
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
 impl AppService {
     pub async fn source_preview(&self, source: &str, entry: Entry) -> Result<Preview> {
         let (revision, engine) = self.engine(source).await?;
-        let mut detail = tokio::time::timeout(
-            Duration::from_secs(90),
-            engine.detail(self.book_http()?, &entry.url),
-        )
-        .await
-        .map_err(|_| issue("目录加载超时"))?
-        .map_err(issue)?;
+        let mut entry = entry;
+        let mut requested_page = None;
+        if engine.uses_site_catalog() {
+            use meridian_book_source::origin::{canonical_chapter_for, origin_link, OriginLink};
+            if let Some(OriginLink::Catalog { page, .. }) = origin_link(&entry.url) {
+                requested_page = Some(page);
+            }
+            let (address, start) = engine
+                .resolve_book(self.book_http()?, &entry.url)
+                .await
+                .map_err(issue)?;
+            entry.url = address;
+            entry.start_url = start
+                .or(entry.start_url)
+                .and_then(|raw| canonical_chapter_for(&entry.url, &raw));
+        }
+        if !engine.matches_book(&entry.url) {
+            return Err(issue("书籍地址不属于该站或格式不匹配"));
+        }
+        let original = !engine.capabilities.reader && engine.kind == 0;
+        let mut detail = if engine.has_details() {
+            let started = Instant::now();
+            let result = tokio::time::timeout(
+                Duration::from_secs(90),
+                engine.detail(self.book_http()?, &entry.url),
+            )
+            .await
+            .unwrap_or_else(|_| Err("目录加载超时".to_owned()));
+            self.source_health(
+                source,
+                revision,
+                "detail",
+                started,
+                result.as_ref().err().map(String::as_str),
+            )
+            .await;
+            result.map_err(issue)?
+        } else {
+            let target = engine
+                .base
+                .join(&entry.url)
+                .map_err(|_| issue("书籍链接无效"))?;
+            Detail {
+                book: Entry {
+                    url: target.into(),
+                    ..Default::default()
+                },
+                files: vec![],
+                chapters: vec![],
+                more: None,
+                catalog_hint: None,
+            }
+        };
+        if engine.uses_site_catalog() {
+            detail.book.start_url = entry.start_url.clone().filter(|value| {
+                detail.book.url.starts_with("https://chun18.com/")
+                    || detail.chapters.iter().any(|chapter| &chapter.url == value)
+            });
+        }
+        self.covers(source, revision, std::iter::once(&mut detail.book))
+            .await;
         if detail.book.title.is_empty() {
             detail.book.title = super::super::clean(&entry.title, 200)?.to_owned();
         }
@@ -103,6 +179,20 @@ impl AppService {
             book: detail.book.clone(),
             chapters: detail.chapters.len(),
             existing,
+            site_catalog: None,
+            site_links: if original {
+                detail
+                    .chapters
+                    .iter()
+                    .take(meridian_book_source::origin::INLINE_PAGE_SIZE)
+                    .cloned()
+                    .collect()
+            } else {
+                vec![]
+            },
+            site_more: detail.more.clone(),
+            locked: detail.chapters.iter().filter(|c| c.locked).count(),
+            first_locked: detail.chapters.first().is_some_and(|c| c.locked),
             sample: detail
                 .chapters
                 .iter()
@@ -111,6 +201,27 @@ impl AppService {
                 .collect(),
             files: detail.files.iter().map(|f| f.title.clone()).collect(),
         };
+        if original {
+            let mut site_catalog = if engine.uses_site_catalog() {
+                self.inner
+                    .book_sources
+                    .catalogs
+                    .register(source, revision, detail, entry.start_url.as_deref())
+                    .await
+            } else {
+                None
+            };
+            if let (Some(catalog), Some(n)) = (&mut site_catalog, requested_page) {
+                if n <= catalog.pages {
+                    catalog.start_page = n;
+                }
+            }
+            return Ok(Preview {
+                site_catalog,
+                token: String::new(),
+                ..result
+            });
+        }
         let bytes = detail
             .chapters
             .iter()
@@ -149,6 +260,9 @@ impl AppService {
             .chapters
             .first()
             .ok_or_else(|| issue("此书源仅提供文件"))?;
+        if first.locked {
+            return Err(issue("首章需要在原站确认阅读权限"));
+        }
         engine
             .chapter(
                 self.book_http()?,
@@ -174,6 +288,9 @@ impl AppService {
         let (rev, engine) = self.engine(&source).await?;
         if rev != revision {
             return Err(absent());
+        }
+        if engine.capabilities.private || (!engine.capabilities.reader && engine.kind != 3) {
+            return Err(issue("请在原站打开本书"));
         }
         if engine.kind == 3 {
             let item = file
@@ -264,6 +381,7 @@ impl AppService {
         .execute(&mut *tx)
         .await?;
         append(&mut tx, &id, 0, &data.chapters).await?;
+        set_locks(&mut tx, &id, &data.chapters).await?;
         tx.commit().await?;
         self.publish("book-sources");
         Ok(Imported {
@@ -283,7 +401,32 @@ impl AppService {
         .await
         .map_err(|_| issue("目录加载超时"))?
         .map_err(issue)?;
-        self.apply_directory(id, rev, &detail).await
+        let added = self.apply_directory(id, rev, &detail).await?;
+        if added > 0
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM book_follow_downloads a WHERE a.book_id=? AND NOT EXISTS(SELECT 1 FROM book_download_ranges r WHERE r.book_id=a.book_id))",
+            )
+            .bind(id)
+            .fetch_one(self.pool())
+            .await?
+        {
+            let end = detail.chapters.len() as i64 - 1;
+            if let Err(e) = self
+                .download_book_range(id, Some((end + 1 - added as i64, end)))
+                .await
+            {
+                let message = match e {
+                    CoreError::Conflict(m) | CoreError::BadRequest(m) => m,
+                    _ => "新章下载未启动，请手动下载".to_owned(),
+                };
+                sqlx::query("UPDATE book_follows SET last_error=? WHERE book_id=?")
+                    .bind(message)
+                    .bind(id)
+                    .execute(self.pool())
+                    .await?;
+            }
+        }
+        Ok(added)
     }
     pub(super) async fn apply_directory(
         &self,
@@ -311,6 +454,11 @@ impl AppService {
         }
         let added = &detail.chapters[existing.len()..];
         append(&mut tx, id, existing.len(), added).await?;
+        sqlx::query("DELETE FROM book_locked_chapters WHERE book_id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        set_locks(&mut tx, id, &detail.chapters).await?;
         sqlx::query("UPDATE books SET sections=?,size=size+? WHERE id=?")
             .bind(detail.chapters.len() as i64)
             .bind(

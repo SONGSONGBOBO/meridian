@@ -306,6 +306,22 @@ class ScreenTest {
     }
 
     @Test
+    fun serverInvitationInTokenFieldReturnsToPairing() {
+        val model = TvModel(rule.activity.application)
+        rule.setContent { TvTheme { Meridian(model) } }
+        rule.onNodeWithText("重新查找").assertIsDisplayed()
+        rule.onNodeWithText("使用令牌").performClick()
+        val origin = "http://192.168.1.22:9010"
+        val invite = origin + "/#meridian-join=" + "a".repeat(32) + "." + "b".repeat(64)
+        rule.onNode(hasSetTextAction() and isFocused()).performTextInput(invite)
+        rule.onNodeWithText(origin).assertIsDisplayed()
+        rule.onNodeWithText("申请配对").assertIsDisplayed()
+        rule.onNodeWithText("直接连接").assertDoesNotExist()
+        rule.onNodeWithText("已提取邀请中的电脑地址，请选择「申请配对」").assertIsDisplayed()
+        check(model.ticket == null && !model.busy)
+    }
+
+    @Test
     fun manualAddressWithChineseKeyboard() {
         val model = TvModel(rule.activity.application)
         rule.setContent { TvTheme { Meridian(model) } }

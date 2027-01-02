@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { defineConfig } from 'vite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -122,6 +123,32 @@ export default defineConfig({
       });
     },
   }, features.includes('books') && {
+    name:'local-books-offline',
+    apply:'build',
+    enforce:'post',
+    generateBundle: {order:'post',handler(_,bundle){
+      const files=new Set<string>(['books/offline/index.html']);
+      const add=(file:string)=>{
+        if(files.has(file))return;
+        const item=bundle[file];
+        if(!item)return;
+        files.add(file);
+        if(item.type!=='chunk')return;
+        for(const child of item.imports)add(child);
+        for(const style of item.viteMetadata?.importedCss??[])add(style);
+        for(const asset of item.viteMetadata?.importedAssets??[])add(asset);
+      };
+      const main=Object.values(bundle).find(x=>x.type==='chunk'&&x.isEntry&&x.name==='offline');
+      if(!main)throw new Error('Missing offline library entry');
+      add(main.fileName);
+      const html=bundle['books/offline/index.html'];
+      if(html?.type==='asset')for(const match of String(html.source).matchAll(/(?:src|href)="\/(assets\/[^"]+)"/g))add(match[1]);
+      const routes=[...files].map(f=>'/'+f).sort();
+      const script=readFileSync(join(import.meta.dirname,'books/offline/worker.js'),'utf8');
+      const build=createHash('sha256').update(JSON.stringify(routes)).update(html?.type==='asset'?String(html.source):'').update(script).digest('hex').slice(0,16);
+      this.emitFile({type:'asset',fileName:'books/offline/sw.js',source:'const BUILD='+JSON.stringify(build)+', FILES='+JSON.stringify(routes)+';\n'+script});
+    }}
+  },features.includes('books') && {
     name: 'book-pdf-resources',
     apply: 'build',
     generateBundle() {
@@ -165,6 +192,7 @@ export default defineConfig({
     sourcemap: false,
     // Keep stable dependencies cacheable across UI changes.
     rolldownOptions: {
+      ...(features.includes('books')?{input:{index:join(import.meta.dirname,'index.html'),offline:join(import.meta.dirname,'books/offline/index.html')}}:{}),
       output: {
         codeSplitting: {
           groups: [

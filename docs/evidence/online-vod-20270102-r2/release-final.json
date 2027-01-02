@@ -1,0 +1,242 @@
+{
+  "when": "2027-01-02T09:12:40.574Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "shanghai",
+      "count": 3,
+      "checked": [],
+      "failures": [],
+      "ms": 1716
+    },
+    {
+      "id": "serial",
+      "count": 1,
+      "checked": [],
+      "failures": [],
+      "ms": 4595
+    },
+    {
+      "id": "animation",
+      "count": 17,
+      "checked": [],
+      "failures": [],
+      "ms": 5049
+    },
+    {
+      "id": "train",
+      "count": 2,
+      "checked": [],
+      "failures": [],
+      "ms": 3512
+    },
+    {
+      "id": "comedies",
+      "count": 15,
+      "checked": [],
+      "failures": [],
+      "ms": 6507
+    },
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [],
+      "failures": [],
+      "ms": 5425
+    }
+  ],
+  "playback": [
+    {
+      "source": "shanghai",
+      "title": "雪中孤雏",
+      "episode": 1,
+      "passed": true,
+      "startMs": 6081,
+      "choice": "auto",
+      "engine": "WebM · AV1",
+      "points": [
+        {
+          "at": 1100.347,
+          "frames": 159,
+          "width": 512,
+          "height": 384
+        }
+      ],
+      "finalEngine": "WebM · AV1",
+      "totalMs": 18022,
+      "width": 512,
+      "height": 384,
+      "seconds": 4540.56,
+      "frames": 159,
+      "seekTime": 1100.3542
+    },
+    {
+      "source": "shanghai",
+      "title": "劳工之爱情",
+      "episode": 1,
+      "passed": true,
+      "startMs": 5156,
+      "choice": "auto",
+      "engine": "WebM · VP9",
+      "points": [
+        {
+          "at": 351.3437,
+          "frames": 101,
+          "width": 978,
+          "height": 720
+        }
+      ],
+      "finalEngine": "WebM · VP9",
+      "totalMs": 13046,
+      "width": 978,
+      "height": 720,
+      "seconds": 1324.16,
+      "frames": 101,
+      "seekTime": 351.3503
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 1,
+      "passed": true,
+      "startMs": 5263,
+      "choice": "auto",
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 106.3407,
+          "frames": 72,
+          "width": 352,
+          "height": 272
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "totalMs": 10371,
+      "width": 352,
+      "height": 272,
+      "seconds": 1863.762,
+      "frames": 72,
+      "seekTime": 106.3478
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 10,
+      "passed": true,
+      "startMs": 6456,
+      "choice": "auto",
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1800.3423,
+          "frames": 165,
+          "width": 640,
+          "height": 360
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "totalMs": 15245,
+      "width": 640,
+      "height": 360,
+      "seconds": 3272.536,
+      "frames": 165,
+      "seekTime": 1800.347
+    },
+    {
+      "source": "animation",
+      "title": "疯狂猫求爱记",
+      "episode": 1,
+      "passed": true,
+      "startMs": 12738,
+      "choice": "auto",
+      "engine": "MP4",
+      "points": [
+        {
+          "at": 70.339639,
+          "frames": 59,
+          "width": 1440,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "MP4",
+      "totalMs": 18116,
+      "width": 1440,
+      "height": 1080,
+      "seconds": 146.936009,
+      "frames": 59,
+      "seekTime": 70.340349
+    },
+    {
+      "source": "train",
+      "title": "火车大劫案",
+      "episode": 1,
+      "passed": true,
+      "startMs": 12668,
+      "choice": "auto",
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 180.349235,
+          "frames": 29,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "totalMs": 21970,
+      "width": 1920,
+      "height": 1080,
+      "seconds": 701.162667,
+      "frames": 29,
+      "seekTime": 180.355196
+    },
+    {
+      "source": "comedies",
+      "title": "新婚夫妇",
+      "episode": 1,
+      "passed": true,
+      "startMs": 20421,
+      "choice": "auto",
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 390.350661,
+          "frames": 28,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "totalMs": 34750,
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1046.916999,
+      "frames": 29,
+      "seekTime": 390.358246
+    },
+    {
+      "source": "documentary",
+      "title": "爱迪生的一天",
+      "episode": 1,
+      "passed": true,
+      "startMs": 14958,
+      "choice": "auto",
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 520.350486,
+          "frames": 28,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "totalMs": 25747,
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1109.632,
+      "frames": 28,
+      "seekTime": 520.3544
+    }
+  ]
+}

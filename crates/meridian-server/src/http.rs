@@ -40,6 +40,26 @@ pub struct AppState {
     pub(crate) vision: crate::vision::Vision,
 }
 
+#[derive(Clone)]
+pub(crate) struct DirectoryView(pub Arc<Vec<meridian_core::modules::files::access::RemoteRoot>>);
+
+/// Extract the request's file service, never changing the global service or other requests.
+pub(crate) struct FileState(pub AppState);
+
+impl axum::extract::FromRequestParts<AppState> for FileState {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let mut scoped = state.clone();
+        if let Some(view) = parts.extensions.get::<DirectoryView>() {
+            scoped.service = state.service.with_directory_roots(view.0.clone());
+        }
+        Ok(Self(scoped))
+    }
+}
+
 #[cfg(feature = "vision")]
 impl axum::extract::FromRef<AppState> for crate::vision::VisionState {
     fn from_ref(state: &AppState) -> Self {
@@ -112,6 +132,7 @@ pub fn build_router(
         vision,
     };
     let api = Router::new()
+        .merge(crate::sync::routes())
         .route("/api/health", get(system::health))
         .route("/api/capabilities", get(system::capabilities))
         .route("/api/system", get(system::system))
@@ -166,10 +187,16 @@ pub fn build_router(
         .route("/api/files/tags/remove", post(files::remove_file_tag));
     #[cfg(feature = "books")]
     let api = api.merge(crate::routes::books::routes());
+    #[cfg(feature = "music")]
+    let api = api.merge(crate::routes::music::routes(&state.service));
     #[cfg(feature = "videos")]
     let (live_api, live_media) = crate::routes::live::routes(&state.service);
     #[cfg(feature = "videos")]
     let api = api.merge(live_api);
+    #[cfg(feature = "videos")]
+    let (vod_api, vod_media) = crate::routes::vod::routes(&state.service);
+    #[cfg(feature = "videos")]
+    let api = api.merge(vod_api);
     #[cfg(any(feature = "downloads", feature = "library"))]
     let api = api.route("/api/videos/{id}/thumb", get(files::video_thumbnail));
     #[cfg(feature = "downloads")]
@@ -288,9 +315,12 @@ pub fn build_router(
     // Only capability-scoped, short-lived media reads have their own authentication.
     #[cfg(feature = "videos")]
     let api = api.merge(live_media);
+    #[cfg(feature = "videos")]
+    let api = api.merge(vod_media);
     Router::new()
         .merge(api)
         .merge(crate::groups::pairing())
+        .merge(crate::sync::exchange_routes())
         .fallback(static_handler)
         .layer(cors_layer(cors_origins))
         .layer(

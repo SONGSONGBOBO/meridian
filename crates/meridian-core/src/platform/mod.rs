@@ -2,6 +2,7 @@
 
 pub mod db;
 pub mod events;
+pub mod group_sync;
 pub mod legacy;
 pub mod local_db;
 pub mod runtime;

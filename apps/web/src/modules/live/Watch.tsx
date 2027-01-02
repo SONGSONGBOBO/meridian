@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { useSearchParams } from 'react-router-dom';
 import { CalendarDays, ListVideo, Plus, RadioTower } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { liveApi } from './api';
@@ -9,28 +11,51 @@ import { Player } from './Player';
 import { StationSearch, Stations } from './Stations';
 import { cleanPrefs, epoch, parsePrefs, shortDate, stations, stepStation, time, tune, watchable, type Filter, type Selection } from './policy';
 import type { Channel } from './types';
+import { usePersonal } from '../groups/personal/usePersonal';
+import { liveKey } from '../groups/personal/protocol';
 
 const noPrograms: never[] = [];
 
-function useFavorites(stationKey: string | null) {
+function useFavorites(stationKey: string | null, channels: Channel[]) {
+  const { local, data, version } = usePersonal();
   const key = stationKey && 'meridian.live.stations.v1:' + stationKey;
   const [prefs, setPrefs] = useState(() => {
     try { return parsePrefs(key && localStorage.getItem(key)); } catch { return parsePrefs(null); }
   });
   useEffect(() => {
-    if (!key) return;
+    if (!key || !local) return;
     try { localStorage.setItem(key, JSON.stringify(cleanPrefs(prefs))); } catch { /* Optional. */ }
-  }, [key, prefs]);
+  }, [key, prefs, local]);
+  const stationIds = useMemo(() => new Map(data ? channels.map(c => [liveKey(c.id), c.id]) : []), [channels, data]);
+  const personal = useMemo(() => {
+    const ids = (kind: 'favorite' | 'history') => data?.items(kind).flatMap(row => {
+      const id = row.value?.media === 'live' && stationIds.get(row.key);
+      return id ? [id] : [];
+    }) ?? [];
+    return { favorites: ids('favorite'), recent: ids('history').slice(0, 30) };
+  }, [data, stationIds, version]);
   const watched = useCallback((id: string) => {
+    if (!local) {
+      data?.put('history', liveKey(id), { media: 'live' });
+      return;
+    }
     setPrefs(prev => prev.recent[0] === id ? prev : {
       ...prev, recent: [id, ...prev.recent.filter(key => key !== id)].slice(0, 30),
     });
-  }, []);
-  const toggle = (id: string) => setPrefs(prev => ({
-    ...prev,
-    favorites: prev.favorites.includes(id) ? prev.favorites.filter(key => key !== id) : [...prev.favorites, id],
-  }));
-  return { prefs, toggle, watched };
+  }, [local, data]);
+  const toggle = (id: string) => {
+    if (!local) {
+      const key = liveKey(id);
+      if (!data) return toast.warning('请在「个人同步」中核对使用者后再收藏。');
+      data?.put('favorite', key, data.get('favorite', key) ? null : { media: 'live' });
+      return;
+    }
+    setPrefs(prev => ({
+      ...prev,
+      favorites: prev.favorites.includes(id) ? prev.favorites.filter(key => key !== id) : [...prev.favorites, id],
+    }));
+  };
+  return { prefs: local ? prefs : personal, toggle, watched };
 }
 
 export function Watch({ choice, select, addSource, stationKey }: {
@@ -41,9 +66,18 @@ export function Watch({ choice, select, addSource, stationKey }: {
 }) {
   const { catalog } = useLive();
   const { workspaceId } = catalog;
-  const channels = useMemo(() => watchable(catalog.channels), [catalog.channels]);
-  const { prefs, toggle, watched } = useFavorites(stationKey);
-  const [panel, setPanel] = useState<'stations' | 'guide'>('stations');
+  const [params, changeParams] = useSearchParams();
+  const source = params.get('source');
+  const channels = useMemo(() => watchable(!source ? catalog.channels : catalog.channels.map(channel => ({
+    ...channel, lines: channel.lines.filter(line => line.sourceId === source),
+  }))), [catalog.channels, source]);
+  const clearSource = () => {
+    const next = new URLSearchParams(params);
+    next.delete('source');
+    changeParams(next, { replace: true });
+  };
+  const { prefs, toggle, watched } = useFavorites(stationKey, channels);
+  const [panel, setPanel] = useState<'stations' | 'guide'>(() => params.get('panel') === 'guide' ? 'guide' : 'stations');
   const [filter, setFilter] = useState<Filter>('all');
   const [text, setText] = useState('');
   const [group, setGroup] = useState('');
@@ -84,6 +118,13 @@ export function Watch({ choice, select, addSource, stationKey }: {
   const reset = () => { setText(''); setGroup(''); setFilter('all'); };
 
   if (!channel && !recording) {
+    if (source) return (
+      <section className="live-welcome">
+        <h2>此来源没有可收看的频道</h2>
+        <p>来源可能已停用，或这台设备没有访问权限。</p>
+        <Button onClick={clearSource}>查看全部频道</Button>
+      </section>
+    );
     return (
       <section className="live-welcome">
         <div className="live-standby" aria-hidden><RadioTower size={36} strokeWidth={1.5} /></div>
@@ -116,6 +157,9 @@ export function Watch({ choice, select, addSource, stationKey }: {
           <button aria-pressed={panel === 'stations'} onClick={() => setPanel('stations')}><ListVideo size={16} />频道</button>
           <button aria-pressed={panel === 'guide'} disabled={!channel} onClick={() => setPanel('guide')}><CalendarDays size={15} />节目单</button>
         </div>
+        {source && <Button size="sm" variant="soft" onClick={clearSource}>
+          已限定来源（{channels.length} 个频道） · 查看全部
+        </Button>}
         {panel === 'guide' && channel ? (
           <Guide {...guideProps} channel={channel} key={channel.id}
             retry={() => void guide.refetch()} addGuide={() => addSource('guide')}

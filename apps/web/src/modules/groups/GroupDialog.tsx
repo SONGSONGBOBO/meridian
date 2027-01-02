@@ -74,7 +74,7 @@ export default function GroupDialog({
   const title = {
     edit: group ? '管理共享组' : '新建共享组',
     remove: '解散共享组',
-    invite: '邀请服务器',
+    invite: '邀请另一台电脑提供文件',
     join: '本机加入共享组',
     limits: '本机共享权限',
     leave: '退出共享组',
@@ -91,7 +91,7 @@ export default function GroupDialog({
     remove: ['解散共享组', '此操作撤销组内跨服务器访问，保留原先的单设备配对与文件。'],
     invite: [
       invitation ? '完成' : '生成邀请码',
-      '在另一台电脑打开 Meridian → 共享组 → 本机加入，粘贴邀请码。',
+      '在另一台电脑打开 Meridian → 共享组 → 本机作为服务器加入，粘贴邀请码。',
     ],
     join: ['确认加入', '只加入受信任的组。组主机可授权成员浏览本机共享目录，写入等权限默认关闭。'],
     limits: [
@@ -234,6 +234,7 @@ export default function GroupDialog({
                         type="checkbox"
                         className="size-4 accent-accent"
                         checked={members.includes(device.id)}
+                        disabled={device.access.mode === 'directories' && !members.includes(device.id)}
                         onChange={(e) =>
                           setMembers(
                             e.target.checked
@@ -244,7 +245,7 @@ export default function GroupDialog({
                       />
                       <span className="min-w-0 flex-1 truncate">{device.name}</span>
                       <span className="max-w-1/2 truncate text-xs text-muted-foreground">
-                        {summary(device.permissions)}
+                        {device.access.mode === 'directories' ? '目录组限定 · 跨机暂停' : summary(device.permissions)}
                       </span>
                     </label>
                   ))}
@@ -320,6 +321,9 @@ export default function GroupDialog({
           {a.kind === 'invite' && (
             <div className="space-y-3">
               <p className="font-medium">{a.group.name}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                仅供另一台电脑粘贴到「本机作为服务器加入」。电视和手机请直接申请配对，无需邀请码。
+              </p>
               {invitation ? (
                 <>
                   <textarea
@@ -335,7 +339,7 @@ export default function GroupDialog({
                     </span>
                     <Button size="sm" onClick={() => void copy(invitation.code)}>
                       <Copy size={13} />
-                      复制邀请码
+                      复制服务器邀请
                     </Button>
                   </div>
                 </>

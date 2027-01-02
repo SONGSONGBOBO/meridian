@@ -21,6 +21,7 @@ pub struct Summary {
     pub kind: i64,
     pub issue: Option<String>,
     pub searchable: bool,
+    pub capabilities: crate::Capabilities,
 }
 
 pub struct Definition {
@@ -32,6 +33,8 @@ pub struct Definition {
     pub(crate) pattern: Option<Regex>,
     pub(crate) options: Options,
     pub(crate) search_options: Options,
+    pub(crate) discovery: crate::discovery::Discovery,
+    pub capabilities: crate::Capabilities,
     rules: HashMap<&'static str, Rule>,
 }
 
@@ -74,7 +77,7 @@ pub fn unpack(mut bytes: Vec<u8>) -> Result<Vec<Value>> {
     err("书源包装层数过多")
 }
 
-fn field<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(super) fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("").trim()
 }
 
@@ -88,13 +91,20 @@ pub fn inspect(raw: &Value) -> Summary {
             .or_else(|| field(raw, "bookSourceType").parse().ok())
             .unwrap_or(0),
         issue: None,
-        searchable: !field(raw, "searchUrl").is_empty(),
+        searchable: false,
+        capabilities: Default::default(),
     };
-    summary.issue = Definition::compile(raw).err();
+    match Definition::compile(raw) {
+        Ok(source) => {
+            summary.searchable = source.search.is_some();
+            summary.capabilities = source.capabilities;
+        }
+        Err(e) => summary.issue = Some(e),
+    }
     summary
 }
 
-fn has_script(value: &str) -> bool {
+pub(super) fn has_script(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.contains("@js:")
         || lower.contains("<js>")
@@ -144,7 +154,7 @@ fn headers(value: &Value, opts: &mut Options, base: &str) -> Result<()> {
     Ok(())
 }
 
-fn request_parts(s: &str, opts: &mut Options, base: &str) -> Result<String> {
+pub(super) fn request_parts(s: &str, opts: &mut Options, base: &str) -> Result<String> {
     let Some((path, tail)) = s.match_indices(',').find_map(|(i, _)| {
         let tail = s[i + 1..].trim_start();
         (tail.starts_with('{') && !tail.starts_with("{{")).then_some((s[..i].trim_end(), tail))
@@ -245,6 +255,7 @@ impl Definition {
         let p = field(v, "bookUrlPattern");
         let pattern = if p.is_empty() { None } else { Some(regex(p)?) };
         let mut rules = HashMap::new();
+        let mut unknown_access = false;
         for (group, keys) in [
             (
                 "ruleSearch",
@@ -255,6 +266,10 @@ impl Definition {
                     "bookUrl",
                     "intro",
                     "lastChapter",
+                    "coverUrl",
+                    "kind",
+                    "wordCount",
+                    "score",
                 ][..],
             ),
             (
@@ -264,17 +279,28 @@ impl Definition {
                     "author",
                     "intro",
                     "lastChapter",
+                    "coverUrl",
+                    "kind",
+                    "wordCount",
+                    "score",
                     "tocUrl",
                     "downloadUrls",
                 ][..],
             ),
             (
                 "ruleToc",
-                &["chapterList", "chapterName", "chapterUrl", "nextTocUrl"][..],
+                &[
+                    "chapterList",
+                    "chapterName",
+                    "chapterUrl",
+                    "nextTocUrl",
+                    "locked",
+                    "isVip",
+                ][..],
             ),
             (
                 "ruleContent",
-                &["content", "nextContentUrl", "replaceRegex"][..],
+                &["content", "nextContentUrl", "replaceRegex", "loginRequired"][..],
             ),
         ] {
             if kind == 3 && matches!(group, "ruleToc" | "ruleContent") {
@@ -332,6 +358,31 @@ impl Definition {
                 if raw.is_empty() {
                     continue;
                 }
+                if k == "isVip" {
+                    match crate::discovery::optional_rule(raw, false) {
+                        Ok(rule) => {
+                            rules.insert("isVip", rule);
+                        }
+                        Err(_) => {
+                            unknown_access = true;
+                        }
+                    }
+                    continue;
+                }
+                // Decorations must not prevent an otherwise readable source from loading.
+                if matches!(k, "coverUrl" | "kind" | "wordCount" | "score") {
+                    if let Ok(rule) = crate::discovery::optional_rule(raw, k == "coverUrl") {
+                        let key = match (group, k) {
+                            ("ruleSearch", "coverUrl") => "searchCover",
+                            ("ruleSearch", "kind") => "searchKind",
+                            ("ruleSearch", "wordCount") => "searchWords",
+                            ("ruleSearch", "score") => "searchScore",
+                            _ => k,
+                        };
+                        rules.insert(key, rule);
+                    }
+                    continue;
+                }
                 let (translated, ops) = if has_script(raw) {
                     if matches!(k, "bookList" | "chapterList") {
                         return Err(format!("{group}.{k} 需要动态脚本"));
@@ -370,11 +421,33 @@ impl Definition {
                 rules.insert(key, compiled);
             }
         }
-        let mut required = if kind == 0 {
-            vec!["chapterList", "chapterName", "chapterUrl", "content"]
-        } else {
-            vec!["downloadUrls"]
-        };
+        let (discovery, mut capabilities) =
+            crate::discovery::compile(v, &base, &options, kind, search.is_some(), &rules)?;
+        if unknown_access {
+            // Unknown entitlement checks cannot be approximated as free access.
+            capabilities.reader = false;
+            capabilities.public_article = false;
+            capabilities.article_txt = false;
+            capabilities.download = false;
+            capabilities.content_mode = "website".into();
+            capabilities.export_txt = false;
+            capabilities.export_epub = false;
+            capabilities.device_copy = false;
+            capabilities
+                .explore_issue
+                .get_or_insert_with(|| "章节权限需由原站核对".into());
+        }
+        capabilities.paged =
+            search.as_ref().is_some_and(|q| q.paged) || post.as_ref().is_some_and(|q| q.paged);
+        let mut required = vec![];
+        if kind == 3 {
+            required.push("downloadUrls");
+        } else if capabilities.catalog {
+            required.extend(["chapterList", "chapterName", "chapterUrl"]);
+            if capabilities.reader {
+                required.push("content");
+            }
+        }
         if search.is_some() {
             required.extend(["bookList", "searchName", "bookUrl"]);
         }
@@ -391,6 +464,8 @@ impl Definition {
             search,
             post,
             search_options,
+            discovery,
+            capabilities,
             pattern,
             rules,
         })

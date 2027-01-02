@@ -1,5 +1,7 @@
 import { apiUrl, request, toQuery } from '../../lib/api';
 import { getRuntime } from '../../lib/runtime';
+import { deviceStore, isDevice } from './deviceStore';
+import { exportBook } from './bookFiles';
 
 export interface Position {
   section: number;
@@ -12,16 +14,35 @@ export interface Mark {
   label: string;
 }
 export interface Heading {
+  availability?: 'locked' | 'local' | 'saved' | 'cached' | 'online' | 'unavailable';
+  canSave?: boolean;
+  locked?: boolean;
+  url?: string;
   section: number;
   title: string;
 }
 export interface Chapter extends Heading {
+  sheets?: import('./siteEdition').PrintSheet[];
+  originalNumber?: number;
+  fingerprint?: string;
   text: string;
 }
 export interface Book extends Position {
   online?: {
     url: string;
     source: string;
+    sourceId: string;
+    downloadAllowed: boolean;
+    exportTxt: boolean;
+    exportEpub: boolean;
+    deviceCopy: boolean;
+    sourceRevision: number;
+    downloadStatus: 'running' | 'paused' | 'failed' | 'retry' | null;
+    retryAt: number | null;
+    locked: number;
+    autoDownload: boolean;
+    firstOrdinal: number | null;
+    lastOrdinal: number | null;
     enabled: boolean;
     cached: number;
     saved: number;
@@ -84,16 +105,31 @@ export const books = {
   edit: (id: string, body: Pick<Book, 'title' | 'author' | 'groupId'>) =>
     request<void>(path(id), { method: 'PATCH', body }),
   remove: (id: string) => request<void>(path(id), { method: 'DELETE' }),
-  get: (id: string, signal: AbortSignal) => request<Book>(path(id), { signal }),
+  get: (id: string, signal: AbortSignal): Promise<Book> =>
+    isDevice(id)
+      ? deviceStore.get(id).then((copy) => {
+          if (copy.complete) return copy;
+          if (!copy.edition || copy.received < 1) throw new Error('本机副本尚未完成');
+          return { ...copy, sections: copy.received, section: Math.min(copy.section, copy.received - 1) };
+        })
+      : request<Book>(path(id), { signal }),
   contents: (id: string, start: number, q: string, signal: AbortSignal) =>
-    request<Heading[]>(path(id) + '/contents' + toQuery({ start, q }), { signal }),
+    isDevice(id)
+      ? deviceStore.contents(id, start, q)
+      : request<Heading[]>(path(id) + '/contents' + toQuery({ start, q }), { signal }),
   chapter: (id: string, section: number, signal: AbortSignal) =>
-    request<Chapter>(path(id) + '/chapters/' + section, { signal }),
+    isDevice(id)
+      ? deviceStore.chapter(id, section)
+      : request<Chapter>(path(id) + '/chapters/' + section, { signal }),
   position: (id: string, body: Position) =>
-    request<void>(path(id) + '/position', { method: 'PUT', body, keepalive: true }),
-  marks: (id: string) => request<Mark[]>(path(id) + '/marks'),
+    isDevice(id)
+      ? deviceStore.position(id, body).then(() => {})
+      : request<void>(path(id) + '/position', { method: 'PUT', body, keepalive: true }),
+  marks: (id: string) => (isDevice(id) ? deviceStore.marks(id) : request<Mark[]>(path(id) + '/marks')),
   mark: (id: string, body: Position & { label: string }, remove = false) =>
-    request<void>(path(id) + '/marks', { method: remove ? 'DELETE' : 'POST', body }),
+    isDevice(id)
+      ? deviceStore.mark(id, body, remove)
+      : request<void>(path(id) + '/marks', { method: remove ? 'DELETE' : 'POST', body }),
   original(id: string) {
     const { token } = getRuntime();
     const httpHeaders: Record<string, string> = {};
@@ -101,6 +137,8 @@ export const books = {
     return { url: new URL(apiUrl(path(id) + '/original'), location.href).href, httpHeaders };
   },
   async download(book: Book) {
+    if (isDevice(book.id)) throw new Error('请在本机副本中导出');
+    if (book.online) return exportBook(book, 'txt');
     const { url, httpHeaders } = books.original(book.id);
     const res = await fetch(url, { headers: httpHeaders });
     if (!res.ok) throw new Error('无法下载原文件，请刷新后重试');

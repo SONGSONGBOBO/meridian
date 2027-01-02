@@ -1,0 +1,51 @@
+{
+  "when": "2027-01-02T07:48:27.651Z",
+  "label": "native",
+  "passed": true,
+  "observed": [
+    {
+      "n": 3,
+      "width": 640,
+      "height": 360,
+      "time": 0.266844,
+      "frames": 11,
+      "audio": 1330,
+      "transport": "native"
+    },
+    {
+      "n": 3,
+      "width": 640,
+      "height": 360,
+      "time": 4.221817,
+      "frames": 21,
+      "audio": 3292,
+      "transport": "native"
+    },
+    {
+      "n": 3,
+      "width": 640,
+      "height": 360,
+      "time": 4.45997,
+      "frames": 11,
+      "audio": 2245,
+      "transport": "native"
+    },
+    {
+      "n": 4,
+      "width": 640,
+      "height": 360,
+      "time": 0.259553,
+      "frames": 10,
+      "audio": 1508,
+      "transport": "native"
+    }
+  ],
+  "persisted": 4,
+  "merged": true,
+  "refreshFailureRetained": true,
+  "expiredRetry": 1,
+  "autoNext": true,
+  "mismatchedEditionBlocked": true,
+  "partialRetry": true,
+  "checkedPage": true
+}

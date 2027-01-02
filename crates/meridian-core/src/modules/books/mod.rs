@@ -1,7 +1,12 @@
 //! Root-scoped bookshelf. Only the catalog knows the private storage keys.
 mod archive;
 mod catalog;
+mod export;
+mod output;
+pub use export::BookExport;
+pub use output::BookWindow;
 mod import;
+pub use import::TemporaryBook;
 pub mod online;
 mod reading;
 mod text;
@@ -126,8 +131,14 @@ pub struct Chapter {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Heading {
     pub section: i64,
+    pub availability: String,
+    pub can_save: bool,
+    pub locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub title: String,
 }
 

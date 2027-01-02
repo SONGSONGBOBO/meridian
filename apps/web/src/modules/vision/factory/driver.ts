@@ -2,6 +2,7 @@ import {
   MockPicoChannel, SerialProtocolSession, requestWebSerialChannel,
   type Capability, type Clock, type SafeGameAction, type SerialChannel,
 } from '../actions/serial.ts';
+import type { DeviceLimits } from '../pico/capabilities.ts';
 import type { Aim } from './calibration.ts';
 
 export const STATUS_DEADLINE_MS = 3_000;
@@ -9,25 +10,33 @@ export type DriverMode = 'mock' | 'pico';
 
 export const capabilityLabels: Record<Capability, string> = {
   keyTap: '单键', mouseClick: '原地点击', pointClick: '定位点击', status: '状态上报',
+  heldState: '保持状态',
 };
 
 export interface DeviceSummary {
   device: string;
   firmware: string;
   capabilities: readonly Capability[];
+  limits?: DeviceLimits;
   connected: boolean;
 }
 
 export interface Receipt {
   seq: number;
   latencyMs: number;
+  intervalMs?: number;
+  held?: boolean;
 }
 
 /** The factory sees no port, raw data, nonce, or action token. */
 export interface FactoryDriver {
   connect(): Promise<DeviceSummary>;
+  authorize?(actions: readonly SafeGameAction[], limit: number, durationMs?: number,
+    uses?: Readonly<Record<string, number>>): Promise<void>;
+  renew?(frame: number): Promise<void>;
   health(): string;
-  send(action: SafeGameAction, aim?: Aim): Promise<Receipt>;
+  nextLabel?(action: SafeGameAction): string | undefined;
+  send(action: SafeGameAction, aim?: Aim, nativeFrame?: number): Promise<Receipt>;
   close(): Promise<void>;
 }
 
@@ -40,11 +49,13 @@ class PicoDriver implements FactoryDriver {
   private now: Clock;
   private lastStatus: number | null = null;
   private pointing: boolean;
+  private simulated: boolean;
 
   constructor(channel: SerialChannel, now: Clock, pointing: boolean, lost: (message: string) => void,
     heartbeat: (seq: number) => void) {
     this.now = now;
     this.pointing = pointing;
+    this.simulated = channel instanceof MockPicoChannel;
     this.session = new SerialProtocolSession(channel, {
       now,
       requestPointClick: pointing,
@@ -76,7 +87,7 @@ class PicoDriver implements FactoryDriver {
   async send(action: SafeGameAction, aim?: Aim): Promise<Receipt> {
     const error = this.health();
     if (error) throw new Error(error);
-    if (!!aim !== (this.pointing && action.kind === 'mouseClick')) throw new Error('定位模式与动作不匹配');
+    if ((aim || !this.simulated) && !!aim !== (this.pointing && action.kind === 'mouseClick')) throw new Error('定位模式与动作不匹配');
     const ack = aim && action.kind === 'mouseClick'
       ? await this.session.sendPointClick({ ...action, kind: 'pointClick', ...aim.absolute })
       : await this.session.sendAction(action);

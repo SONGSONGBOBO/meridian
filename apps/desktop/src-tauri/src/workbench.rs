@@ -1,5 +1,8 @@
 use crate::{startup, RuntimeInfo};
 
+#[cfg(feature = "books")]
+#[path = "book_windows.rs"]
+mod book_windows;
 #[path = "groups.rs"]
 mod groups;
 #[cfg(feature = "mail")]
@@ -8,6 +11,9 @@ mod mail;
 #[cfg(feature = "mail")]
 #[path = "mail_jobs.rs"]
 mod mail_jobs;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "sync_vault.rs"]
+mod sync_vault;
 #[cfg(windows)]
 #[path = "tasks.rs"]
 mod tasks;
@@ -98,6 +104,7 @@ impl DesktopState {
         let new_service = AppService::new(config)
             .await
             .map_err(|error| format!("无法使用所选共享目录：{error}"))?;
+        new_service.group_sync().attach(&self.share_devices);
         let new_server = match spawn_server(
             new_service.clone(),
             ServerOptions::embedded(self.token.clone()),
@@ -437,7 +444,10 @@ async fn choose_shared_root(
 ) -> Result<RuntimeInfo, String> {
     let _switch_guard = state.switch_lock.lock().await;
     let picked = pick_folder(&app).await?;
-    state.apply_shared_root_switch(picked).await
+    let runtime = state.apply_shared_root_switch(picked).await?;
+    #[cfg(feature = "books")]
+    book_windows::close_all(&app);
+    Ok(runtime)
 }
 
 #[cfg(feature = "downloads")]
@@ -468,6 +478,8 @@ async fn pick_download_directory(
     }
     let root_text = plain_path_text(&canonical);
     state.apply_shared_root_switch(Some(canonical)).await?;
+    #[cfg(feature = "books")]
+    book_windows::close_all(&app);
     Ok(PickedDownloadDir {
         mode: "root".to_string(),
         relative: Some(String::new()),
@@ -542,11 +554,21 @@ fn list_pair_requests(state: State<'_, DesktopState>) -> Result<impl Serialize, 
 
 #[tauri::command]
 async fn approve_pair_request(
+    window: tauri::WebviewWindow,
     state: State<'_, DesktopState>,
     id: String,
+    permissions: Option<meridian_core::platform::share::DevicePermissions>,
+    group_id: Option<String>,
+    access: Option<meridian_core::platform::share::DeviceAccess>,
 ) -> Result<ShareDevice, String> {
+    groups::require_main(&window)?;
     let _guard = state.switch_lock.lock().await;
-    state.lan_access()?.approve_pair_request(&id)
+    state.lan_access()?.approve_pair_with_policy(
+        &id,
+        permissions.unwrap_or_default(),
+        group_id.as_deref(),
+        access.unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -829,11 +851,40 @@ async fn pick_folder(_app: &AppHandle) -> Result<Option<PathBuf>, String> {
         .map_err(|error| format!("目录选择器任务失败：{error}"))
 }
 
+fn workbench_commands(
+    dispatch: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        #[cfg(feature = "books")]
+        if invoke
+            .message
+            .webview()
+            .label()
+            .starts_with(book_windows::PREFIX)
+        {
+            invoke.resolver.reject("此网页不能调用本机命令");
+            return true;
+        }
+        dispatch(invoke)
+    }
+}
+
 pub(super) fn run() {
     #[cfg(windows)]
     startup::guard_windows_startup();
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "books")]
+    let builder = builder
+        .manage(book_windows::epub::Exports::default())
+        .on_page_load(|view, page| {
+            if view.label() == "main" && page.event() == tauri::webview::PageLoadEvent::Started {
+                use tauri::Manager;
+                book_windows::panel::close_panels(view.app_handle());
+                view.state::<book_windows::epub::Exports>().clear();
+            }
+        });
+    let builder = builder
         .setup(|app| {
             let document_default = app
                 .path()
@@ -929,7 +980,12 @@ pub(super) fn run() {
                         uuid::Uuid::new_v4().simple()
                     )
                 });
+            #[cfg(any(windows, target_os = "macos"))]
+            let share_devices =
+                ShareDeviceStore::open_with_secrets(&data_dir, Arc::new(sync_vault::Native));
+            #[cfg(not(any(windows, target_os = "macos")))]
             let share_devices = ShareDeviceStore::open(&data_dir);
+            service.group_sync().attach(&share_devices);
             let server = tauri::async_runtime::block_on(spawn_server(
                 service.clone(),
                 ServerOptions::embedded(token.clone()),
@@ -984,9 +1040,14 @@ pub(super) fn run() {
                     || startup::env_flag("MERIDIAN_DISABLE_NETWORK_SHARE"),
                 switch_lock: tokio::sync::Mutex::new(()),
             };
-            tauri::async_runtime::block_on(
-                state.restore_network_share(DEFAULT_SHARE_PORT, !startup.warnings.is_empty()),
-            );
+            // A portable preview may start offline while still allowing an
+            // explicit pairing session in Settings. The stronger disable flag
+            // above continues to prohibit manual startup in test harnesses.
+            if !startup::env_flag("MERIDIAN_SKIP_SHARE_RESTORE") {
+                tauri::async_runtime::block_on(
+                    state.restore_network_share(DEFAULT_SHARE_PORT, !startup.warnings.is_empty()),
+                );
+            }
             app.manage(state);
             #[cfg(all(windows, feature = "videos"))]
             video_decoder::install(app);
@@ -1058,10 +1119,26 @@ pub(super) fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(workbench_commands(tauri::generate_handler![
             get_runtime,
             #[cfg(all(windows, feature = "videos"))]
             video_decoder::video_decoder,
+            #[cfg(feature = "books")]
+            book_windows::book_website,
+            #[cfg(feature = "books")]
+            book_windows::panel::book_reader_panel,
+            #[cfg(feature = "books")]
+            book_windows::epub::begin_book_epub,
+            #[cfg(feature = "books")]
+            book_windows::epub::write_book_epub,
+            #[cfg(feature = "books")]
+            book_windows::epub::finish_book_epub,
+            #[cfg(feature = "books")]
+            book_windows::site_location,
+            #[cfg(feature = "books")]
+            book_windows::site_search_results,
+            #[cfg(feature = "books")]
+            book_windows::save_book_chapter,
             #[cfg(all(windows, feature = "vision"))]
             crate::vision_capture::vision_windows,
             #[cfg(all(windows, feature = "vision"))]
@@ -1074,6 +1151,28 @@ pub(super) fn run() {
             crate::vision_capture::vision_capture_frame,
             #[cfg(all(windows, feature = "vision"))]
             crate::vision_capture::vision_capture_stop,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_devices,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_probe,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_test,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_trial_start,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_trial_status,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_frame,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_begin,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_poll,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_send,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_renew,
+            #[cfg(all(windows, feature = "vision"))]
+            crate::vision_capture::pico::vision_pico_stop,
             #[cfg(feature = "mail")]
             mail::mail_home,
             #[cfg(feature = "mail")]
@@ -1149,7 +1248,7 @@ pub(super) fn run() {
             #[cfg(any(feature = "downloads", feature = "clipboard"))]
             read_clipboard_text,
             write_clipboard_text
-        ]);
+        ]));
     let app = match builder.build(super::desktop_context()) {
         Ok(app) => app,
         Err(error) => {

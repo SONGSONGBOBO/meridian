@@ -1,4 +1,6 @@
 //! Window capture is a desktop capability. Never register these commands on the HTTP server.
+#[path = "vision_pico.rs"]
+pub(crate) mod pico;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -215,6 +217,8 @@ pub(crate) struct Options {
     source: Source,
     video_fps: u32,
     preview_hz: u32,
+    #[serde(default)]
+    local_pico: bool,
 }
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,6 +235,9 @@ struct State {
     status: Status,
     heartbeat: Instant,
     latest: Option<(Instant, Vec<u8>)>,
+    evidence: pico::Evidence,
+    frame_size: (u32, u32),
+    requested: bool,
     paused: bool,
     segment: u32,
 }
@@ -243,6 +250,8 @@ impl State {
         }
         if paused && !self.paused {
             self.latest = None;
+            self.evidence = pico::Evidence::default();
+            self.requested = false;
             self.segment += 1;
         }
         self.paused = paused;
@@ -255,6 +264,7 @@ struct Session {
     dir: PathBuf,
     stop: AtomicBool,
     state: Mutex<State>,
+    frame_ready: tokio::sync::Notify,
 }
 static ACTIVE: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -353,19 +363,32 @@ impl GraphicsCaptureApiHandler for Stream {
         }
         if preview {
             self.preview_at = deadline(self.preview_at, now, s.opts.preview_hz);
-            // One binary IPC slot. A busy consumer incurs no readback or JPEG encoding.
-            if s.state.lock().unwrap().latest.is_some() {
-                s.state.lock().unwrap().status.skipped += 1;
-                return Ok(());
+            // Local control requests the next native presentation. Never keep a
+            // poll-period-old frame waiting while the detector is busy.
+            {
+                let mut st = s.state.lock().unwrap();
+                if st.latest.is_some() || (s.opts.local_pico && !st.requested) {
+                    st.status.skipped += 1;
+                    return Ok(());
+                }
             }
             let buffer = frame.buffer()?;
             let bytes = self
                 .jpeg
                 .encode(buffer.as_nopadding_buffer(&mut self.scratch), w, h)?;
             let mut st = s.state.lock().unwrap();
+            if s.opts.local_pico && (!st.requested || now < st.heartbeat) {
+                st.status.skipped += 1;
+                return Ok(());
+            }
             if !st.paused && st.segment == segment && !s.stop.load(Ordering::Acquire) {
                 st.latest = Some((now, bytes));
+                st.frame_size = (w, h);
                 st.status.previews += 1;
+                if s.opts.local_pico {
+                    st.requested = false;
+                    s.frame_ready.notify_one();
+                }
             }
         }
         Ok(())
@@ -464,7 +487,14 @@ pub(crate) async fn vision_capture_start(
     options: Options,
 ) -> Result<String, String> {
     local(&window)?;
-    if !matches!(options.video_fps, 0 | 15 | 30) || !(1..=5).contains(&options.preview_hz) {
+    if pico::testing() { return Err("请先结束键鼠实测再开始采集".into()); }
+    if options.local_pico
+        && (options.video_fps != 0 || !matches!(&options.source, Source::Window { .. }))
+    {
+        return Err("本机 Pico 只接受明确选择的实时窗口，禁止录像或自动跟随".into());
+    }
+    let max_hz = if options.local_pico { 30 } else { 5 };
+    if !matches!(options.video_fps, 0 | 15 | 30) || !(1..=max_hz).contains(&options.preview_hz) {
         return Err("无效帧率".into());
     }
     let description = match &options.source {
@@ -491,7 +521,9 @@ pub(crate) async fn vision_capture_start(
         .or_else(|_| window.path().app_local_data_dir())
         .map_err(|e| e.to_string())?
         .join("Meridian Vision");
-    let purpose = if options.video_fps > 0 {
+    let purpose = if options.local_pico {
+        "为本机 Pico 提供实时识别画面，不录制视频。此处仅授权采集，操作需要另行授权"
+    } else if options.video_fps > 0 {
         "保存无声录像并提供预览帧"
     } else {
         "提供预览帧"
@@ -512,6 +544,7 @@ pub(crate) async fn vision_capture_start(
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?
     }
     let mut active = ACTIVE.lock().unwrap();
+    if pico::testing() { return Err("请先结束键鼠实测再开始采集".into()); }
     if active
         .as_ref()
         .is_some_and(|s| s.state.lock().unwrap().status.phase != "ended")
@@ -521,6 +554,7 @@ pub(crate) async fn vision_capture_start(
     let id = uuid::Uuid::new_v4().to_string();
     let session = Arc::new(Session {
         id: id.clone(),
+        frame_ready: tokio::sync::Notify::new(),
         opts: options,
         dir,
         stop: AtomicBool::new(false),
@@ -533,6 +567,9 @@ pub(crate) async fn vision_capture_start(
             paused: false,
             segment: 1,
             latest: None,
+            evidence: pico::Evidence::default(),
+            frame_size: (0, 0),
+            requested: false,
         }),
     });
     let s = session.clone();
@@ -617,6 +654,7 @@ fn wait_for_close(s: &Session) -> Result<Status, String> {
 
 // The WebView may disappear before its pagehide command reaches Rust.
 pub(crate) fn shutdown() {
+    pico::shutdown();
     let active = ACTIVE.lock().unwrap().take();
     if let Some(s) = active {
         s.stop.store(true, Ordering::Release);
@@ -631,6 +669,14 @@ mod tests {
     #[test]
     #[ignore = "requires an interactive Windows session with Graphics Capture"]
     fn synthetic_window_recording() {
+        synthetic_window(false)
+    }
+    #[test]
+    #[ignore = "requires an interactive Windows session with Graphics Capture"]
+    fn synthetic_pico_uses_fresh_frames_without_recording() {
+        synthetic_window(true)
+    }
+    fn synthetic_window(local_pico: bool) {
         use windows_sys::Win32::Graphics::Gdi::{
             RedrawWindow, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
         };
@@ -643,17 +689,22 @@ mod tests {
         let dir = retain.clone().unwrap_or_else(std::env::temp_dir);
         let s = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
+            frame_ready: tokio::sync::Notify::new(),
             dir,
             opts: Options {
                 source: Source::Window { target: item() },
-                video_fps: 15,
-                preview_hz: 3,
+                video_fps: if local_pico { 0 } else { 15 },
+                preview_hz: if local_pico { 12 } else { 3 },
+                local_pico,
             },
             stop: AtomicBool::new(false),
             state: Mutex::new(State {
                 status: Status::default(),
                 heartbeat: Instant::now(),
                 latest: None,
+                evidence: pico::Evidence::default(),
+                frame_size: (0, 0),
+                requested: false,
                 paused: false,
                 segment: 1,
             }),
@@ -705,6 +756,32 @@ mod tests {
         let mut jpeg_count = 0;
         let mut msg = MSG::default();
         let start = Instant::now();
+        let reader = local_pico.then(|| {
+            let source = s.clone();
+            thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let mut last = 0;
+                        let mut received = 0;
+                        while start.elapsed() < Duration::from_secs(5) && received < 12 {
+                            let bytes = pico::next_frame(&source).await.unwrap();
+                            if bytes.is_empty() {
+                                continue;
+                            }
+                            let number = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+                            assert!(number > last);
+                            assert!(bytes[12..].starts_with(&[0xff, 0xd8]));
+                            last = number;
+                            received += 1;
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                        }
+                        received
+                    })
+            })
+        });
         let mut first = None;
         for n in 0..700 {
             if first.is_some_and(|t: Instant| t.elapsed() > Duration::from_secs(7)) {
@@ -729,6 +806,12 @@ mod tests {
                 }
             }
             thread::sleep(Duration::from_millis(35));
+            if let Some(reader) = &reader {
+                if reader.is_finished() {
+                    break;
+                }
+                continue;
+            }
             let mut st = s.state.lock().unwrap();
             let ms = first.map_or(0, |t| t.elapsed().as_millis());
             st.poll((3000..3600).contains(&ms));
@@ -752,6 +835,16 @@ mod tests {
             DestroyWindow(hwnd);
         }
         result.unwrap();
+        if let Some(reader) = reader {
+            let count = reader.join().unwrap();
+            let st = s.state.lock().unwrap();
+            assert!(count >= 3);
+            assert!(st.status.files.is_empty());
+            assert_eq!(st.status.frames, 0);
+            assert_eq!(st.status.previews, count);
+            assert!(st.status.skipped > 0);
+            return;
+        }
         callback
             .lock()
             .encoder

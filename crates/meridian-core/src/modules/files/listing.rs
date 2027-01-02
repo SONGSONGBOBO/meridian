@@ -546,7 +546,12 @@ async fn enrich(
             }
         }
     }
-    let info = load_enrichment(pool, entries).await?;
+    let mut info = load_enrichment(pool, entries).await?;
+    if ctx.directories_only {
+        // A filename containing a source ID must not expose the global media catalog.
+        info.by_source.clear();
+        info.links.clear();
+    }
     for entry in entries.iter_mut() {
         enrich_entry(entry, &info);
     }
@@ -945,30 +950,53 @@ async fn search_files_scoped_inner(
     }
     let limit = limit.clamp(1, 300);
     let resolved = access::resolve_dir_path(ctx, path)?;
-    if resolved.kind == SpaceKind::Locations {
+    if resolved.kind == SpaceKind::Locations && !ctx.directories_only {
         return Err(CoreError::bad_request("请先进入具体位置后再搜索"));
     }
-    let canonical = resolved
-        .canonical
-        .clone()
-        .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
     let logical = resolved.logical.clone();
-    let space_root = resolved.space_root.clone();
-    let kind = resolved.kind.clone();
-    let q_owned = q.clone();
     let search_kind = search_kind.to_string();
-    let cache = ctx.cache.clone();
+    let view = ctx.clone();
     let (raw_hits, truncated) = tokio::task::spawn_blocking(move || {
-        search_files_at(SearchWalk {
-            cache: &cache,
-            base_canonical: &canonical,
-            base_logical: &logical,
-            space_root: &space_root,
-            space_kind: &kind,
-            query: &q_owned,
-            limit,
-            result_kind: &search_kind,
-        })
+        let mut visited = 0;
+        let mut hits = Vec::new();
+        let mut truncated = false;
+        let mut walk = |dir: &access::ResolvedDir| -> Result<bool, CoreError> {
+            let canonical = dir
+                .canonical
+                .as_deref()
+                .ok_or_else(|| CoreError::not_found("目录不存在或无法访问"))?;
+            let (entries, partial) = search_files_at(
+                SearchWalk {
+                    cache: &view.cache,
+                    base_canonical: canonical,
+                    base_logical: &dir.logical,
+                    space_root: &dir.space_root,
+                    space_kind: &dir.kind,
+                    query: &q,
+                    limit: limit - hits.len(),
+                    result_kind: &search_kind,
+                },
+                &mut visited,
+            )?;
+            hits.extend(entries);
+            truncated |= partial;
+            Ok(hits.len() >= limit || visited >= MAX_SEARCH_VISITED)
+        };
+        if resolved.kind == SpaceKind::Locations {
+            // All selected groups share a single traversal budget.
+            for root in &view.remote_roots {
+                let base = format!("{}{}", access::REMOTE_ROOT_PREFIX, root.id);
+                if let Ok(dir) = access::resolve_dir_path(&view, &base) {
+                    if walk(&dir)? {
+                        truncated = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            walk(&resolved)?;
+        }
+        Ok::<_, CoreError>((hits, truncated))
     })
     .await
     .map_err(|e| CoreError::bad_request(format!("搜索失败: {e}")))??;
@@ -977,7 +1005,7 @@ async fn search_files_scoped_inner(
     items.sort_by_cached_key(|e| natural_key(&e.path));
     Ok(SearchResponse {
         query: query.trim().to_string(),
-        path: resolved.logical,
+        path: logical,
         total: items.len(),
         items,
         truncated,
@@ -997,7 +1025,10 @@ struct SearchWalk<'a> {
     result_kind: &'a str,
 }
 
-fn search_files_at(walk: SearchWalk<'_>) -> Result<(Vec<FileEntry>, bool), CoreError> {
+fn search_files_at(
+    walk: SearchWalk<'_>,
+    visited: &mut usize,
+) -> Result<(Vec<FileEntry>, bool), CoreError> {
     let SearchWalk {
         cache,
         base_canonical,
@@ -1010,7 +1041,9 @@ fn search_files_at(walk: SearchWalk<'_>) -> Result<(Vec<FileEntry>, bool), CoreE
     } = walk;
     let allow_outside = *space_kind == SpaceKind::LocalAbsolute;
     let mut hits = Vec::new();
-    let mut visited = 0usize;
+    if *visited >= MAX_SEARCH_VISITED || limit == 0 {
+        return Ok((hits, true));
+    }
     let mut truncated = false;
     let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
     seen_dirs.insert(base_canonical.to_path_buf());
@@ -1024,12 +1057,12 @@ fn search_files_at(walk: SearchWalk<'_>) -> Result<(Vec<FileEntry>, bool), CoreE
         {
             continue;
         }
-        let Ok(names) = cache.names(&dir, MAX_SEARCH_VISITED - visited) else {
+        let Ok(names) = cache.names(&dir, MAX_SEARCH_VISITED - *visited) else {
             continue;
         };
         for item in names.iter() {
-            visited += 1;
-            if visited > MAX_SEARCH_VISITED {
+            *visited += 1;
+            if *visited > MAX_SEARCH_VISITED {
                 truncated = true;
                 break 'outer;
             }

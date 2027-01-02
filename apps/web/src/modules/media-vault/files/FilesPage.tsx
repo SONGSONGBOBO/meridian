@@ -787,7 +787,7 @@ export default function FilesPage() {
   }
 
   const actionHandlers = {
-    onAddBook: __BOOKS__ && (system.permissions?.write ?? true)
+    onAddBook: __BOOKS__ && !system.directoryOnly && (system.permissions?.write ?? true)
       ? (entry: FileEntry) => navigate('/books', { state: { source: { path: entry.path, name: entry.name } } })
       : undefined,
     onOpenTab: tabs.open,

@@ -68,14 +68,81 @@ fn public(ip: IpAddr) -> bool {
     }
 }
 
+// These origins provide public lists and metadata. Login and reading happen in
+// the user's browser. Apply the policy again after every redirect.
+fn check_public_route(target: &Url, post: bool, reader_metadata: bool) -> Result<()> {
+    let host = target.domain().unwrap_or("").trim_end_matches('.');
+    let path = target.path();
+    let allowed = match host {
+        "chun18.com" | "www.chun18.com" => {
+            let parts: Vec<_> = path.trim_matches('/').split('/').collect();
+            target.query().is_none()
+                && !path.contains('%')
+                && (matches!(path, "/" | "/category" | "/rank" | "/tags" | "/finish")
+                    || matches!(
+                        parts.as_slice(),
+                        ["book", _, _] | ["book", _, _, "catalog"] | ["book", _, _, "catalog", _]
+                    )
+                    || path.starts_with("/category/")
+                    || path.starts_with("/rank/")
+                    || path.starts_with("/images/cover/"))
+        }
+        "fanqienovel.com" | "www.fanqienovel.com" => {
+            (reader_metadata && crate::origin::is_reader_metadata(target))
+                || matches!(path, "/" | "/library")
+                || path.starts_with("/rank/")
+                || path
+                    .strip_prefix("/page/")
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        }
+        "www.qimao.com" => {
+            path == "/"
+                || path.starts_with("/paihang/")
+                || path.starts_with("/shuku/")
+                || path.starts_with("/search/")
+        }
+        _ => return Ok(()),
+    };
+    if !allowed || post || target.scheme() != "https" {
+        return err("该入口仅支持用户在原站操作");
+    }
+    Ok(())
+}
+
+fn image_host(domain: &str) -> bool {
+    matches!(
+        domain,
+        "p1-tt.byteimg.com"
+            | "p3-novel-sign.byteimg.com"
+            | "p6-novel-sign.byteimg.com"
+            | "p9-novel-sign.byteimg.com"
+            | "p3-tt.byteimg.com"
+            | "p6-tt.byteimg.com"
+            | "p9-tt.byteimg.com"
+            | "p3-reading.byteimg.com"
+            | "p6-reading.byteimg.com"
+            | "p3-novel.byteimg.com"
+            | "p6-novel.byteimg.com"
+            | "cdn.qimao.com"
+            | "cdn.wtzw.com"
+            | "covers.openlibrary.org"
+    )
+}
 struct PublicDns;
 // Only the shipped examples may use a local TUN's synthetic IPs. Imported
 // rules cannot extend this list, change the port or disable TLS verification.
 fn example_host(domain: &str) -> bool {
-    matches!(
-        domain,
-        "zh.wikisource.org" | "www.aozora.gr.jp" | "kaisery.github.io"
-    )
+    image_host(domain)
+        || matches!(
+            domain,
+            "zh.wikisource.org"
+                | "www.aozora.gr.jp"
+                | "kaisery.github.io"
+                | "fanqienovel.com"
+                | "chun18.com"
+                | "www.qimao.com"
+                | "openlibrary.org"
+        )
 }
 fn trusted_tunnel(domain: &str, ip: IpAddr) -> bool {
     example_host(domain)
@@ -104,12 +171,17 @@ impl Resolve for PublicDns {
 
 pub struct Http {
     client: Client,
+    qimao: std::sync::OnceLock<Result<Client>>,
     slots: Semaphore,
     lanes: Vec<Mutex<tokio::time::Instant>>,
 }
 
 #[derive(Default, Clone)]
 pub(crate) struct Options {
+    pub reader_metadata: bool,
+    /// A canonical, already authorized catalogue link. Never read from rules.
+    pub public_article: Option<Url>,
+    pub cover_fetch: bool,
     pub reset_session: bool,
     pub cookies: Option<Arc<std::sync::Mutex<Session>>>,
     pub headers: HeaderMap,
@@ -227,8 +299,9 @@ fn decode(encoding: &'static Encoding, data: &[u8]) -> Result<String> {
 }
 
 impl Http {
-    pub fn new() -> Result<Self> {
-        let client = Client::builder()
+    fn client(folded_response_headers: bool) -> Result<Client> {
+        Client::builder()
+            .http1_allow_obsolete_multiline_headers_in_responses(folded_response_headers)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(PublicDns))
@@ -238,9 +311,13 @@ impl Http {
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| "无法初始化书源网络客户端")?;
+            .map_err(|_| "无法初始化书源网络客户端".into())
+    }
+
+    pub fn new() -> Result<Self> {
         Ok(Self {
-            client,
+            client: Self::client(false)?,
+            qimao: Default::default(),
             slots: Semaphore::new(6),
             lanes: (0..128)
                 .map(|_| Mutex::new(tokio::time::Instant::now()))
@@ -262,6 +339,9 @@ impl Http {
         options: &Options,
         limit: usize,
     ) -> Result<Response> {
+        if target.domain().is_some_and(image_host) && !options.cover_fetch {
+            return err("图片域名只用于加载封面");
+        }
         if target.domain().is_some_and(example_host) && target.scheme() != "https" {
             return err("内置示例站点需使用 HTTPS");
         }
@@ -271,6 +351,16 @@ impl Http {
         let mut next = self.lanes[(h.finish() % self.lanes.len() as u64) as usize]
             .lock()
             .await;
+        // This CDN returns obsolete folded HTTP/1 response lines. Keep the
+        // compatibility setting out of the general client. Redirects stay same-origin.
+        let client = if target.domain() == Some("www.qimao.com") {
+            self.qimao
+                .get_or_init(|| Self::client(true))
+                .as_ref()
+                .map_err(Clone::clone)?
+        } else {
+            &self.client
+        };
         let mut post = options.body.as_ref();
         if options.reset_session {
             if let Some(jar) = &options.cookies {
@@ -280,17 +370,27 @@ impl Http {
         let mut retried = false;
         let mut redirects = 0;
         while redirects < 5 {
+            if let Some(requested) = &options.public_article {
+                if requested != &target
+                    || post.is_some()
+                    || !crate::article::canonical_article(&target)
+                {
+                    return err("正文地址发生跳转，请在原站核对章节");
+                }
+            } else {
+                check_public_route(&target, post.is_some(), options.reader_metadata)?;
+            }
             tokio::time::sleep_until(*next).await;
             let _permit = self.slots.acquire().await.map_err(|_| "服务已停止")?;
             *next =
                 tokio::time::Instant::now() + Duration::from_millis(options.interval_ms.max(300));
             let req = if let Some(body) = post {
-                self.client
+                client
                     .post(target.clone())
                     .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(body.clone())
             } else {
-                self.client.get(target.clone())
+                client.get(target.clone())
             };
             let mut req = req
                 .headers(options.headers.clone())
@@ -333,6 +433,15 @@ impl Http {
                 }
                 continue;
             }
+            // A challenge response can also arrive with HTTP 200. Stop before
+            // feeding its markup to discovery, metadata or chapter parsers.
+            if res
+                .headers()
+                .get("cf-mitigated")
+                .is_some_and(|v| v == "challenge")
+            {
+                return err("原站要求交互验证，未读取页面内容");
+            }
             if !res.status().is_success() {
                 if res.status().as_u16() == 429 {
                     let wait = res
@@ -343,6 +452,12 @@ impl Http {
                         .clamp(1, 300);
                     *next = tokio::time::Instant::now() + Duration::from_secs(wait);
                     return err("网站限制请求频率，请稍后重试");
+                }
+                if res.status().as_u16() == 401 {
+                    return err("原站要求身份验证（HTTP 401），请在原站检查登录状态");
+                }
+                if res.status().as_u16() == 403 {
+                    return err("原站拒绝了书源服务的请求（HTTP 403），已停止读取");
                 }
                 return Err(format!("书源返回 HTTP {}", res.status().as_u16()));
             }
@@ -543,6 +658,16 @@ mod tests {
                     "/json"=>r#"{"data":{"info":{"name":"章节","writer":"甲"},"list":[{"title":"第一章","id":17}]}}"#,
                     "/loop"=>"<article>循环</article><a rel=next href='/loop'>下页</a>",
                     "/empty"=>"<header>只有导航</header>",
+                    "/denied"|"/login"|"/challenge"=>{
+                        let status=match path {
+                            "/denied"=>"403 Forbidden",
+                            "/login"=>"401 Unauthorized",
+                            _=>"200 OK\r\ncf-mitigated: challenge",
+                        };
+                        let body="<article>not a real chapter</article>";
+                        conn.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                        continue;
+                    }
                     "/redir"=>{
                         conn.write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
                         continue;
@@ -642,6 +767,17 @@ mod tests {
             file_site.file(&http, &detail.files[0].url).await.unwrap(),
             "第一章 初见".as_bytes()
         );
+        for (path, expected) in [
+            ("/denied", "HTTP 403"),
+            ("/login", "HTTP 401"),
+            ("/challenge", "交互验证"),
+        ] {
+            let message = site.content(&http, path).await.unwrap_err();
+            assert!(message.contains(expected), "{message}");
+            if path == "/denied" {
+                assert!(!message.contains("登录"));
+            }
+        }
         fixture.abort();
     }
 }

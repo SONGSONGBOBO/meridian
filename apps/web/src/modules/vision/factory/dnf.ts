@@ -16,6 +16,14 @@ const turns = {
   right: { kind: 'keyTap', key: 'KeyD', holdMs: 60 },
 } as const;
 
+const arrowMoves = {
+  up: { ...moves.up, key: 'ArrowUp' }, down: { ...moves.down, key: 'ArrowDown' },
+  left: { ...moves.left, key: 'ArrowLeft' }, right: { ...moves.right, key: 'ArrowRight' },
+} as const satisfies Record<string, KeyTapAction>;
+const arrowTurns = {
+  left: { ...turns.left, key: 'ArrowLeft' }, right: { ...turns.right, key: 'ArrowRight' },
+} as const;
+
 function planSkill(frame: CombatFrame, entry: SkillState, settings: Settings): Decision {
   const { player, target, facing } = frame;
   const { skill, icon } = entry;
@@ -44,7 +52,8 @@ function planSkill(frame: CombatFrame, entry: SkillState, settings: Settings): D
 
   if (Math.abs(dx) < skill.minReach / 100) return wait('目标距离过近');
   if (!inLane || !inReach) {
-    const action = inLane ? (dx > 0 ? moves.right : moves.left) : (dy > 0 ? moves.down : moves.up);
+    const movement = settings.arrowKeys ? arrowMoves : moves;
+    const action = inLane ? (dx > 0 ? movement.right : movement.left) : (dy > 0 ? movement.down : movement.up);
     const reason = inLane ? '需要接近敌人' : '需要纵向对齐';
     if (!settings.move) return wait(reason + '，当前未启用移动');
     return {
@@ -72,7 +81,7 @@ function planSkill(frame: CombatFrame, entry: SkillState, settings: Settings): D
       return {
         kind: 'action', reason: '向' + direction + '转身',
         step: {
-          ...common, kind: 'turn', action: turns[side], final: false,
+          ...common, kind: 'turn', action: (settings.arrowKeys ? arrowTurns : turns)[side], final: false,
           expected: '角色朝' + direction + '且原目标仍在该侧',
           verify(next) {
             const after = sameTarget(next);
@@ -112,8 +121,8 @@ export const dnf: Adapter = {
   actions(settings) {
     const enabled = skillList(settings).filter((s) => s.enabled);
     return [
-      ...(settings.move ? Object.values(moves) : []),
-      ...(settings.turn && enabled.some((s) => s.directional) ? Object.values(turns) : []),
+      ...(settings.move ? Object.values(settings.arrowKeys ? arrowMoves : moves) : []),
+      ...(settings.turn && enabled.some((s) => s.directional) ? Object.values(settings.arrowKeys ? arrowTurns : turns) : []),
       ...enabled.map((s) => s.action),
     ];
   },

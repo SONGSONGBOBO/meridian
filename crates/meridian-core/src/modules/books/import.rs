@@ -85,12 +85,12 @@ fn task_error(error: tokio::task::JoinError) -> CoreError {
 }
 
 impl AppService {
-    pub async fn import_book(
+    async fn stage_book(
         &self,
         name: &str,
         group: Option<i64>,
         mut reader: impl AsyncRead + Unpin,
-    ) -> Result<Imported> {
+    ) -> Result<(tokio::sync::OwnedSemaphorePermit, Staged)> {
         let name = clean(name, 255)?;
         if name.contains(['/', '\\']) {
             return Err(CoreError::bad_request("文件名不能包含路径"));
@@ -151,6 +151,47 @@ impl AppService {
             digest,
             group,
         };
+        Ok((permit, staged))
+    }
+
+    /// Host-only parsing for a user-selected local copy. It never commits an
+    /// upload to the shared book catalog, even on deduplication or disconnect.
+    pub async fn temporary_reading_copy(
+        &self,
+        format: &str,
+        reader: impl AsyncRead + Unpin,
+    ) -> Result<TemporaryBook> {
+        if !matches!(format, "txt" | "md" | "markdown" | "epub" | "docx") {
+            return Err(CoreError::bad_request(
+                "请使用 TXT、EPUB、Markdown 或 DOCX 文件",
+            ));
+        }
+        let (permit, staged) = self
+            .stage_book(&format!("book.{format}"), None, reader)
+            .await?;
+        let (staged, parsed, permit) = tokio::task::spawn_blocking(move || {
+            let parsed = staged.parse()?;
+            Ok::<_, CoreError>((staged, parsed, permit))
+        })
+        .await
+        .map_err(task_error)??;
+        let file = fs::File::open(staged.dir.path().join("text")).await?;
+        Ok(TemporaryBook {
+            file: tokio::io::BufReader::with_capacity(65536, file),
+            _staged: staged,
+            _permit: permit,
+            parsed,
+            next: 0,
+        })
+    }
+
+    pub async fn import_book(
+        &self,
+        name: &str,
+        group: Option<i64>,
+        reader: impl AsyncRead + Unpin,
+    ) -> Result<Imported> {
+        let (permit, staged) = self.stage_book(name, group, reader).await?;
         let service = self.clone();
         // Once staged, let commit and ownership transfer finish together even
         // if the HTTP client drops its response while SQLite is committing.
@@ -224,5 +265,35 @@ impl AppService {
             id,
             duplicate: false,
         })
+    }
+}
+
+pub struct TemporaryBook {
+    file: tokio::io::BufReader<fs::File>,
+    _staged: Staged,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    parsed: Parsed,
+    next: usize,
+}
+
+impl TemporaryBook {
+    pub fn header(&self) -> serde_json::Value {
+        serde_json::json!({"sections":self.parsed.sections.len(),"title":self.parsed.title,"author":self.parsed.author})
+    }
+    pub async fn next_batch(&mut self) -> Result<Vec<super::Chapter>> {
+        let mut batch = Vec::with_capacity(24);
+        for entry in self.parsed.sections.iter().skip(self.next).take(24) {
+            let mut bytes = vec![0u8; entry.length];
+            self.file.read_exact(&mut bytes).await?;
+            let text =
+                String::from_utf8(bytes).map_err(|_| CoreError::conflict("无法读取临时章节"))?;
+            batch.push(super::Chapter {
+                section: self.next as i64,
+                title: entry.title.clone(),
+                text,
+            });
+            self.next += 1;
+        }
+        Ok(batch)
     }
 }

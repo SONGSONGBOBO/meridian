@@ -12,6 +12,10 @@ import {
   type RecordStorage,
 } from './history';
 import type { VideoItem, WatchRecord } from './model';
+import { usePersonal } from '../groups/personal/usePersonal';
+import { videoKey } from '../groups/personal/protocol';
+import { catalog, favorite, progress, removeVideo, videoKeys, videoRecords } from '../groups/personal/video';
+import { listVideos } from './data';
 
 type CapabilitiesPayload = {
   protocol?: number;
@@ -62,14 +66,19 @@ function acquireStore(key: string, memoryOnly: boolean): WatchHistoryStore {
   return store;
 }
 
-export function useWatchHistory(system: SystemInfo): {
+export function useWatchHistory(system: SystemInfo, playing?: VideoItem, browse = false): {
   ready: boolean;
+  owner: string;
+  profile?: string;
+  paused?: string;
   records: WatchRecord[];
   save: (item: VideoItem, position: number, duration: number) => void;
-  toggleFavorite: (item: VideoItem) => void;
+  toggleFavorite: (item: VideoItem) => boolean;
   remove: (path: string) => void;
   clearHistory: () => void;
 } {
+  const { data, me, version, local, waiting, message } = usePersonal();
+  const guard = useMemo(() => data?.guard() ?? 0, [data, playing?.path, playing?.modifiedAt, playing?.size]);
   const runtime = getRuntime();
   const desktop = runtime.desktop === true;
   const token = runtime.token;
@@ -84,7 +93,7 @@ export function useWatchHistory(system: SystemInfo): {
   const capabilitiesQuery = useQuery({
     queryKey: ['media-capabilities', workspaceId, identity.surface, identity.auth],
     queryFn: ({ signal }) => request<CapabilitiesPayload>('/api/capabilities', { signal }),
-    enabled: Boolean(workspaceId),
+    enabled: local && Boolean(workspaceId),
     staleTime: Infinity,
   });
 
@@ -103,8 +112,8 @@ export function useWatchHistory(system: SystemInfo): {
     workspaceId,
   ]);
   const store = useMemo(
-    () => (scope ? acquireStore(scope.key, scope.memoryOnly) : null),
-    [scope],
+    () => (local && scope ? acquireStore(scope.key, scope.memoryOnly) : null),
+    [local, scope],
   );
 
   const subscribe = useCallback(
@@ -115,32 +124,77 @@ export function useWatchHistory(system: SystemInfo): {
     () => (store ? store.getSnapshot() : EMPTY_RECORDS),
     [store],
   );
-  const records = useSyncExternalStore(subscribe, getSnapshot, emptySnapshot);
+  const deviceRecords = useSyncExternalStore(subscribe, getSnapshot, emptySnapshot);
+  const missing = useMemo(() => data && browse
+    ? [...videoKeys(data)].filter(k => !catalog(data).has(k)).sort() : [], [data, browse, version]);
+  const matches = useQuery({
+    queryKey: ['personal-video-catalog', workspaceId, me?.bindingId, missing],
+    enabled: !!data && missing.length > 0,
+    gcTime: 0, retry: false, staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const needed = new Set(missing);
+      const found: VideoItem[] = [];
+      // Search only the regular authorized catalogue. Never ask for an
+      // arbitrary path reconstructed from a remote record.
+      let offset = 0;
+      while (needed.size && !signal.aborted) {
+        const page = await listVideos('', offset, 100, signal);
+        for (const movie of page.items) {
+          const key = videoKey(movie);
+          if (key && needed.delete(key)) found.push(movie);
+        }
+        if (page.nextOffset === null || page.nextOffset <= offset) break;
+        offset = page.nextOffset;
+      }
+      return found;
+    },
+  });
+  const records = useMemo(() => {
+    if (!data) return deviceRecords;
+    const known = catalog(data);
+    for (const item of matches.data ?? []) {
+      const key = videoKey(item);
+      if (key) known.set(key, item);
+    }
+    return videoRecords(data, playing ? [...known.values(), playing] : known.values());
+  }, [deviceRecords, data, playing, matches.data, version]);
 
   const save = useCallback(
     (item: VideoItem, position: number, duration: number) => {
-      store?.save(item, position, duration);
+      if (data) progress(data, item, position, duration, guard);
+      else store?.save(item, position, duration);
     },
-    [store],
+    [data, guard, store],
   );
   const toggleFavorite = useCallback(
     (item: VideoItem) => {
+      if (data) return favorite(data, item);
       store?.toggleFavorite(item);
+      return !!store;
     },
-    [store],
+    [data, store],
   );
   const remove = useCallback(
     (path: string) => {
-      store?.remove(path);
+      if (!data) return store?.remove(path);
+      const record = records.find(item => item.path === path);
+      const key = record && videoKey(record);
+      if (key) removeVideo(data, key);
     },
-    [store],
+    [data, records, store],
   );
   const clearHistory = useCallback(() => {
-    store?.clearHistory();
-  }, [store]);
+    if (!data) return store?.clearHistory();
+    for (const key of videoKeys(data)) {
+      if (data.get('history', key) || data.get('playback', key)) removeVideo(data, key);
+    }
+  }, [data, store]);
 
   return {
-    ready: store !== null,
+    ready: (!!data && !(browse && missing.length && matches.isPending)) || store !== null,
+    owner: me?.bindingId ?? (local ? scope?.key ?? '' : ''),
+    profile: me?.name,
+    paused: waiting && message ? message : undefined,
     records,
     save,
     toggleFavorite,

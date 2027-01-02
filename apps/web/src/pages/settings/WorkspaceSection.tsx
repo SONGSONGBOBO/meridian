@@ -545,7 +545,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
                             </Button>
                           </div>
                           <p className="text-[11px] leading-relaxed text-muted-foreground">
-                            同一局域网设备需使用「授权设备」中为它单独生成的令牌（或扫描该设备的二维码）才能访问；支持刷新令牌和单独吊销。只在可信网络中使用。Mac 和手机需要互相可达，若系统询问，请确认局域网访问权限。
+                            电视可自动查找主机，手机可打开上面的地址申请访问。在「授权设备」核对六位数字并选择权限。也可扫码配对或单独吊销授权。仅在可信局域网使用。
                           </p>
                         </div>
                       ) : (
@@ -654,7 +654,7 @@ export function WorkspaceSection({ system }: { system: SystemInfo }) {
             <div className="mx-4 mb-4 flex items-start gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
               <ShieldCheck size={14} className="mt-0.5 shrink-0 text-success" aria-hidden="true" />
               {desktop
-                ? '局域网访问已受设备专属令牌保护：在「授权设备」中为每台设备生成令牌或二维码，可随时刷新与吊销。'
+                ? '在「授权设备」核对申请或生成配对二维码。每台设备单独授权，可随时调整权限或吊销。'
                 : '局域网访问已受令牌保护：同一网络中的设备输入访问令牌后即可使用工作台，请只在可信网络中使用。'}
             </div>
           ) : (

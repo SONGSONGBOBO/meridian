@@ -6,7 +6,7 @@ import {
   type DragEvent,
   type ReactNode,
 } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ChevronRight, Trash2, X } from 'lucide-react';
 import { Button } from '../../components/ui/button';
@@ -82,6 +82,8 @@ export default function VideosPage() {
 
   const {
     historyReady,
+    profile,
+    paused,
     recordByPath,
     historyCount,
     local,
@@ -170,9 +172,11 @@ export default function VideosPage() {
 
   const handleToggleFavorite = useCallback(
     (item: VideoItem) => {
-      toggleFavorite(item);
+      const changed = toggleFavorite(item);
+      if (!changed) toast.warning(paused || '无法确认视频版本或个人身份，请刷新后再收藏。');
+      return changed;
     },
-    [toggleFavorite],
+    [toggleFavorite, paused],
   );
 
   const handleRemoveRecord = useCallback(
@@ -337,7 +341,14 @@ export default function VideosPage() {
       />
     );
   } else if (isLocalTab) {
-    if (!historyReady) {
+    if (paused) {
+      body = (
+        <div role="status" className="space-y-3 py-8 text-sm">
+          <p>{paused}</p>
+          <Button asChild size="sm"><Link to="/groups/sync?view=personal">查看个人同步</Link></Button>
+        </div>
+      );
+    } else if (!historyReady) {
       body = <VideoShelfSkeleton count={8} />;
     } else {
       const isFavorites = tab === 'favorites';
@@ -530,6 +541,7 @@ export default function VideosPage() {
           onPickLocalVideos={pickLocalVideos}
           onLocalFilesSelected={handleLocalFiles}
           showSourceSettings={system.localAccess === true}
+          showOnline={!system.directoryOnly}
           searchPlaceholder={indexMode ? '搜索文件索引中的视频…' : undefined}
         />
         {tab === 'home' && localAccess ? (
@@ -542,6 +554,7 @@ export default function VideosPage() {
 
       <VideoShelfClearDialog
         open={confirmClear}
+        profile={profile}
         onOpenChange={setConfirmClear}
         onConfirm={confirmClearHistory}
       />

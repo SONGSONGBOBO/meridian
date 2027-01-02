@@ -218,6 +218,8 @@ struct Client: Sendable {
     let endpoint: Endpoint
     private let token: String
 
+    var pairingScope: String { SyncKey.digest(endpoint.address + "\n" + token) }
+
     init(_ login: Login) throws {
         endpoint = try Endpoint(login.address)
         guard !login.token.isEmpty, login.token.utf8.allSatisfy({ (33...126).contains($0) }) else {

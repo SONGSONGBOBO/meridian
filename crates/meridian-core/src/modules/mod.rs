@@ -6,3 +6,5 @@ pub mod books;
 pub mod clipboard;
 pub mod files;
 pub mod media;
+#[cfg(feature = "music")]
+pub mod music;

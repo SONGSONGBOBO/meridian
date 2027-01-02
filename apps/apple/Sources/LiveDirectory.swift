@@ -12,7 +12,8 @@ extension Client {
 }
 
 func liveMessage(_ error: Error) -> String {
-    (error as? LiveIssue)?.errorDescription ?? (error as? ClientError)?.errorDescription
+    if let issue = error as? SyncIssue { return issue.message }
+    return (error as? LiveIssue)?.errorDescription ?? (error as? ClientError)?.errorDescription
         ?? "无法连接，请检查直播地址、网络、证书和本地网络权限。"
 }
 
@@ -68,7 +69,8 @@ final class LiveDirectory {
     let gateway: LiveGateway?
     private(set) var catalog: LiveCatalog?
     private(set) var bookmarks: [LiveBookmark] = []
-    private(set) var channels: [LiveChannel] = []
+    private(set) var channels: [LiveChannel] = [] { didSet { personalIDs = nil } }
+    @ObservationIgnored private var personalIDs: [String: Int]?
     private(set) var groups: [String] = []
     private(set) var current: LiveBookmark?
     private(set) var history = LiveHistory()
@@ -96,11 +98,16 @@ final class LiveDirectory {
     @ObservationIgnored private var userCancelled = false
     private static let directScope = "saved-direct-channels"
 
-    init(connection: Connection?, store: UserDefaults = .standard) {
+    init(connection: Connection?, store: UserDefaults = .standard, hostGateway: LiveGateway? = nil) {
         self.connection = connection
         self.store = store
-        gateway = connection?.caps.liveTv == true ? connection?.client.live : nil
+        gateway = connection?.caps.liveTv == true ? hostGateway ?? connection?.client.live : nil
         hostSelected = gateway != nil
+        if connection?.shared != nil {
+            // A temporary group viewer never loads this device's saved addresses.
+            started = true
+            loadHost()
+        }
     }
 
     var sourceName: String {
@@ -114,6 +121,20 @@ final class LiveDirectory {
     }
 
     var visible: [LiveChannel] {
+        if hostSelected, connection?.personal.restoring == true, section == .favorites || section == .recent {
+            return []
+        }
+        if let personal, section == .favorites || section == .recent {
+            if personalIDs == nil {
+                personalIDs = Dictionary(uniqueKeysWithValues: channels.enumerated().map { (SyncKey.live($1.id), $0) })
+            }
+            let kind = section == .favorites ? "favorite" : "history"
+            return personal.journal.keys(kind, media: "live").compactMap { key in
+                guard let index = personalIDs?[key] else { return nil }
+                let channel = channels[index]
+                return (group == nil || group == channel.category) && channel.matches(query) ? channel : nil
+            }
+        }
         let rows: [LiveChannel]
         switch section {
         case .all: rows = channels
@@ -200,14 +221,15 @@ final class LiveDirectory {
         request = .host
         work = Task {
             do {
-                let value = try await gateway.catalog()
+                let fetched = try await gateway.catalog()
+                let value = try connection.shared?.filter(fetched) ?? fetched
                 try Task.checkCancellation()
                 let scope = connection.caps.scope + "/" + value.workspaceId
                 try await apply(value.channels, scope: scope)
                 catalog = value
             } catch {
                 if !Task.isCancelled {
-                    if case ClientError.http(let code) = error, [401, 403, 404].contains(code) {
+                    if connection.shared != nil || Self.denied(error) {
                         catalog = nil
                         clearChannels()
                     }
@@ -311,7 +333,7 @@ final class LiveDirectory {
         channels = rows
         groups = prepared.groups
         if let group, !groups.contains(group) { self.group = nil }
-        key = scope.map(historyKey)
+        key = scope.map { historyKey((connection?.shared?.historyScope ?? "") + $0) }
         history = key.flatMap { store.data(forKey: $0) }
             .flatMap { try? JSONDecoder().decode(LiveHistory.self, from: $0) } ?? LiveHistory()
         loading = false
@@ -339,14 +361,40 @@ final class LiveDirectory {
 
     func favorite(_ channel: LiveChannel) -> Bool { history.favorites.contains(identifier(channel)) }
 
+    func displayedFavorite(_ channel: LiveChannel) -> Bool {
+        if hostSelected && connection?.personal.restoring == true { return false }
+        if let personal { return personal.favorite(SyncKey.live(channel.id), media: "live") }
+        return favorite(channel)
+    }
+
     func toggle(_ channel: LiveChannel) {
+        if let personal {
+            personal.toggle(SyncKey.live(channel.id), media: "live")
+            return
+        }
+        if hostSelected && connection?.personal.restoring == true { return }
         history.toggle(identifier(channel))
         persistHistory()
     }
 
     func watched(_ channel: LiveChannel) {
+        if let personal {
+            personal.watched(channel.id)
+            return
+        }
+        if hostSelected && connection?.personal.restoring == true { return }
         history.watched(identifier(channel))
         persistHistory()
+    }
+
+    private static func denied(_ error: Error) -> Bool {
+        if case ClientError.http(let code) = error { return [401, 403, 404, 409].contains(code) }
+        return false
+    }
+
+    private var personal: PersonalSync? {
+        guard hostSelected, catalog != nil, let sync = connection?.personal, sync.enabled else { return nil }
+        return sync
     }
 
     private func persistHistory() {

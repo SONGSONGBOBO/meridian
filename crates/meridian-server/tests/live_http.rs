@@ -9,7 +9,7 @@ use axum::{
 };
 use meridian_core::{
     models::{AccessScope, ServerMeta},
-    platform::share::ShareDeviceStore,
+    platform::share::{DeviceAccess, ShareDeviceStore},
     AppService, CoreConfig,
 };
 use meridian_server::http::build_router;
@@ -352,6 +352,9 @@ async fn merged_sources_are_scoped_and_refresh_is_atomic() {
         .as_str()
         .unwrap()
         .starts_with(&site.base));
+    f.devices
+        .set_device_access(&device.id, DeviceAccess::Host)
+        .unwrap();
     assert_eq!(f.tv.catalog().await["admin"], false);
     f.tv.api("DELETE", &path, json!({}), S::FORBIDDEN).await;
     f.web.api("DELETE", &path, json!({}), S::OK).await;

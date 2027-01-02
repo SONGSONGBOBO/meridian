@@ -1,6 +1,6 @@
 import type { KeyboardEvent, RefObject } from 'react';
 import { Link } from 'react-router-dom';
-import { FolderOpen, LoaderCircle, Play, Search, Settings2, X } from 'lucide-react';
+import { Clapperboard, FolderOpen, LoaderCircle, Play, Search, Settings2, X } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import type { VideoShelfTab } from './VideoShelfUtils.ts';
@@ -28,6 +28,7 @@ interface VideoShelfToolbarProps {
   onPickLocalVideos: () => void;
   onLocalFilesSelected: (files: File[]) => void;
   showSourceSettings: boolean;
+  showOnline?: boolean;
   searchPlaceholder?: string;
 }
 
@@ -44,6 +45,7 @@ export function VideoShelfToolbar({
   onPickLocalVideos,
   onLocalFilesSelected,
   showSourceSettings,
+  showOnline,
   searchPlaceholder = '搜索标题或路径',
 }: VideoShelfToolbarProps) {
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -144,6 +146,9 @@ export function VideoShelfToolbar({
       </header>
 
       <nav className="video-shelf-tabs" aria-label="视频导航">
+        {showOnline && <Link to="/videos/online" className="video-shelf-tab inline-flex items-center gap-1.5" aria-label="在线影视">
+          <Clapperboard size={15} aria-hidden />在线影视
+        </Link>}
         {TABS.map((item) => (
           <button
             key={item.id}

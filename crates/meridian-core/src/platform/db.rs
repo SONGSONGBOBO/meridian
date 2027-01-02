@@ -380,6 +380,17 @@ async fn migrate(pool: &SqlitePool, config: &CoreConfig) -> Result<(), sqlx::Err
         sqlx::query(statement).execute(pool).await?;
     }
     migrate_file_scope(pool, config).await?;
+    // Recording recovery starts as soon as a router is built. Its initial
+    // catalogue read must not perform DDL during another module's first write.
+    #[cfg(feature = "videos")]
+    {
+        sqlx::query("CREATE TABLE IF NOT EXISTS live_tv (root_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL)").execute(pool).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS live_guide (root_id TEXT NOT NULL, source TEXT NOT NULL, tvg TEXT NOT NULL, programs TEXT NOT NULL, PRIMARY KEY(root_id,source,tvg))").execute(pool).await?;
+    }
+    #[cfg(feature = "music")]
+    sqlx::raw_sql(include_str!("../modules/music/schema.sql"))
+        .execute(pool)
+        .await?;
     #[cfg(feature = "books")]
     sqlx::raw_sql(include_str!("../modules/books/schema.sql"))
         .execute(pool)

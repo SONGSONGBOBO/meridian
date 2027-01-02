@@ -1,0 +1,123 @@
+.ps-area {
+  display: grid;
+  gap: 16px;
+  container-type: inline-size;
+  min-width: 0;
+  font-size: 13px;
+}
+.ps-area .ps-row,
+.ps-area .ps-foot,
+.ps-area .ps-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ps-area .ps-row {
+  padding: 12px 18px;
+}
+.ps-area .ps-current {
+  padding-block: 18px;
+  flex-wrap: wrap;
+}
+.ps-area .ps-copy {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ps-area .ps-current .ps-copy {
+  flex-basis: 180px;
+}
+.ps-area .ps-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ps-area .ps-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  flex: none;
+}
+.ps-area .ps-current .ps-avatar {
+  height: 44px;
+  width: 44px;
+  font-size: 19px;
+}
+.ps-area :is(h2, h3, strong) {
+  font-weight: 600;
+}
+.ps-area h2 {
+  font-size: 15px;
+}
+.ps-area h2 small {
+  display: inline-block;
+  margin-inline-start: 10px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.ps-area p {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.ps-area .ps-copy p {
+  margin-top: 2px;
+}
+.ps-area .ps-line {
+  padding-block: 10px;
+}
+.ps-area .ps-line + .ps-line,
+.ps-area .ps-foot {
+  border-top: 1px solid var(--border);
+}
+.ps-area .ps-subheading,
+.ps-area .ps-heading {
+  border-bottom: 1px solid var(--border);
+}
+.ps-area .ps-subheading {
+  padding: 10px 18px;
+  background: var(--muted);
+}
+.ps-area .ps-foot {
+  padding: 10px 18px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ps-area .ps-foot p {
+  flex: 1 1 260px;
+}
+.ps-area .ps-empty {
+  padding: 18px;
+  font-size: 13px;
+}
+.ps-area .ps-alert {
+  padding: 10px 18px;
+  color: var(--foreground);
+  background: var(--warning-soft);
+}
+.ps-area .ps-alert[role='alert'] {
+  background: var(--danger-soft);
+}
+@container (max-width: 560px) {
+  .ps-area .ps-actions {
+    flex-basis: 100%;
+  }
+  .ps-area .ps-row,
+  .ps-area .ps-subheading,
+  .ps-area .ps-foot {
+    padding-inline: 12px;
+  }
+  .ps-area .ps-row {
+    gap: 8px;
+  }
+  .ps-area .ps-current .ps-avatar {
+    height: 36px;
+    width: 36px;
+    font-size: 16px;
+  }
+}

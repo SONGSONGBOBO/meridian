@@ -122,11 +122,16 @@ internal fun Iterable<LiveChannel>.neighborOf(key: String, step: Int): LiveChann
 @Composable
 internal fun LiveScreen(vm: TvModel, loader: ImageLoader?) {
     val library = vm.live
-    val session = vm.session
-    DisposableEffect(library, session) {
-        library.attach(session, vm.temporary)
+    val visit = vm.visit as? SharedVisit.Live
+    val session = visit?.session ?: vm.session
+    var attached by remember(visit) { mutableStateOf(visit == null) }
+    DisposableEffect(library, session, visit) {
+        library.attach(session, vm.temporary, visit)
+        attached = true
         onDispose { library.detach() }
     }
+    // Never render or focus the previous library while applying a restricted catalogue.
+    if (!attached) return
     var page by remember { mutableStateOf(LivePage.GUIDE) }
     var filter by remember { mutableStateOf(LiveFilter.ALL) }
     var group by remember { mutableStateOf("") }
@@ -279,8 +284,10 @@ internal fun LiveScreen(vm: TvModel, loader: ImageLoader?) {
                             if (!library.busy) library.sync()
                         }
                     if (page == LivePage.GUIDE) {
-                        if (library.host != null) Action("录像") { page = LivePage.RECORDINGS }
-                        Action("频道来源") { page = LivePage.SOURCES }
+                        if (visit == null) {
+                            if (library.host != null) Action("录像") { page = LivePage.RECORDINGS }
+                            Action("频道来源") { page = LivePage.SOURCES }
+                        }
                     }
                     Action(if (page == LivePage.GUIDE) "退出直播" else "返回", onClick = ::goBack)
                 }
@@ -301,7 +308,9 @@ internal fun LiveScreen(vm: TvModel, loader: ImageLoader?) {
                     when (page) {
                         LivePage.GUIDE ->
                             if (channels.isEmpty()) {
-                                LiveEmpty { page = LivePage.ADD }
+                                if (visit != null)
+                                    Action("返回共享组", initial = true) { vm.closeLive() }
+                                else LiveEmpty { page = LivePage.ADD }
                             } else
                                 LiveGuide(
                                     library,

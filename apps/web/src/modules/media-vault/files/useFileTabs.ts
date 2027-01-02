@@ -40,14 +40,17 @@ function fromRoute(tabs: FileTabs | null, input: URLSearchParams, id?: number) {
 }
 
 export function useFileTabs(system: SystemInfo) {
-  const scope = system.workspaceId + (system.localAccess ? ':local' : ':remote');
+  const scope = system.workspaceId + (system.directoryOnly
+    ? ':directories:' + system.remoteRoots.map(root => root.id).join(',')
+    : system.localAccess ? ':local' : ':remote');
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const routeId = location.state?.fileTabId as number | undefined;
-  const [frame, setFrame] = useState(() => ({
-    key: location.key,
-    tabs: fromRoute(readSession(scope), params, routeId),
-  }));
+  const [frame, setFrame] = useState(() => {
+    const initial = new URLSearchParams(params);
+    if (system.directoryOnly && !initial.has('path') && !initial.has('preview')) initial.set('path', '');
+    return { key: location.key, tabs: fromRoute(readSession(scope), initial, routeId) };
+  });
   // Apply browser navigation before deriving the active query, so no request
   // runs against the previous tab's path with the new tab's filters.
   const tabs = frame.key === location.key ? frame.tabs : fromRoute(frame.tabs, params, routeId);

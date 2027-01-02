@@ -1,0 +1,77 @@
+[
+  {
+    "when": "2027-01-02T08:15:21.270Z",
+    "id": "cms-a",
+    "scope": "catalogue-only",
+    "results": [
+      {
+        "kind": "cms",
+        "directory": true,
+        "confirmationCount": 6,
+        "extraHosts": 2,
+        "matched": 1,
+        "shown": 1,
+        "unmatched": false,
+        "skipped": 0,
+        "episodeCount": 1,
+        "episodeCandidates": 1
+      },
+      {
+        "kind": "xml",
+        "directory": true,
+        "confirmationCount": 8,
+        "extraHosts": 2,
+        "matched": 1,
+        "shown": 1,
+        "unmatched": false,
+        "skipped": 0,
+        "episodeCount": 1,
+        "episodeCandidates": 1
+      }
+    ]
+  },
+  {
+    "when": "2027-01-02T08:12:38.080Z",
+    "id": "cms-b",
+    "scope": "catalogue-only",
+    "results": [
+      {
+        "kind": "cms",
+        "directory": true,
+        "confirmationCount": 3,
+        "matched": 0,
+        "shown": 0,
+        "unmatched": true,
+        "skipped": 0
+      },
+      {
+        "kind": "xml",
+        "directory": true,
+        "confirmationCount": 3,
+        "matched": 0,
+        "shown": 0,
+        "unmatched": true,
+        "skipped": 0
+      }
+    ]
+  },
+  {
+    "when": "2027-01-02T08:13:12.119Z",
+    "id": "cms-c",
+    "scope": "catalogue-only",
+    "results": [
+      {
+        "kind": "cms",
+        "directory": true,
+        "confirmationCount": 3,
+        "error": "400 bad_request 接口没有返回标准 CMS 数据"
+      },
+      {
+        "kind": "xml",
+        "directory": true,
+        "confirmationCount": 3,
+        "error": "400 bad_request 无法读取 CMS XML，请检查列表结构、编码和实体"
+      }
+    ]
+  }
+]

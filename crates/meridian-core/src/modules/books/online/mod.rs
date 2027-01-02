@@ -1,6 +1,18 @@
 //! Workspace-owned source registry, chapter cache and background transfers.
+mod browse;
+pub mod catalog;
+mod editions;
+mod matching;
+pub use matching::ReadingVersion;
+mod origin;
+pub use origin::{ArticleRequest, PublicArticle, SiteCatalog, SiteLayout, SitePage};
 mod follow;
+pub use browse::{BrowseFeed, Health, SourceMenu};
+pub use editions::{Edition, TransferPlan};
+mod recovery;
 mod shelf;
+mod sync;
+pub use sync::{validate_sync_book_rule, SyncBookSource};
 #[cfg(test)]
 mod tests;
 mod transfer;
@@ -8,8 +20,8 @@ pub use shelf::Preview;
 
 use super::Result;
 use crate::{models::now_ms, AppService, CoreError};
+pub use meridian_book_source::{Capabilities, Channel, Detail, Entry, Feed, Link, IMPORT_LIMIT};
 use meridian_book_source::{Definition, Http, Summary};
-pub use meridian_book_source::{Detail, Entry, Link, IMPORT_LIMIT};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -31,12 +43,19 @@ struct ImportPreview {
 pub(crate) struct Runtime {
     http: OnceLock<std::result::Result<Http, String>>,
     hot: Mutex<VecDeque<Compiled>>,
+    browse: browse::Browse,
+    catalogs: origin::Catalogs,
+    compiling: Vec<Mutex<()>>,
     chapters: Vec<Mutex<()>>,
     downloads: Semaphore,
+    pub(super) device: Semaphore,
+    pub(super) export: Semaphore,
     jobs: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     imports: Arc<Semaphore>,
     prepared: Arc<Mutex<Option<ImportPreview>>>,
     compatibility: tokio::sync::OnceCell<()>,
+    sync_checks: Mutex<sync::Checks>,
+    index: Mutex<()>,
     previews: Mutex<VecDeque<shelf::Pending>>,
 }
 impl Default for Runtime {
@@ -44,12 +63,19 @@ impl Default for Runtime {
         Self {
             http: OnceLock::new(),
             hot: Mutex::default(),
+            browse: Default::default(),
+            catalogs: Default::default(),
+            compiling: (0..16).map(|_| Mutex::new(())).collect(),
             chapters: (0..128).map(|_| Mutex::new(())).collect(),
             downloads: Semaphore::new(2),
+            device: Semaphore::new(2),
+            export: Semaphore::new(2),
             jobs: Default::default(),
             imports: Arc::new(Semaphore::new(2)),
             prepared: Default::default(),
             compatibility: Default::default(),
+            sync_checks: Default::default(),
+            index: Mutex::default(),
             previews: Mutex::default(),
         }
     }
@@ -60,6 +86,18 @@ impl Default for Runtime {
 pub struct State {
     pub url: String,
     pub source: String,
+    pub source_id: String,
+    pub download_allowed: bool,
+    pub export_txt: bool,
+    pub export_epub: bool,
+    pub device_copy: bool,
+    pub source_revision: i64,
+    pub download_status: Option<String>,
+    pub retry_at: Option<i64>,
+    pub locked: i64,
+    pub auto_download: bool,
+    pub first_ordinal: Option<i64>,
+    pub last_ordinal: Option<i64>,
     pub enabled: bool,
     pub cached: i64,
     pub saved: i64,
@@ -76,6 +114,18 @@ impl State {
         Some(Self {
             url: row.get::<Option<String>, _>("online_url")?,
             source: row.get("source_name"),
+            source_id: row.get("source_id"),
+            auto_download: row.get("auto_download"),
+            download_allowed: row.get("download_allowed"),
+            export_txt: row.get("export_txt"),
+            export_epub: row.get("export_epub"),
+            device_copy: row.get("device_copy"),
+            source_revision: row.get("source_revision"),
+            download_status: row.get("download_status"),
+            retry_at: row.get("retry_at"),
+            locked: row.get("locked"),
+            first_ordinal: row.get("first_ordinal"),
+            last_ordinal: row.get("last_ordinal"),
             following: row.get("following"),
             additions: row.get("additions"),
             follow_error: row.get("follow_error"),
@@ -98,6 +148,8 @@ pub struct SourceRow {
     pub summary: Summary,
     pub enabled: bool,
     pub revision: i64,
+    pub priority: i64,
+    pub errors: i64,
     pub can_revert: bool,
     pub books: i64,
 }
@@ -129,29 +181,60 @@ impl AppService {
     }
 
     pub async fn book_sources(&self, admin: bool) -> Result<Vec<SourceRow>> {
-        if admin {
-            self.inner
-                .book_sources
-                .compatibility
-                .get_or_try_init(|| self.recheck_sources())
-                .await?;
-        }
-        Ok(sqlx::query("SELECT s.id,s.address,s.name,s.category,s.kind,s.issue,s.enabled,s.searchable,s.revision,
+        self.ensure_source_profiles().await?;
+        let rows=sqlx::query("SELECT s.id,s.address,s.name,s.category,s.kind,s.issue,s.enabled,s.searchable,s.revision,
+            p.features,p.private,p.priority,coalesce(h.failures,0) AS errors,
             s.previous_json IS NOT NULL AS reversible,
             (SELECT COUNT(*) FROM online_books o WHERE o.root_id=s.root_id AND o.source_id=s.id) AS n
-            FROM book_sources s WHERE root_id=(SELECT id FROM active_root) AND (? OR enabled=1) ORDER BY enabled DESC,name,id")
-            .bind(admin).map(|r:SqliteRow|SourceRow{id:r.get("id"),summary:Summary{
-                name:r.get("name"),group:r.get("category"),address:if admin {r.get("address")}else{String::new()},
-                kind:r.get("kind"),issue:r.get("issue"),searchable:r.get("searchable")
-            },enabled:r.get("enabled"),revision:r.get("revision"),can_revert:admin && r.get("reversible"),books:r.get("n")}).fetch_all(self.pool()).await?)
+            FROM book_sources s JOIN book_source_profiles p ON p.source_id=s.id AND p.revision=s.revision
+            LEFT JOIN book_source_health h ON h.source_id=s.id AND h.action='search'
+            WHERE s.root_id=(SELECT id FROM active_root) AND (? OR (s.enabled=1 AND p.private=0))
+            ORDER BY s.enabled DESC,p.priority DESC,s.name,s.id").bind(admin).fetch_all(self.pool()).await?;
+        rows.into_iter()
+            .map(|r| {
+                let mut capabilities: Capabilities = serde_json::from_str(r.get("features"))?;
+                // An older/inconsistent feature snapshot must not override the
+                // access flag checked by check_book_source_access.
+                capabilities.private |= r.get::<bool, _>("private");
+                Ok(SourceRow {
+                    id: r.get("id"),
+                    summary: Summary {
+                        name: r.get("name"),
+                        group: r.get("category"),
+                        address: if admin {
+                            r.get("address")
+                        } else {
+                            String::new()
+                        },
+                        kind: r.get("kind"),
+                        issue: r.get("issue"),
+                        searchable: r.get("searchable"),
+                        capabilities,
+                    },
+                    priority: r.get("priority"),
+                    errors: r.get("errors"),
+                    enabled: r.get("enabled"),
+                    revision: r.get("revision"),
+                    can_revert: admin && r.get("reversible"),
+                    books: r.get("n"),
+                })
+            })
+            .collect()
+    }
+    pub(super) async fn ensure_source_profiles(&self) -> Result<()> {
+        self.inner
+            .book_sources
+            .compatibility
+            .get_or_try_init(|| self.recheck_sources())
+            .await?;
+        Ok(())
     }
 
-    // Recheck rejected rules once per workspace/compiler upgrade, on the
-    // first local visit. Compile outside write transactions. A concurrent
-    // edit always wins and newly supported sources remain disabled.
+    // One bounded backfill per root. Never hold a write transaction while
+    // compiling rules. Concurrent edits win and rejected rows stay disabled.
     async fn recheck_sources(&self) -> Result<()> {
         let key: String =
-            sqlx::query_scalar("SELECT 'book_source_rules_v2:' || id FROM active_root")
+            sqlx::query_scalar("SELECT 'book_source_rules_v5:' || id FROM active_root")
                 .fetch_one(self.pool())
                 .await?;
         if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key=?)")
@@ -161,10 +244,11 @@ impl AppService {
         {
             return Ok(());
         }
+        sqlx::query("INSERT OR IGNORE INTO book_work_keys(book_id,root_id) SELECT id,root_id FROM books WHERE root_id=(SELECT id FROM active_root)").execute(self.pool()).await?;
         let mut cursor = String::new();
         loop {
             let batch:Vec<(String,i64,String)>=sqlx::query_as("SELECT id,revision,raw_json FROM book_sources
-                WHERE root_id=(SELECT id FROM active_root) AND issue IS NOT NULL AND id>? ORDER BY id LIMIT 32")
+                WHERE root_id=(SELECT id FROM active_root) AND id>? AND (issue IS NOT NULL OR NOT EXISTS (SELECT 1 FROM book_source_profiles p WHERE p.source_id=book_sources.id AND p.revision=book_sources.revision AND json_type(p.features,'$.publicArticle') IS NOT NULL AND json_type(p.features,'$.articleTxt') IS NOT NULL)) ORDER BY id LIMIT 32")
                 .bind(&cursor).fetch_all(self.pool()).await?;
             let Some(last) = batch.last() else { break };
             cursor.clone_from(&last.0);
@@ -172,20 +256,22 @@ impl AppService {
                 batch
                     .into_iter()
                     .map(|(id, rev, json)| {
-                        let message = match serde_json::from_str(&json) {
-                            Ok(raw) => meridian_book_source::inspect(&raw).issue,
-                            Err(_) => Some("已存书源 JSON 无效".into()),
-                        };
-                        (id, rev, message)
+                        let summary = meridian_book_source::inspect(
+                            &serde_json::from_str(&json).unwrap_or(Value::Null),
+                        );
+                        (id, rev, summary)
                     })
                     .collect::<Vec<_>>()
             })
             .await
             .map_err(|_| issue("检查已存书源失败"))?;
             let mut tx = self.pool().begin().await?;
-            for (id, revision, message) in checked {
-                sqlx::query("UPDATE book_sources SET issue=?,enabled=0 WHERE id=? AND root_id=(SELECT id FROM active_root) AND revision=? AND issue IS NOT NULL AND issue IS NOT ?")
-                    .bind(&message).bind(id).bind(revision).bind(&message).execute(&mut *tx).await?;
+            for (id, revision, summary) in checked {
+                sqlx::query("UPDATE book_sources SET issue=?,searchable=?,enabled=CASE WHEN issue IS NULL AND ? IS NULL THEN enabled ELSE 0 END
+                    WHERE id=? AND root_id=(SELECT id FROM active_root) AND revision=?")
+                    .bind(&summary.issue).bind(summary.searchable).bind(&summary.issue).bind(&id).bind(revision)
+                    .execute(&mut *tx).await?;
+                Self::write_profile(&mut tx, &id, revision, &summary.capabilities).await?;
             }
             tx.commit().await?;
         }
@@ -193,6 +279,19 @@ impl AppService {
             .bind(key)
             .execute(self.pool())
             .await?;
+        Ok(())
+    }
+
+    async fn write_profile(
+        tx: &mut sqlx::SqliteConnection,
+        id: &str,
+        rev: i64,
+        caps: &Capabilities,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO book_source_profiles(source_id,revision,features,private)
+            SELECT id,revision,?,? FROM book_sources WHERE id=? AND revision=? AND root_id=(SELECT id FROM active_root)
+            ON CONFLICT(source_id) DO UPDATE SET revision=excluded.revision,features=excluded.features,private=excluded.private")
+            .bind(serde_json::to_string(caps)?).bind(caps.private).bind(id).bind(rev).execute(tx).await?;
         Ok(())
     }
 
@@ -269,6 +368,7 @@ impl AppService {
                         address: String::new(),
                         issue: Some("单条配置超过 256 KiB，已跳过".into()),
                         searchable: false,
+                        capabilities: Default::default(),
                     };
                     out.push((summary, None));
                 } else {
@@ -345,15 +445,39 @@ impl AppService {
             } else if compatible_only && row.issue.is_some() {
                 report.skipped += 1;
             } else if let Some(t) = &mut tx {
-                let changed=sqlx::query("INSERT INTO book_sources(id,root_id,address,name,category,kind,searchable,issue,raw_json,updated_at)
-                    VALUES(?,(SELECT id FROM active_root),?,?,?,?,?,?,?,?)
-                    ON CONFLICT(root_id,address) DO UPDATE SET name=excluded.name,category=excluded.category,kind=excluded.kind,
-                    searchable=excluded.searchable,issue=excluded.issue,previous_json=book_sources.raw_json,raw_json=excluded.raw_json,
-                    revision=book_sources.revision+1,updated_at=excluded.updated_at,enabled=0
-                    WHERE book_sources.raw_json<>excluded.raw_json")
-                    .bind(Uuid::new_v4().to_string()).bind(&row.address).bind(&row.name).bind(&row.group).bind(row.kind)
-                    .bind(row.searchable).bind(&row.issue).bind(json.as_ref()).bind(now_ms()).execute(&mut **t).await?;
-                if changed.rows_affected() > 0 {
+                // BEGIN IMMEDIATE protects this lookup and both writes. An insert
+                // need not prepare the update triggers that invalidate the FTS
+                // index and old chapter jobs, and an unchanged rule is a no-op.
+                let previous: Option<(String, i64, bool)> = sqlx::query_as(
+                    "SELECT id,revision,raw_json=? FROM main.book_sources
+                     WHERE root_id=(SELECT id FROM active_root) AND address=?",
+                )
+                .bind(json.as_ref())
+                .bind(&row.address)
+                .fetch_optional(&mut **t)
+                .await?;
+                let changed = match previous {
+                    Some((_, _, true)) => None,
+                    Some((id, revision, false)) => {
+                        sqlx::query("UPDATE main.book_sources SET name=?,category=?,kind=?,searchable=?,issue=?,
+                            previous_json=raw_json,raw_json=?,revision=revision+1,updated_at=?,enabled=0
+                            WHERE id=? AND revision=? AND root_id=(SELECT id FROM active_root)")
+                            .bind(&row.name).bind(&row.group).bind(row.kind).bind(row.searchable)
+                            .bind(&row.issue).bind(json.as_ref()).bind(now_ms()).bind(&id).bind(revision)
+                            .execute(&mut **t).await?;
+                        Some((id, revision + 1))
+                    }
+                    None => {
+                        let id = Uuid::new_v4().to_string();
+                        sqlx::query("INSERT INTO main.book_sources(id,root_id,address,name,category,kind,searchable,issue,raw_json,updated_at)
+                            VALUES(?,(SELECT id FROM active_root),?,?,?,?,?,?,?,?)")
+                            .bind(&id).bind(&row.address).bind(&row.name).bind(&row.group).bind(row.kind)
+                            .bind(row.searchable).bind(&row.issue).bind(json.as_ref()).bind(now_ms()).execute(&mut **t).await?;
+                        Some((id, 1))
+                    }
+                };
+                if let Some((id, revision)) = changed {
+                    Self::write_profile(t, &id, revision, &row.capabilities).await?;
                     report.saved += 1;
                 } else {
                     report.unchanged += 1;
@@ -374,12 +498,7 @@ impl AppService {
         if result.rows_affected() == 0 {
             return Err(CoreError::conflict("书源已更新或规则不支持，请刷新后检查"));
         }
-        self.inner
-            .book_sources
-            .hot
-            .lock()
-            .await
-            .retain(|(key, _, _)| key != id);
+        self.discard_source_runtime(id).await;
         self.publish("book-sources");
         Ok(())
     }
@@ -396,17 +515,24 @@ impl AppService {
         {
             return Err(CoreError::conflict("书源不存在或仍有关联书籍，可先停用"));
         }
+        self.discard_source_runtime(id).await;
+        self.publish("book-sources");
+        Ok(())
+    }
+
+    async fn discard_source_runtime(&self, id: &str) {
+        self.inner.book_sources.catalogs.discard(id).await;
         self.inner
             .book_sources
             .hot
             .lock()
             .await
             .retain(|(key, _, _)| key != id);
-        self.publish("book-sources");
-        Ok(())
     }
 
     async fn engine(&self, id: &str) -> Result<(i64, Arc<Definition>)> {
+        let slots = &self.inner.book_sources.compiling;
+        let _guard = slots[browse::stripe(id, slots.len())].lock().await;
         let revision:i64=sqlx::query_scalar("SELECT revision FROM book_sources WHERE id=? AND enabled=1 AND root_id=(SELECT id FROM active_root)")
             .bind(id).fetch_optional(self.pool()).await?.ok_or_else(absent)?;
         let mut cache = self.inner.book_sources.hot.lock().await;
@@ -428,16 +554,5 @@ impl AppService {
         cache.push_front((id.into(), revision, engine.clone()));
         cache.truncate(12);
         Ok((revision, engine))
-    }
-
-    pub async fn source_search(&self, id: &str, q: &str, page: u32) -> Result<Vec<Entry>> {
-        let (_, engine) = self.engine(id).await?;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(25),
-            engine.search(self.book_http()?, q.trim(), page),
-        )
-        .await
-        .map_err(|_| issue("搜索超时"))?
-        .map_err(issue)
     }
 }

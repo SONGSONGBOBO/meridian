@@ -47,7 +47,7 @@ struct LiveTVView: View {
                     } else {
                         channels
                     }
-                } else if !directory.loading {
+                } else if !directory.loading && directory.connection?.shared == nil {
                     empty
                 }
             }
@@ -100,7 +100,34 @@ struct LiveTVView: View {
 
     private func present(_ target: LiveTarget) { presentation = LivePresentation(target: target) }
 
+    init(sharedDirectory: LiveDirectory, back: @escaping () -> Void) {
+        self.directory = sharedDirectory
+        self.close = back
+    }
+
     @ViewBuilder private var toolbar: some View {
+        if let source = directory.connection?.shared {
+            HStack(spacing: television ? 30 : 12) {
+                Button { close?() } label: { Label("返回主机", systemImage: "chevron.backward") }
+                    .accessibilityIdentifier("sync.home")
+                Spacer()
+                Button { directory.refresh() } label: { Label("刷新", systemImage: "arrow.clockwise") }
+                    .disabled(directory.loading)
+            }
+            Text(source.title).font(.title2.bold())
+            Label(source.owner, systemImage: "desktopcomputer").foregroundStyle(.secondary)
+            if source.guide {
+                Text("点频道旁的日历查看主机为该频道匹配的节目单。").foregroundStyle(.secondary)
+            } else if source.sourceID == nil {
+                Text("该来源未提供频道筛选标识，以下是该主机已授权的频道。").foregroundStyle(.secondary)
+            }
+        } else {
+            regularToolbar
+            if let connection = directory.connection { SyncEntry(connection: connection) }
+        }
+    }
+
+    @ViewBuilder private var regularToolbar: some View {
         if let close {
             Button(action: close) { Label("返回连接", systemImage: "chevron.backward") }
                 .frame(minHeight: 44)
@@ -263,7 +290,7 @@ private struct LiveChannelRow: View {
     @State private var logo: CGImage?
 
     var body: some View {
-        let favorite = directory.favorite(channel)
+        let favorite = directory.displayedFavorite(channel)
         HStack(spacing: television ? 32 : 8) {
             Button(action: play) {
                 HStack(spacing: television ? 26 : 10) {

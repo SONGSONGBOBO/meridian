@@ -2,7 +2,7 @@
 //! transaction. Failed refreshes keep the last usable channel list or guide.
 use super::{
     bad,
-    catalog::{self, admin, Book, GuideChange, Line, Settings, Source},
+    catalog::{self, admin, station_key, Book, GuideChange, Line, Settings, Source},
     id, network, now,
     playlist::{self, Entry},
     Live, Result,
@@ -46,6 +46,23 @@ fn check_text(s: &str, max: usize, allow_empty: bool) -> Result<()> {
     Ok(())
 }
 impl Options {
+    pub(super) fn definition(
+        source: Source,
+        name: String,
+        kind: String,
+        url: String,
+        refresh_hours: u32,
+    ) -> Result<Source> {
+        Self {
+            name: Some(name),
+            kind: Some(kind),
+            url: Some(url),
+            refresh_hours: Some(refresh_hours),
+            ..Self::default()
+        }
+        .apply(source)
+    }
+
     fn apply(self, mut s: Source) -> Result<Source> {
         if let Some(kind) = self.kind {
             if !s.kind.is_empty() && s.kind != kind {
@@ -140,11 +157,11 @@ impl Options {
         Ok(s)
     }
 }
-enum Payload {
+pub(super) enum Payload {
     Lines(Vec<(Entry, String)>),
     Guide(Vec<playlist::Programme>),
 }
-fn validate_lines(
+pub(super) fn validate_lines(
     entries: Vec<Entry>,
     s: &Source,
     downloaded: Option<&Url>,
@@ -196,7 +213,7 @@ fn checked_logo(value: &str, s: &Source, downloaded: Option<&Url>) -> Result<Str
     Ok(u.to_string())
 }
 impl Live {
-    async fn payload(&self, s: &Source, text: Option<String>) -> Result<Payload> {
+    pub(super) async fn payload(&self, s: &Source, text: Option<String>) -> Result<Payload> {
         let (base, bytes) = if s.url.is_empty() {
             let bytes = text
                 .filter(|t| !t.trim().is_empty())
@@ -254,6 +271,23 @@ impl Live {
         old: Option<String>,
         payload: Option<Payload>,
     ) -> Result<Value> {
+        if payload.is_some() {
+            // An explicit file replacement or upstream refresh supersedes
+            // local station edits, as in the host's channel editor.
+            source.edited_stations.clear();
+        }
+        self.store_source(source, old, payload, |_, s| {
+            Ok(json!({"id":s.id,"count":s.count}))
+        })
+        .await
+    }
+    pub(super) async fn store_source<T>(
+        &self,
+        mut source: Source,
+        old: Option<String>,
+        payload: Option<Payload>,
+        finish: impl FnOnce(&Book, &Source) -> Result<T>,
+    ) -> Result<T> {
         let (guide, lines) = match payload {
             Some(Payload::Guide(programmes)) => {
                 source.count = programmes.len();
@@ -281,6 +315,9 @@ impl Live {
                 }
                 *current = source;
             } else {
+                if book.sources.iter().any(|s| s.id == sid) {
+                    return Err(CoreError::conflict("来源编号已存在"));
+                }
                 if book.sources.len() >= 128 {
                     return Err(bad("最多可配置 128 个直播来源"));
                 }
@@ -289,7 +326,7 @@ impl Live {
             if let Some(entries) = lines {
                 book.replace_lines(&sid, entries)?;
             }
-            Ok(json!({"id":sid,"count":book.source(&sid)?.count}))
+            finish(book, book.source(&sid)?)
         })
         .await
     }
@@ -470,7 +507,11 @@ fn update_channel(b: &mut Book, cid: &str, edit: ChannelEdit) -> Result<()> {
     let old = b.channel(cid)?;
     let mut lines = Vec::new();
     let mut seen = HashSet::new();
-    let mut changed: HashSet<_> = old.lines.iter().map(|l| l.source_id.clone()).collect();
+    let mut changed: HashSet<_> = old
+        .lines
+        .iter()
+        .map(|l| (l.source_id.clone(), station_key(&l.entry)))
+        .collect();
     for l in edit.lines {
         let s = b.source(&l.source_id)?;
         if s.kind == "guide" {
@@ -510,7 +551,7 @@ fn update_channel(b: &mut Book, cid: &str, edit: ChannelEdit) -> Result<()> {
             url,
             catchup,
         };
-        changed.insert(s.id.clone());
+        changed.insert((s.id.clone(), station_key(&entry)));
         lines.push(Line {
             id: lid,
             source_id: s.id.clone(),
@@ -523,13 +564,19 @@ fn update_channel(b: &mut Book, cid: &str, edit: ChannelEdit) -> Result<()> {
         .find(|c| c.id == cid)
         .ok_or_else(catalog::missing)?
         .lines = lines;
-    for s in &mut b.sources {
-        if changed.contains(&s.id) {
-            s.version = id()
-        }
-    }
+    mark_edits(b, changed);
     b.recount();
     Ok(())
+}
+fn mark_edits(book: &mut Book, changed: HashSet<(String, String)>) {
+    for (sid, key) in changed {
+        if let Some(source) = book.sources.iter_mut().find(|s| s.id == sid) {
+            if source.kind == "subscription" {
+                source.edited_stations.insert(key);
+            }
+            source.version = id();
+        }
+    }
 }
 pub(super) async fn channel(
     Extension(live): Extension<Arc<Live>>,
@@ -552,14 +599,10 @@ pub(super) async fn delete_channel(
             .channel(&cid)?
             .lines
             .iter()
-            .map(|l| l.source_id.clone())
+            .map(|l| (l.source_id.clone(), station_key(&l.entry)))
             .collect();
         b.channels.retain(|c| c.id != cid);
-        for s in &mut b.sources {
-            if changed.contains(&s.id) {
-                s.version = id()
-            }
-        }
+        mark_edits(b, changed);
         b.recount();
         Ok(())
     })

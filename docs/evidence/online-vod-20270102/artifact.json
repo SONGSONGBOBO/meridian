@@ -1,0 +1,18 @@
+{
+  "file": "Meridian-Online-20270102-windows-x64.zip",
+  "bytes": 11563100,
+  "sha256": "e6b72a3e90b8f9136b93b09520b3893e90909653183baa269ed66538da5f7b0d",
+  "signed": false,
+  "features": [
+    "files",
+    "videos"
+  ],
+  "appId": "com.meridian.vodtest",
+  "extractedSha256": {
+    "meridian-desktop.exe": "3a735d6150ecc0bf48c617066bc173b67f6087bd5dc5ceb602a32f13550ba2fa",
+    "打开在线影视.cmd": "67f3c40f7402760278619da7e76cef08ebe5358d548416313634818b8ce10945",
+    "README.md": "559b27361e422707673f28981c72d86f5bc7d223b243ec14b1a1f66834fb3de7",
+    "examples/online-vod-sources.json": "02456780ec24b0954a0e6859af83569e70d1afdeb48af09d3c6482564f71a4ee"
+  },
+  "serverTestBinarySha256": "e32633f8ae479ca62f80599443aacb26fa988b70fa3c49124e708757cf20db40"
+}

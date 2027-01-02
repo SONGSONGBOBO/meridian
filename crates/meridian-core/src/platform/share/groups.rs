@@ -4,9 +4,14 @@ use super::{
     clean_name, constant_time_eq, new_token, now_ms, Connection, DevicePermissions, Millis,
     ShareDeviceStore,
 };
+use super::{DeviceAccess, ShareDevice};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::Ipv4Addr, sync::MutexGuard};
 use uuid::Uuid;
+mod directories;
+mod sync;
+pub use directories::DirectoryGroup;
+pub use sync::SyncPeer;
 
 fn id() -> String {
     Uuid::new_v4().simple().to_string()
@@ -51,6 +56,12 @@ pub fn lan_origin(text: &str) -> Result<String, String> {
 struct Topology {
     owned: Vec<Owned>,
     joined: Vec<Link>,
+    // Local only. Rejoining must not restore sync access even if a remote
+    // enrollment reply repeats exactly the old id, origin and LAN key.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    join_epochs: HashMap<String, String>,
+    #[serde(default)]
+    directories: Vec<DirectoryGroup>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Owned {
@@ -127,10 +138,17 @@ impl Vault {
             .find(|g| g.id == id)
             .ok_or_else(|| "共享组不存在".into())
     }
-    fn save(&mut self, store: &ShareDeviceStore, next: Topology) -> Result<(), String> {
+    fn persist(conn: &Connection, next: &Topology) -> Result<(), String> {
         let data = serde_json::to_string(&next).map_err(|_| "无法保存共享组")?;
-        store.with_connection(|conn|conn.execute("INSERT INTO share_group_state(id,body) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",[data])
-            .map(|_|()).map_err(|_|"无法保存共享组，请稍后重试".to_string()))?;
+        conn.execute(
+            "INSERT INTO share_group_state(id,body) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+            [data],
+        )
+        .map(|_| ())
+        .map_err(|_| "无法保存共享组，请稍后重试".to_string())
+    }
+    fn save(&mut self, store: &ShareDeviceStore, next: Topology) -> Result<(), String> {
+        store.with_connection(|conn| Self::persist(conn, &next))?;
         self.grants.retain(|_, lease| {
             lease.until > now_ms()
                 && next.owned.iter().any(|g| {
@@ -205,6 +223,63 @@ pub struct Enrollment {
 }
 
 impl ShareDeviceStore {
+    /// Approval only ever adds the new device to a group owned by this host.
+    /// Lock order matches save_group. Publish neither cache until both writes commit.
+    pub fn create_with_access(
+        &self,
+        name: Option<&str>,
+        permissions: DevicePermissions,
+        group_id: Option<&str>,
+    ) -> Result<super::ShareDevice, String> {
+        self.create_with_policy(name, permissions, group_id, DeviceAccess::Shared)
+    }
+
+    pub fn create_with_policy(
+        &self,
+        name: Option<&str>,
+        permissions: DevicePermissions,
+        group_id: Option<&str>,
+        access: DeviceAccess,
+    ) -> Result<ShareDevice, String> {
+        if permissions.delete && !permissions.write {
+            return Err("允许删除前请先允许文件写入".into());
+        }
+        if group_id.is_some() && access.restricted() {
+            return Err("目录组设备只访问本机指定目录，不能同时加入服务器组".into());
+        }
+        let mut vault = (group_id.is_some() || access.restricted())
+            .then(|| self.vault())
+            .transpose()?;
+        if let Some(v) = vault.as_ref() {
+            v.state()?.validate_access(&access)?;
+        }
+        let mut devices = self.devices.write().map_err(|_| "设备列表不可用")?;
+        let mut device = Self::new_device(&devices, name, permissions);
+        device.access = access;
+        if let (Some(vault), Some(id)) = (vault.as_mut(), group_id) {
+            let mut next = vault.state()?.clone();
+            let group = next
+                .owned
+                .iter_mut()
+                .find(|g| g.id == id)
+                .ok_or("共享组已移除，请重新选择")?;
+            group.members.push(device.id.clone());
+            self.with_connection(|conn| {
+                let tx = conn
+                    .unchecked_transaction()
+                    .map_err(|_| "无法开始设备授权")?;
+                super::persist_device(&tx, &device)?;
+                Vault::persist(&tx, &next)?;
+                tx.commit().map_err(|_| "无法保存设备授权".to_string())
+            })?;
+            vault.topology = Ok(next);
+        } else {
+            self.with_connection(|conn| super::persist_device(conn, &device))?;
+        }
+        devices.push(device.clone());
+        Ok(device)
+    }
+
     fn vault(&self) -> Result<MutexGuard<'_, Vault>, String> {
         self.groups.lock().map_err(|_| "共享组暂不可用".into())
     }
@@ -386,6 +461,10 @@ impl ShareDeviceStore {
         state
             .joined
             .retain(|l| l.group_id != link.group_id || l.host_origin != link.host_origin);
+        state
+            .join_epochs
+            .retain(|id, _| state.joined.iter().any(|l| &l.id == id));
+        state.join_epochs.insert(link.id.clone(), id());
         state.joined.push(link);
         v.save(self, state)
     }
@@ -417,6 +496,7 @@ impl ShareDeviceStore {
                 .limits = limits;
         } else {
             state.joined.retain(|p| p.id != peer);
+            state.join_epochs.remove(peer);
         }
         v.save(self, state)
     }
@@ -454,7 +534,7 @@ impl ShareDeviceStore {
         let devices = self.devices.read().map_err(|_| "设备列表不可用")?;
         let device = devices
             .iter()
-            .find(|d| d.id == member)
+            .find(|d| d.id == member && !d.access.restricted())
             .ok_or("授权已撤销")?;
         let now = now_ms();
         v.grants.retain(|_, g| g.until > now);
@@ -478,9 +558,11 @@ impl ShareDeviceStore {
         let mut v = self.vault().ok()?;
         let grant = v.grants.get(token).filter(|g| g.until > now_ms())?;
         let devices = self.devices.read().ok()?;
-        let device = devices
-            .iter()
-            .find(|d| d.id == grant.member && constant_time_eq(&d.token, &grant.device_token))?;
+        let device = devices.iter().find(|d| {
+            d.id == grant.member
+                && !d.access.restricted()
+                && constant_time_eq(&d.token, &grant.device_token)
+        })?;
         let group = v.state().ok()?.owned.iter().find(|g| {
             g.members.contains(&device.id)
                 && g.peers
@@ -496,6 +578,33 @@ impl ShareDeviceStore {
         };
         v.contact.insert(peer, now_ms());
         Some(verified)
+    }
+
+    /// Resolve a delegation on its issuing host. The caller supplies the
+    /// authenticated sync peer, never an asserted device id or LAN secret.
+    pub fn sync_member(&self, group: &str, peer: &str, token: &str) -> Option<String> {
+        let (target, _) = token.strip_prefix("mg1.")?.split_once('.')?;
+        if target != peer {
+            return None;
+        }
+        let key = self
+            .vault()
+            .ok()?
+            .group(group)
+            .ok()?
+            .peers
+            .iter()
+            .find(|p| p.id == peer)?
+            .key
+            .clone();
+        let verified = self.verify_grant(token, &key)?;
+        if verified.group.id != group {
+            return None;
+        }
+        verified
+            .id
+            .strip_prefix(&format!("group-{peer}-"))
+            .map(str::to_owned)
     }
 }
 

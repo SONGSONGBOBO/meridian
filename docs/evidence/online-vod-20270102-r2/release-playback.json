@@ -1,0 +1,199 @@
+{
+  "when": "2027-01-02T09:03:55.933Z",
+  "passed": false,
+  "collections": [
+    {
+      "id": "shanghai",
+      "count": 3,
+      "checked": [],
+      "failures": [],
+      "ms": 3041
+    },
+    {
+      "id": "serial",
+      "count": 1,
+      "checked": [],
+      "failures": [],
+      "ms": 1802
+    },
+    {
+      "id": "animation",
+      "count": 17,
+      "checked": [],
+      "failures": [],
+      "ms": 6608
+    },
+    {
+      "id": "train",
+      "count": 2,
+      "checked": [],
+      "failures": [],
+      "ms": 3142
+    },
+    {
+      "id": "comedies",
+      "count": 15,
+      "checked": [],
+      "failures": [],
+      "ms": 4955
+    },
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [],
+      "failures": [],
+      "ms": 7854
+    }
+  ],
+  "playback": [
+    {
+      "source": "shanghai",
+      "title": "雪中孤雏",
+      "episode": 1,
+      "passed": true,
+      "startMs": 7892,
+      "engine": "WebM · AV1",
+      "points": [
+        {
+          "at": 1100.3517,
+          "frames": 159,
+          "width": 512,
+          "height": 384
+        }
+      ],
+      "finalEngine": "WebM · AV1",
+      "width": 512,
+      "height": 384,
+      "seconds": 4540.56,
+      "frames": 160,
+      "seekTime": 1100.3779
+    },
+    {
+      "source": "shanghai",
+      "title": "劳工之爱情",
+      "episode": 1,
+      "passed": true,
+      "startMs": 7592,
+      "engine": "WebM · VP9",
+      "points": [
+        {
+          "at": 351.343,
+          "frames": 98,
+          "width": 978,
+          "height": 720
+        }
+      ],
+      "finalEngine": "WebM · VP9",
+      "width": 978,
+      "height": 720,
+      "seconds": 1324.16,
+      "frames": 98,
+      "seekTime": 351.3479
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 1,
+      "passed": true,
+      "startMs": 4431,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 106.3458,
+          "frames": 72,
+          "width": 352,
+          "height": 272
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 272,
+      "seconds": 1863.762,
+      "frames": 72,
+      "seekTime": 106.352
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 10,
+      "passed": true,
+      "startMs": 5778,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1800.3492,
+          "frames": 162,
+          "width": 640,
+          "height": 360
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 640,
+      "height": 360,
+      "seconds": 3272.536,
+      "frames": 162,
+      "seekTime": 1800.3492
+    },
+    {
+      "source": "animation",
+      "title": "疯狂猫求爱记",
+      "episode": 1,
+      "passed": true,
+      "startMs": 15711,
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 70.353074,
+          "frames": 28,
+          "width": 1440,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "width": 1440,
+      "height": 1080,
+      "seconds": 146.96,
+      "frames": 28,
+      "seekTime": 70.362071
+    },
+    {
+      "source": "train",
+      "title": "火车大劫案",
+      "episode": 1,
+      "passed": false,
+      "startMs": 13646,
+      "engine": "MP4",
+      "points": [],
+      "error": "page.waitForFunction: Timeout 42000ms exceeded."
+    },
+    {
+      "source": "comedies",
+      "title": "新婚夫妇",
+      "episode": 1,
+      "passed": true,
+      "startMs": 18427,
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 390.378904,
+          "frames": 36,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "MP4",
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1046.916667,
+      "frames": 36,
+      "seekTime": 390.383749
+    },
+    {
+      "source": "documentary",
+      "title": "爱迪生的一天",
+      "episode": 1,
+      "passed": false,
+      "error": "locator.fill: Timeout 18000ms exceeded."
+    }
+  ]
+}

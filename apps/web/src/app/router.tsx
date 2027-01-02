@@ -12,6 +12,7 @@ import type { SystemInfo } from '../lib/types';
 import { hasMail, hasTaskManager } from '../lib/runtime';
 import { visionVisible } from '../platform/registry';
 import { AppShell } from '../platform/shell/AppShell';
+import { MusicScope, type OfflineFallback } from '../modules/music/MusicScope';
 import {
   isWatchBackgroundLocation,
   releaseLocalVideos,
@@ -24,11 +25,14 @@ const BooksPage = __BOOKS__ ? lazy(() => import('../modules/books/BooksPage')) :
 const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage')) : null;
 const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
 const VideosPage = __VIDEOS__ ? lazy(() => import('../modules/videos/VideosPage')) : null;
+const OnlineVideos = __VIDEOS__ ? lazy(() => import('../modules/vod/OnlineVideos')) : null;
 const LivePage = __VIDEOS__ ? lazy(() => import('../modules/live/LivePage')) : null;
+const MusicPage = __MUSIC__ ? lazy(() => import('../modules/music/MusicPage')) : null;
 const WatchPage = __VIDEOS__ ? lazy(() => import('../modules/videos/WatchPage')) : null;
 const VisionPage = __VISION__ ? lazy(() => import('../modules/vision/VisionPage')) : null;
 const MailPage = __MAIL__ ? lazy(() => import('../modules/mail/MailPage')) : null;
 const GroupsPage = lazy(() => import('../modules/groups/GroupsPage'));
+const SyncPage = lazy(() => import('../modules/groups/SyncPage'));
 const TaskManagerPage = lazy(() => import('../modules/tasks/TaskManagerPage'));
 const SettingsPage = lazy(() => import('../pages/settings/SettingsPage'));
 
@@ -72,9 +76,10 @@ function MainRoutes({
   const visionEnabled = visionVisible(system);
   return (
     <Routes location={location}>
-      {ReaderPage && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
+      {ReaderPage && !system.directoryOnly && <Route path="books/:id" element={<Suspended><ReaderPage system={system} /></Suspended>} />}
       <Route element={<AppShell system={system} inactive={inactive} />}>
         <Route path="groups" element={<Suspended><GroupsPage /></Suspended>} />
+        {!system.directoryOnly && <Route path="groups/sync" element={<Suspended><SyncPage /></Suspended>} />}
         {MailPage && hasMail() && (
           <Route path="mail" element={<Suspended><MailPage /></Suspended>} />
         )}
@@ -82,6 +87,7 @@ function MainRoutes({
           <Route path="tasks" element={<Suspended><TaskManagerPage /></Suspended>} />
         )}
         {BooksPage && <Route path="books" element={<Suspended><BooksPage /></Suspended>} />}
+        {MusicPage && !system.directoryOnly && <Route path="music" element={<Suspended><MusicPage /></Suspended>} />}
         <Route
           index
           element={
@@ -92,6 +98,9 @@ function MainRoutes({
         />
         {VideosPage && (
           <Route path="videos" element={<Suspended><VideosPage /></Suspended>} />
+        )}
+        {OnlineVideos && !system.directoryOnly && (
+          <Route path="videos/online" element={<Suspended><OnlineVideos system={system} /></Suspended>} />
         )}
         {LivePage && !system.directoryOnly && (
           <Route path="live" element={<Suspended><LivePage system={system} /></Suspended>} />
@@ -241,10 +250,12 @@ function RouterContent({ system }: { system: SystemInfo }) {
   return <VideoRoutes system={system} />;
 }
 
-export function AppRouter({ system }: { system: SystemInfo }) {
+export function AppRouter({ system, offline }: { system: SystemInfo; offline?: OfflineFallback }) {
   return (
     <BrowserRouter>
-      <RouterContent system={system} />
+      {__MUSIC__ && !system.directoryOnly
+        ? <MusicScope key={system.workspaceId} system={system} offline={offline}><RouterContent system={system} /></MusicScope>
+        : <RouterContent system={system} />}
     </BrowserRouter>
   );
 }

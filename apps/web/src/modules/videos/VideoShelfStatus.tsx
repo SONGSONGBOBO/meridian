@@ -308,10 +308,12 @@ export function VideoShelfLoadError({
 
 export function VideoShelfClearDialog({
   open,
+  profile,
   onOpenChange,
   onConfirm,
 }: {
   open: boolean;
+  profile?: string;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
 }) {
@@ -323,7 +325,8 @@ export function VideoShelfClearDialog({
         </DialogHeader>
         <DialogBody>
           <DialogDescription>
-            观看记录和续播进度会被清空，收藏的视频会保留。
+            {profile ? '将清除「' + profile + '」所有已同步设备上的观看记录和续播进度，保留收藏。'
+              : '观看记录和续播进度会被清空，收藏的视频会保留。'}
           </DialogDescription>
         </DialogBody>
         <DialogFooter>

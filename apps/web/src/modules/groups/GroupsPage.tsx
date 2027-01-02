@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
+  ArrowLeftRight,
   ChevronRight,
   LogOut,
   Monitor,
@@ -24,15 +25,17 @@ import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Spinner } from '../../components/ui/spinner';
 import { cn, formatRelative } from '../../lib/utils';
-import { exitGroupSession, isDesktop } from '../../lib/runtime';
+import { exitGroupSession, hasGroupSession, isDesktop } from '../../lib/runtime';
+import { trustedOrigin } from './sync/routes';
 import GroupDialog, { type Action } from './GroupDialog';
+import { DevicePairRequests } from './DevicePairRequests';
 import { Topology, deviceIcon } from './Topology';
 import { loadPanel, launch, message, summary, type Peer } from './model';
 import './groups.css';
 
 export default function GroupsPage() {
   const desktop = isDesktop();
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get('group') ?? '');
   const [action, setAction] = useState<Action>();
   const [connecting, setConnecting] = useState('');
   const intent = useRef(new URLSearchParams(location.search).get('to'));
@@ -49,7 +52,7 @@ export default function GroupsPage() {
     () => data?.devices.filter((d) => group?.members.includes(d.id)) ?? [],
     [data, group],
   );
-  const home = data?.home;
+  const home = trustedOrigin(data?.home) ? data.home : undefined;
   const active = data?.active;
   const admin = desktop && !!group;
   const enabled = data?.share?.enabled;
@@ -120,11 +123,18 @@ export default function GroupsPage() {
           <h1 className="text-xl font-semibold tracking-tight">共享组</h1>
           <p className="mt-1 text-[13px] text-muted-foreground">
             {desktop
-              ? '一次配对，访问组内所有服务器。'
+              ? '电视和手机直接申请访问。另一台电脑提供文件时，才需要服务器邀请。'
               : '选择组内的服务器，直接打开它的共享空间。'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" asChild>
+            <Link to={hasGroupSession() ? '/groups/sync?view=personal'
+              : '/groups/sync' + (group ? '?group=' + encodeURIComponent(group.id) : '')}>
+              <ArrowLeftRight size={15} />
+              {hasGroupSession() ? '个人同步' : '数据同步'}
+            </Link>
+          </Button>
           <Button
             size="sm"
             aria-label="刷新共享组"
@@ -137,7 +147,7 @@ export default function GroupsPage() {
             <>
               <Button size="sm" onClick={() => setAction({ kind: 'join' })}>
                 <Server size={14} />
-                本机加入
+                本机作为服务器加入
               </Button>
               <Button size="sm" variant="primary" onClick={() => setAction({ kind: 'edit' })}>
                 <Plus size={15} />
@@ -167,6 +177,16 @@ export default function GroupsPage() {
       )}
       {data && (
         <>
+          {desktop && enabled && (
+            <div className="sg-panel p-4">
+              <DevicePairRequests
+                address={data.share?.urls[0] ?? null}
+                groups={data.groups}
+                disabled={!!action}
+                onApproved={() => { void refetch(); }}
+              />
+            </div>
+          )}
           {desktop && !enabled && (
             <Link
               to="/settings#workspace"
@@ -290,7 +310,7 @@ export default function GroupsPage() {
                           <div>
                             <strong>{device.name}</strong>
                             <small>
-                              {summary(device.permissions)} ·{' '}
+                              {device.access.mode === 'directories' ? '目录组限定 · 跨机暂停' : summary(device.permissions)} ·{' '}
                               {device.lastUsedAt
                                 ? formatRelative(device.lastUsedAt) + '访问'
                                 : '等待首次访问'}
@@ -387,7 +407,7 @@ export default function GroupsPage() {
                   </h2>
                   <p className="mx-auto mt-2 max-w-xl text-[13px] leading-relaxed text-muted-foreground">
                     {desktop
-                      ? '新建组，勾选授权设备，再邀请其他电脑加入。已有邀请码时，选择“本机加入”。'
+                      ? '只看本机文件无需建组。要让已配对的设备访问多台电脑，再创建共享组并邀请其他服务器。'
                       : '请让组主机管理员把这台设备加入共享组，然后刷新。如已配对其他主机，请从组主机地址进入。'}
                   </p>
                   {desktop && (
@@ -420,6 +440,12 @@ export default function GroupsPage() {
                       组主机 {link.hostOrigin} · {summary(link.limits)}
                     </small>
                   </div>
+                  <Button asChild size="sm">
+                    <Link to={'/groups/sync?group=' + encodeURIComponent(link.id)}>
+                      <ArrowLeftRight size={14} />
+                      数据同步
+                    </Link>
+                  </Button>
                   <Button size="sm" onClick={() => setAction({ kind: 'limits', link })}>
                     <Settings2 size={14} />
                     权限

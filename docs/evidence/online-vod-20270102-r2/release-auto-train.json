@@ -1,0 +1,39 @@
+{
+  "when": "2027-01-02T09:09:01.084Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "train",
+      "count": 2,
+      "checked": [],
+      "failures": [],
+      "ms": 3586
+    }
+  ],
+  "playback": [
+    {
+      "source": "train",
+      "title": "火车大劫案",
+      "episode": 1,
+      "passed": true,
+      "startMs": 10205,
+      "choice": "auto",
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 180.335068,
+          "frames": 28,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "totalMs": 15594,
+      "width": 1920,
+      "height": 1080,
+      "seconds": 701.162667,
+      "frames": 28,
+      "seekTime": 180.339852
+    }
+  ]
+}

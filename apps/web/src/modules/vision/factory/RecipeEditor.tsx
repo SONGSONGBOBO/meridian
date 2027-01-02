@@ -58,15 +58,22 @@ export function RecipeEditor({ adapter, classes, value, update, observation, dis
         </label>
       </div>
       {isDnf && <>
+        <label className="vr-inline-field">
+          <span>移动与转身键</span>
+          <select value={value.arrowKeys ? 'arrow' : 'wasd'} onChange={e => update({ arrowKeys: e.target.value === 'arrow' })}>
+            <option value="wasd">W / A / S / D</option>
+            <option value="arrow">方向键 ↑ / ← / ↓ / →</option>
+          </select>
+        </label>
         <SkillEditor settings={value} update={update} names={names} classes={classes} observation={observation} />
         <label className="vf-check">
           <input type="checkbox" checked={value.move} onChange={(event) => update({ move: event.target.checked })} />
-          已将移动键映射为 W / A / S / D，允许自动对齐和接近（单次 100 ms）
+          已将移动键映射为 {value.arrowKeys ? '↑ / ← / ↓ / →' : 'W / A / S / D'}，允许自动对齐和接近（单次 100 ms）
         </label>
         {skillList(value).some((s) => s.enabled && s.directional) &&
           <label className="vf-check">
             <input type="checkbox" checked={!!value.turn} onChange={(event) => update({ turn: event.target.checked })} />
-            已将左右移动映射为 A / D，允许轻触转身（单次 60 ms，须复核朝向）
+            已将左右移动映射为 {value.arrowKeys ? '← / →' : 'A / D'}，允许轻触转身（单次 60 ms，须复核朝向）
           </label>}
       </>}
       <div className="vf-meta">

@@ -1,0 +1,23 @@
+{
+  "when": "2027-01-02T09:14:30.455Z",
+  "passed": true,
+  "grants": true,
+  "mp4": {
+    "width": 640,
+    "height": 360,
+    "time": 0.375551,
+    "frames": 13,
+    "audio": 1350
+  },
+  "hls": {
+    "width": 640,
+    "height": 360,
+    "time": 0.36876,
+    "frames": 13,
+    "audio": 1563
+  },
+  "phoneHistoryIsolated": true,
+  "tvMedia3": true,
+  "tvHistoryIsolated": true,
+  "stoppedOnRevoke": true
+}

@@ -9,12 +9,19 @@ use serde::Serialize;
 use std::{collections::HashSet, sync::Arc};
 use url::Url;
 
-#[derive(Serialize, serde::Deserialize, Clone, Debug)]
+#[derive(Serialize, serde::Deserialize, Default, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_url: Option<String>,
     pub title: String,
     pub author: String,
     pub intro: String,
     pub latest: String,
+    pub cover: String,
+    pub category: String,
+    pub words: String,
+    pub score: String,
     pub url: String,
 }
 
@@ -29,17 +36,20 @@ pub struct ChapterContext {
 #[derive(Serialize, Clone, Debug)]
 pub struct Link {
     pub title: String,
+    pub locked: bool,
     pub url: String,
 }
 
 #[derive(Serialize, Debug)]
 pub struct Detail {
+    pub catalog_hint: Option<crate::origin::CatalogHint>,
+    pub more: Option<String>,
     pub book: Entry,
     pub files: Vec<Link>,
     pub chapters: Vec<Link>,
 }
 
-fn short(s: String, n: usize) -> String {
+pub(super) fn short(s: String, n: usize) -> String {
     s.chars()
         .filter(|c| !c.is_control())
         .take(n)
@@ -55,12 +65,12 @@ fn field(source: &Definition, row: &Item<'_>, key: &str, ctx: Context<'_>) -> Re
     }
 }
 
-fn link(base: &Url, raw: &str) -> Result<String> {
+pub(super) fn link(base: &Url, raw: &str) -> Result<String> {
     Ok(url(Some(base), raw.lines().next().unwrap_or(""))?.to_string())
 }
 
 impl Definition {
-    async fn page(
+    pub(super) async fn page(
         &self,
         http: &Http,
         address: &str,
@@ -73,6 +83,39 @@ impl Definition {
         Ok((response.url.clone(), response.text()?))
     }
 
+    /// Open Library offers stable public JSON records for works. Keep the
+    /// human-facing canonical URL as the identity, not the API resource.
+    async fn book_page(&self, http: &Http, address: &str) -> Result<(Url, String)> {
+        if self.base.domain() == Some("openlibrary.org") {
+            let mut u = url(Some(&self.base), address)?;
+            if let Some(id) = u
+                .path()
+                .strip_prefix("/works/")
+                .and_then(|p| p.split('/').next())
+                .map(str::to_owned)
+            {
+                if id.starts_with("OL")
+                    && id.ends_with('W')
+                    && id.len() > 3
+                    && id[2..id.len() - 1].bytes().all(|b| b.is_ascii_digit())
+                {
+                    u.set_query(None);
+                    u.set_path(&format!("/works/{id}"));
+                    let (_, text) = self.page(http, &format!("/works/{id}.json"), None).await?;
+                    return Ok((u, text));
+                }
+            }
+        }
+        self.page(http, address, None).await
+    }
+
+    pub fn has_details(&self) -> bool {
+        self.capabilities.catalog
+            || self.kind == 3
+            || self.rule("name").is_some()
+            || self.rule("intro").is_some()
+    }
+
     pub fn matches_book(&self, address: &str) -> bool {
         url(Some(&self.base), address).is_ok()
             && self.pattern.as_ref().is_none_or(|p| p.is_match(address))
@@ -83,15 +126,25 @@ impl Definition {
             return err("请检查关键词与页码");
         }
         if key.starts_with("https://") || key.starts_with("http://") {
+            if url(Some(&self.base), key).is_err() {
+                return Ok(vec![]);
+            }
+            let (resolved, start_url) = self.resolve_book(http, key).await?;
+            let key = resolved.as_str();
             if !self.matches_book(key) {
                 return Ok(vec![]);
             }
-            let (base, data) = self.page(http, key, None).await?;
+            let (base, data) = self.book_page(http, key).await?;
             let engine = self.clone();
             return parse(move || {
                 let doc = Page::parse(&data)?;
                 let root = engine.scoped(&doc, &data, "infoRoot")?;
-                Ok(vec![engine.entry(&root, &base, false, &data)?])
+                let mut entry = engine.entry(&root, &base, false, &data)?;
+                entry.start_url = start_url;
+                if let Some(cover) = crate::fanqie::detail_cover(&base, &data) {
+                    entry.cover = cover;
+                }
+                Ok(vec![entry])
             })
             .await;
         }
@@ -126,7 +179,19 @@ impl Definition {
                 },
             )
         };
+        let decorative = |key, alt, limit| {
+            short(
+                read(if search { key } else { alt }).unwrap_or_default(),
+                limit,
+            )
+        };
+        let cover = decorative("searchCover", "coverUrl", 2048);
         Ok(Entry {
+            start_url: None,
+            cover: crate::discovery::cover(base, &cover),
+            category: decorative("searchKind", "kind", 48),
+            words: decorative("searchWords", "wordCount", 36),
+            score: decorative("searchScore", "score", 16),
             title: short(read(if search { "searchName" } else { "name" })?, 200),
             author: short(read(if search { "searchAuthor" } else { "author" })?, 100),
             intro: short(read(if search { "searchIntro" } else { "intro" })?, 800),
@@ -186,7 +251,10 @@ impl Definition {
 
     fn parse_info(&self, base: &Url, data: &str, doc: &Page) -> Result<(Entry, Vec<Link>, String)> {
         let root = self.scoped(doc, data, "infoRoot")?;
-        let book = self.entry(&root, base, false, data)?;
+        let mut book = self.entry(&root, base, false, data)?;
+        if let Some(address) = crate::fanqie::detail_cover(base, data) {
+            book.cover = address;
+        }
         let ctx = Context {
             raw: Some(data),
             base: base.as_str(),
@@ -200,6 +268,7 @@ impl Definition {
                 let (name, addr) = raw.rsplit_once("::").unwrap_or(("原文件", raw));
                 if let Ok(url) = link(base, addr) {
                     files.push(Link {
+                        locked: false,
                         title: short(name.into(), 100),
                         url,
                     });
@@ -213,7 +282,7 @@ impl Definition {
         Ok((book, files, toc))
     }
 
-    fn parse_toc(
+    pub(super) fn parse_toc(
         &self,
         base: &Url,
         data: &str,
@@ -252,34 +321,49 @@ impl Definition {
             {
                 continue;
             }
+            let marker = field(self, &row, "locked", row_ctx)?;
+            let vip = field(self, &row, "isVip", row_ctx)?;
+            let restricted = |v: &str| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "" | "false" | "0" | "null"
+                )
+            };
             out.push(Link {
+                locked: restricted(&marker) || restricted(&vip),
                 title,
                 url: link(base, &path)?,
             });
+        }
+        if self.uses_site_catalog() {
+            crate::origin::clean_links(&book.url, &mut out);
+            crate::origin::apply_site_access(base, doc, &mut out);
         }
         Ok((out, field(self, &root, "nextTocUrl", ctx)?))
     }
 
     pub async fn detail(self: &Arc<Self>, http: &Http, address: &str) -> Result<Detail> {
-        let (mut base, body) = self.page(http, address, None).await?;
+        let (mut base, body) = self.book_page(http, address).await?;
         let engine = self.clone();
         let first = base.clone();
-        let (book, files, inline, mut batch, mut more) = parse(move || {
+        let (book, files, inline, mut batch, mut more, mut catalog_hint) = parse(move || {
             let doc = Page::parse(&body)?;
             let (book, files, toc) = engine.parse_info(&first, &body, &doc)?;
             // Inline catalog: share the already parsed page with metadata.
-            let inline =
-                engine.kind == 0 && (toc.is_empty() || link(&first, &toc)? == first.as_str());
+            let inline = engine.capabilities.catalog
+                && (toc.is_empty() || link(&first, &toc)? == first.as_str());
             let (batch, more) = if inline {
                 engine.parse_toc(&first, &body, &doc, &book)?
             } else {
                 (vec![], toc)
             };
-            Ok((book, files, inline, batch, more))
+            let hint = crate::origin::hint(&first, &doc, &batch);
+            Ok((book, files, inline, batch, more, hint))
         })
         .await?;
         let mut chapters = vec![];
-        if self.kind == 0 {
+        let mut remainder = None;
+        if self.capabilities.catalog {
             let mut seen = HashSet::new();
             let mut pages = HashSet::new();
             let mut directory_bytes = 0;
@@ -305,6 +389,14 @@ impl Definition {
                     }
                 }
                 page_ends.push(chapters.len());
+                // For external readers only preview the first real directory page.
+                // Following a long list of links belongs to an explicit user action.
+                if !self.capabilities.reader && !chapters.is_empty() {
+                    remainder = more
+                        .lines()
+                        .find_map(|v| link(&base, v).ok().filter(|n| n != base.as_str()));
+                    break;
+                }
                 let multiple = more.lines().count() > 1;
                 for line in more
                     .lines()
@@ -336,9 +428,13 @@ impl Definition {
                 base = current.clone();
                 let engine = self.clone();
                 let info = book.clone();
-                (batch, more) =
-                    parse(move || engine.parse_toc(&current, &data, &Page::parse(&data)?, &info))
-                        .await?;
+                (batch, more, catalog_hint) = parse(move || {
+                    let doc = Page::parse(&data)?;
+                    let (items, more) = engine.parse_toc(&current, &data, &doc, &info)?;
+                    let hint = crate::origin::hint(&current, &doc, &items);
+                    Ok((items, more, hint))
+                })
+                .await?;
             }
             if chapters.is_empty() {
                 return err("目录为空，请检查目录规则或书籍链接");
@@ -353,7 +449,12 @@ impl Definition {
                 chapters.reverse();
             }
         }
+        if self.uses_site_catalog() && chapters.is_empty() {
+            return err("未找到与作品对应的有效原站章节");
+        }
         Ok(Detail {
+            catalog_hint,
+            more: remainder,
             book,
             files,
             chapters,
@@ -370,6 +471,9 @@ impl Definition {
         address: &str,
         context: ChapterContext,
     ) -> Result<String> {
+        if !self.capabilities.reader {
+            return err("该书源需在原站阅读");
+        }
         let mut value = String::new();
         let mut seen = HashSet::new();
         let mut next = link(&self.base, address)?;
@@ -427,24 +531,34 @@ impl Definition {
             author: &chapter.author,
             chapter: &chapter.chapter,
         };
+        let access = field(self, &root, "loginRequired", ctx)?;
+        if !matches!(
+            access.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "null"
+        ) {
+            return err("本章需在原站登录或确认阅读权限");
+        }
         let mut body = field(self, &root, "content", ctx)?;
         if let Some(re) = self.rule("replaceRegex") {
             body = re.clean(body, &root, ctx)?;
         }
-        if body.is_empty() {
-            return err("正文规则未匹配，请检查网页或更新书源");
-        }
+        crate::check_text(&body)?;
         Ok((body, field(self, &root, "nextContentUrl", ctx)?))
     }
     pub async fn file(&self, http: &Http, address: &str) -> Result<Vec<u8>> {
         let target = url(Some(&self.base), address)?;
+        if !self.capabilities.download || self.kind != 3 {
+            return err("此书源不支持文件下载");
+        }
         let mut opts = self.options.clone();
         opts.body = None;
         Ok(http.fetch(target, &opts, 32 * 1024 * 1024).await?.data)
     }
 }
 
-async fn parse<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+pub(super) async fn parse<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     static SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(3)));
     let permit = SLOTS
@@ -498,5 +612,56 @@ mod tests {
         }
         html.push_str("<li><a href='/more'>更多</a></li></ol>");
         assert!(parse(&html).is_err());
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    #[test]
+    fn classic_text_rule_supports_numeric_sections_and_skips_red_links() {
+        let source = Definition::compile(
+            &serde_json::from_str(include_str!("../examples/wikisource.json")).unwrap(),
+        )
+        .unwrap();
+        let raw = r#"<main id="mw-content-text"><div class="mw-parser-output"><ul>
+            <li><a href="/wiki/Novel/第一回" title="Novel/第一回">第一回</a></li>
+            <li><a href="/wiki/Novel/02" title="Novel/02">第二回</a></li>
+            <li><a href="/wiki/Novel/10" title="Novel/10">第十回</a></li>
+            <li><a class="new" href="/w/index.php?title=Novel/11&amp;action=edit&amp;redlink=1" title="Novel/11">未创建</a></li>
+            <li><a href="/wiki/Novel/Preface" title="Novel/Preface">说明</a></li>
+        </ul></div></main>"#;
+        let (links, _) = source
+            .parse_toc(
+                &source.base,
+                raw,
+                &Page::parse(raw).unwrap(),
+                &Entry::default(),
+            )
+            .unwrap();
+        assert_eq!(links.len(), 4);
+        assert_eq!(
+            links.iter().map(|c| c.locked).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+        assert!(links[1].url.ends_with("/Novel/02"));
+    }
+    #[test]
+    fn chapter_access_markers_fail_closed() {
+        let source=Definition::compile(&serde_json::json!({
+    "bookSourceName":"公开目录","bookSourceUrl":"https://example.org/",
+    "ruleToc":{"chapterList":"$.list[*]","chapterName":"title","chapterUrl":"url","isVip":"vip"},
+    "ruleContent":{"content":"article@text","loginRequired":"form.login@text"}
+  })).unwrap();
+        let raw = r#"{"list":[{"title":"公开章","url":"/1","vip":false},{"title":"原站章","url":"/2","vip":true}]}"#;
+        let doc = Page::parse(raw).unwrap();
+        let (chapters, _) = source
+            .parse_toc(&source.base, raw, &doc, &Entry::default())
+            .unwrap();
+        assert!(!chapters[0].locked && chapters[1].locked);
+        let prompt = "<form class='login'>登录</form><article>提示</article>";
+        assert!(source
+            .parse_chapter(&source.base, prompt, &ChapterContext::default())
+            .is_err());
     }
 }

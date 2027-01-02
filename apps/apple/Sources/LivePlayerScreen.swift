@@ -154,7 +154,7 @@ struct LivePlayerScreen: View {
             }
             Spacer(minLength: 2)
             if let channel = playback.target.channel {
-                let saved = playback.directory.favorite(channel)
+                let saved = playback.directory.displayedFavorite(channel)
                 Button { playback.directory.toggle(channel) } label: {
                     Image(systemName: saved ? "star.fill" : "star").frame(minWidth: 32, minHeight: 44)
                 }.accessibilityLabel(saved ? "取消收藏" : "收藏频道")

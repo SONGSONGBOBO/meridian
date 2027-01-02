@@ -13,6 +13,8 @@ Thumbs.db
 # Runtime data & downloaded media
 data/
 demo-data/
+# Optional private import files for local development. Never bundle or auto-import these.
+/sources.local/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

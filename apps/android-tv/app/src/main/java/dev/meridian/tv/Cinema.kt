@@ -30,7 +30,7 @@ import coil.ImageLoader
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun Navigation(vm: TvModel) {
+internal fun Navigation(vm: TvModel, openVod: () -> Unit = {}, openMusic: () -> Unit) {
     val session = vm.session ?: return
     val context = LocalContext.current
     val tab = vm.location.tab
@@ -54,12 +54,17 @@ internal fun Navigation(vm: TvModel) {
             horizontalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             listOf(Tab.HOME, Tab.LIBRARY, Tab.FILES, Tab.FAVORITES, Tab.HISTORY).forEach { entry ->
-                if (entry == Tab.LIBRARY && !session.info.library) return@forEach
-                NavItem(entry.label, tab == entry, narrow) { vm.choose(entry) }
+                if (entry != Tab.LIBRARY || session.info.library)
+                    NavItem(entry.label, tab == entry, narrow) { vm.choose(entry) }
                 if (entry == Tab.HOME) {
+                    if (session.info.vod) NavItem("在线影视", false, narrow, openVod)
                     NavItem("直播", false, narrow, vm::openLive)
                     NavItem("哔哩哔哩", false, narrow) { context.openBili() }
                 }
+                if (entry == Tab.LIBRARY && session.info.music)
+                    NavItem("音乐", false, narrow, openMusic)
+                if (entry == Tab.FILES && (session.info.groups || session.server.peer != null))
+                    NavItem(Tab.SHARED.label, tab == Tab.SHARED, narrow) { vm.choose(Tab.SHARED) }
             }
         }
         Row(

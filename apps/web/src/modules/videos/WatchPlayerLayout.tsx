@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import { ArrowLeft, ListVideo } from 'lucide-react';
@@ -11,7 +12,7 @@ import type { VideoItem } from './model';
 import { watchStageAspect } from './WatchUtils';
 import { PlayerControls } from './PlayerControls';
 import { FilmInfo } from './FrameDetails';
-import { PlayerStage } from './PlayerStage';
+import { PlayerStage, type PlayerStageProps } from './PlayerStage';
 import { WatchQueue } from './WatchQueue';
 import type { PlayerPlaybackController } from './usePlayerPlayback';
 import type { PlayerPreferences } from './usePlayerPreferences';
@@ -27,6 +28,8 @@ export interface WatchPlayerView {
   videoRef: RefObject<HTMLVideoElement | null>;
   sessionKey: string;
   sourceUrl: string | null;
+  attachMedia?: PlayerStageProps['attachMedia'];
+  headerTools?: ReactNode;
   posterUrl?: string | null;
   loading: boolean;
   loadingLabel?: string;
@@ -138,6 +141,7 @@ export function WatchPlayerLayout(view: WatchPlayerView) {
           <h1 title={view.title}>{view.title}</h1>
           {view.contextLabel ? <p title={view.contextLabel}>{view.contextLabel}</p> : null}
         </div>
+        {view.headerTools}
         {view.sourceUrl && <FilmInfo key={view.sessionKey} video={view.videoRef} />}
         <button
           type="button"
@@ -160,6 +164,7 @@ export function WatchPlayerLayout(view: WatchPlayerView) {
             videoRef={view.videoRef}
             sessionKey={view.sessionKey}
             sourceUrl={view.sourceUrl}
+            attachMedia={view.attachMedia}
             posterUrl={view.posterUrl}
             title={view.title}
             subtitleTrack={view.subtitles.track}

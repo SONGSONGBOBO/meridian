@@ -1,17 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { lazy, Suspense, useRef, useState } from 'react';
+import { useLocation, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  BookOpen,
-  ChevronRight,
-  Globe2,
-  Library,
-  LoaderCircle,
-  Search,
-  Settings2,
-  Square,
-  Star,
-} from 'lucide-react';
+import { BookOpen, ExternalLink, LockKeyhole, Star } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -27,294 +17,124 @@ import {
 import { ErrorState } from '../../components/ui/error-state';
 import type { SystemInfo } from '../../lib/types';
 import { errorMessage } from '../../lib/http';
-import type { Group } from './api';
-import { BookCover } from './BookCover';
-import { sourceApi, type Hit, type Site } from './sources';
-import SourceManager from './SourceManager';
-import { targetsFor } from './sourcePolicy';
-import { examples } from './sourceExamples';
+import { books, type Group, type Book } from './api';
+import { SaveBookDialog } from './DeviceLibrary';
+import { preparedPreview, sourceApi, type Choice, type OriginChapter } from './sources';
+import { Jacket } from './BookTiles';
+import { Discover } from './Discover';
+import { AccountSettings, SiteLink } from './SiteAccess';
+import { saveSiteLink, useSavedBook } from './localLibrary';
+import { normalize } from './sourcePolicy';
+import './discovery.css';
+import { publicAddress } from './originPolicy';
+import './origin.css';
 
-type Result = { site: Site; hits: Hit[]; error?: string };
-type Choice = { site: Site; hit: Hit };
+const SourceManager = lazy(() => import('./SourceManager'));
+const BookSearch = lazy(() => import('./BookSearch').then((module) => ({ default: module.BookSearch })));
+const DownloadManager = lazy(() =>
+  import('./BookDownloads').then((module) => ({ default: module.DownloadManager })),
+);
+const OriginReader = lazy(() => import('./OriginReader').then((module) => ({ default: module.OriginReader })));
 
-export default function OnlineBooks({ groups }: { groups: Group[] }) {
+export default function OnlineBooks({ groups, recent }: { groups: Group[]; recent: Book[] }) {
   const { localAccess, permissions } = useOutletContext<SystemInfo>();
   const [params, setParams] = useSearchParams();
-  const managing = params.get('view') === 'sources';
-  const [selected, setSelected] = useState('');
-  const [term, setTerm] = useState('');
-  const [page, setPage] = useState(1);
-  const [results, setResults] = useState<Result[]>([]);
-  const [active, setActive] = useState(false);
+  const area = params.get('view');
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [started, setStarted] = useState(false);
-  const controller = useRef<AbortController | null>(null);
+  const [copies, setCopies] = useState<Choice[]>([]);
+  const choose = (c: Choice, all?: Choice[]) => {
+    setChoice(c);
+    setCopies(all || [c]);
+  };
   const sites = useQuery({ queryKey: ['book-sources'], queryFn: sourceApi.list, staleTime: 10000 });
-  const all = sites.data ?? [];
-  const enabled = all.filter((s) => s.enabled);
-  const targets = targetsFor(all, selected, term);
-  const total = results.reduce((n, r) => r.hits.length + n, 0);
-  function reset() {
-    controller.current?.abort();
-    setResults([]);
-    setStarted(false);
-    setActive(false);
-    setPage(1);
-  }
-  useEffect(() => () => controller.current?.abort(), []);
-  useEffect(() => {
-    if (managing) reset();
-  }, [managing]);
-  useEffect(() => {
-    if (selected && sites.data && !sites.data.some((s) => s.id === selected && s.enabled)) setSelected('');
-  }, [selected, sites.data]);
-  function open(view: string, site?: Site) {
-    reset();
-    setSelected(site?.id ?? '');
-    setParams({ view }, { replace: true });
-  }
-  async function search(p = 1, query = term, siteId = selected) {
-    const q = query.trim();
-    const targets = targetsFor(all, siteId, q);
-    if (!q || !targets.length) return;
-    controller.current?.abort();
-    const abort = new AbortController();
-    controller.current = abort;
-    setResults([]);
-    setStarted(true);
-    setActive(true);
-    setPage(p);
-    let cursor = 0;
-    const run = async () => {
-      while (cursor < targets.length && !abort.signal.aborted) {
-        const site = targets[cursor++];
-        try {
-          const hits = await sourceApi.search(site.id, q, p, abort.signal);
-          if (!abort.signal.aborted) setResults((prev) => [...prev, { site, hits }]);
-        } catch (e) {
-          if (!abort.signal.aborted)
-            setResults((prev) => [...prev, { site, hits: [], error: errorMessage(e) }]);
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, run));
-    if (!abort.signal.aborted) setActive(false);
-  }
+
   if (sites.error)
     return <ErrorState message={errorMessage(sites.error)} onRetry={() => void sites.refetch()} />;
   if (sites.isPending) return <p role="status">正在读取书源…</p>;
-  if (managing) return <SourceManager sites={all} manage={localAccess} search={(s) => open('discover', s)} />;
-  if (!enabled.length)
+  const enabled = sites.data.filter((s) => s.enabled);
+  const requested = params.get('site');
+  if (area === 'discover' && requested && requested !== 'saved' && !enabled.some(s => s.id === requested))
     return (
-      <div className="shelf-empty">
-        <Library className="mb-4 text-accent" size={42} strokeWidth={1.4} />
-        <h2 className="text-lg font-semibold">还没有启用的书源</h2>
-        <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">
-          {localAccess
-            ? '在书源管理中导入阅读 3.0 规则，或从中文维基文库示例开始。'
-            : '请先在主机上添加并启用书源。'}
-        </p>
-        {localAccess && (
-          <Button variant="primary" className="mt-5" onClick={() => open('sources')}>
-            <Settings2 size={16} />
-            管理书源
-          </Button>
-        )}
-      </div>
+      <section className="space-y-3 py-6 text-sm">
+        <p role="status">此书源已停用或当前设备无权访问。</p>
+        <Button onClick={() => setParams({ view: 'discover' }, { replace: true })}>查看其他书源</Button>
+      </section>
+    );
+  if (area === 'sources')
+    return (
+      <SourceManager
+        sites={sites.data}
+        manage={localAccess}
+        search={(s) => setParams({ view: 'search', site: s.id })}
+      />
     );
   return (
-    <section>
-      <form
-        className="book-discover"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void search();
-        }}
-      >
-        <select
-          className="source-select"
-          aria-label="选择搜索书源"
-          value={selected}
-          onChange={(e) => {
-            reset();
-            setSelected(e.target.value);
-          }}
-        >
-          <option value="">聚合搜索</option>
-          {enabled.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-        <div className="relative min-w-0">
-          <Search size={17} className="absolute top-3 left-3 text-muted-foreground" />
-          <Input
-            type="search"
-            aria-label="搜索在线书籍"
-            placeholder="输入书名或粘贴书籍网址"
-            maxLength={500}
-            value={term}
-            className="h-10 pl-9"
-            onChange={(e) => {
-              reset();
-              setTerm(e.target.value);
-            }}
-          />
-        </div>
-        {active ? (
-          <Button
-            key="stop"
-            className="h-10"
-            onClick={() => {
-              controller.current?.abort();
-              setActive(false);
-            }}
-          >
-            <Square size={14} />
-            停止
-          </Button>
-        ) : (
-          <Button
-            key="search"
-            type="submit"
-            className="h-10"
-            variant="primary"
-            disabled={!term.trim() || !targets.length}
-          >
-            搜索
-          </Button>
-        )}
-      </form>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        {active && <LoaderCircle size={15} className="animate-spin" />}
-        {started
-          ? '已返回 ' + results.length + ' / ' + targets.length + ' 个书源，共 ' + total + ' 条结果'
-          : selected
-            ? '仅检索选中的书源'
-            : targets.length
-              ? '检索前 ' + targets.length + ' 个可用书源，可单独选择其他书源'
-              : '没有匹配的书源，请选择书源或输入完整网址'}
-        {!started &&
-          examples.map((item) => {
-            const match = enabled.find((s) => s.address === item.address && (!selected || s.id === selected));
-            return (
-              match && (
-                <button
-                  key={item.address}
-                  className="text-accent hover:underline"
-                  onClick={() => {
-                    setSelected(match.id);
-                    setTerm(item.sample);
-                    void search(1, item.sample, match.id);
-                  }}
-                >
-                  {item.action}
-                </button>
-              )
-            );
-          })}
-      </div>
-      {!started && (
-        <div className="mx-auto mt-16 max-w-lg">
-          <h2 className="mb-2 flex items-center gap-2 font-semibold">
-            <Globe2 size={17} className="text-accent" />
-            已启用书源
-          </h2>
-          {enabled.slice(0, 10).map((s) => (
-            <button
-              key={s.id}
-              className="flex w-full items-center gap-4 border-b py-4 text-left hover:text-accent"
-              onClick={() => setSelected(s.id)}
-            >
-              <span className="min-w-0 flex-1 truncate">{s.name}</span>
-              <span className="text-xs text-muted-foreground">
-                {s.searchable ? (s.kind === 3 ? '电子书下载' : '在线阅读') : '仅支持链接'}
-              </span>
-              <ChevronRight size={15} />
-            </button>
-          ))}
-        </div>
-      )}
-      {results.map((r) => (
-        <div key={r.site.id} className="mt-6">
-          <h3 className="flex items-center gap-2 text-sm font-medium">
-            {r.site.name}
-            <small className="text-muted-foreground">{r.hits.length}</small>
-          </h3>
-          {r.error ? (
-            <p className="py-2 text-xs text-danger">{r.error}</p>
-          ) : !r.hits.length ? (
-            <p className="py-2 text-xs text-muted-foreground">没有匹配结果</p>
-          ) : (
-            <ul className="book-hits">
-              {r.hits.map((hit) => (
-                <li key={hit.url} className="min-w-0">
-                  <button className="book-hit" onClick={() => setChoice({ site: r.site, hit })}>
-                    <div className="w-14 shrink-0">
-                      <BookCover book={{ ...hit, format: 'web' }} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <strong className="line-clamp-2 break-all font-semibold">
-                        {hit.title || '查看书籍详情'}
-                      </strong>
-                      <p className="mt-1 truncate text-xs text-muted-foreground">{hit.author || r.site.name}</p>
-                      {hit.latest && (
-                        <p className="mt-1 truncate text-xs text-muted-foreground">{hit.latest}</p>
-                      )}
-                    </div>
-                    <ChevronRight className="shrink-0 text-muted-foreground" size={15} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ))}
-      {started && !active && !/^https?:/i.test(term) && (
-        <div className="my-6 flex items-center justify-center gap-3">
-          <Button disabled={page <= 1} onClick={() => search(page - 1)}>
-            上一页
-          </Button>
-          第 {page} 页
-          <Button disabled={!total || page >= 1000} onClick={() => search(page + 1)}>
-            下一页
-          </Button>
-        </div>
+    <>
+      {area === 'downloads' ? (
+        <DownloadManager sites={enabled} choose={choose} />
+      ) : area === 'search' ? (
+        <BookSearch sites={enabled} choose={choose} />
+      ) : (
+        <Discover sites={enabled} choose={choose} local={localAccess} recent={recent} />
       )}
       {choice && (
         <BookDetails
+          key={choice.site.id + choice.hit.url}
           choice={choice}
+          initialSave={area === 'downloads'}
+          copies={copies}
+          select={setChoice}
           groups={groups}
           write={permissions?.write ?? true}
           close={() => setChoice(null)}
         />
       )}
-    </section>
+    </>
   );
 }
 
 function BookDetails({
+  initialSave,
   choice,
+  copies,
+  select,
   groups,
   write,
   close,
 }: {
+  initialSave: boolean;
   choice: Choice;
+  copies: Choice[];
+  select: (choice: Choice) => void;
   groups: Group[];
   write: boolean;
   close: () => void;
 }) {
   const { site, hit } = choice;
+  const commands = useRef<{ read: () => void; download: () => void }>(null);
+  const original = !site.capabilities.reader && site.kind !== 3;
+  const location = useLocation();
+  const { saved, record } = useSavedBook(choice);
+  const [lastOpened, setLastOpened] = useState<OriginChapter>();
+  const [siteGroup, setSiteGroup] = useState(saved?.group ?? '');
+  const [tocPage, setTocPage] = useState(0);
+  const [tocSearch, setTocSearch] = useState('');
+  const [accounts, setAccounts] = useState(false);
   const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState<Book>();
   const [group, setGroup] = useState(0);
   const [file, setFile] = useState(0);
   const [error, setError] = useState('');
   const client = useQueryClient();
   const navigate = useNavigate();
+  const prepared = preparedPreview(hit);
   const detail = useQuery({
-    queryKey: ['book-preview', site.id, hit.url],
+    initialData: prepared?.data,
+    initialDataUpdatedAt: prepared?.at,
+    queryKey: ['book-preview', site.id, site.revision, hit.url, hit.startUrl],
+    refetchOnWindowFocus: false,
+    staleTime: 120000,
     retry: false,
     gcTime: 0,
     queryFn: ({ signal }) => sourceApi.preview(site.id, hit, signal),
@@ -327,8 +147,41 @@ function BookDetails({
     gcTime: 0,
     queryFn: ({ signal }) => sourceApi.sample(d!.token, signal),
   });
-  const data = d?.book ?? hit;
-  async function add(read: boolean) {
+  const data = d
+    ? {
+        ...d.book,
+        startUrl: d.book.startUrl || hit.startUrl,
+        cover: d.book.cover || hit.cover,
+        category: d.book.category || hit.category,
+        score: d.book.score || hit.score,
+        words: d.book.words || hit.words,
+      }
+    : hit;
+  const requested = data.startUrl ? publicAddress(site, data.startUrl) : null;
+  const target =
+    requested?.chapter &&
+    (!requested.url.startsWith('https://chun18.com/') || requested.url.startsWith(data.url + '/'))
+      ? requested.url
+      : '';
+  const initialChapter = target
+    ? (d?.siteLinks.find((c) => c.url === target) ?? {
+        url: target,
+        title: '来自分享链接',
+        locked: true,
+        page: d?.siteCatalog?.startPage,
+      })
+    : saved?.chapter && { ...saved.chapter, locked: false };
+  const current = lastOpened || initialChapter;
+  const remember = (c: OriginChapter) => {
+    setLastOpened(c);
+    record(c);
+  };
+  const links = d?.siteLinks.filter((c) => normalize(c.title).includes(normalize(tocSearch))) ?? [];
+  const setSaved = (remove: boolean) => {
+    if (saveSiteLink(site, { ...data, url: hit.url }, remove ? null : siteGroup, current))
+      toast.success(remove ? '已移除本机收藏' : saved ? '已更新分组' : '已收藏到本机');
+  };
+  async function add(read: boolean | 'download') {
     if (!d || busy) return;
     setBusy(true);
     setError('');
@@ -338,8 +191,26 @@ function BookDetails({
         : await sourceApi.collect(d.token, group || null, site.kind === 3 ? file : undefined);
       void client.invalidateQueries({ queryKey: ['books'] });
       void client.invalidateQueries({ queryKey: ['book-sources'] });
-      if (read) navigate('/books/' + saved.id);
-      else toast.success(saved.duplicate ? '书籍已在书架' : '已加入书架');
+      if (read === 'download') {
+        const edition = await books.get(saved.id, new AbortController().signal);
+        if (!d.existing)
+          client.setQueryData(['book-preview', site.id, site.revision, hit.url, hit.startUrl], {
+            ...d,
+            existing: edition.id,
+          });
+        setSaving(edition);
+        return;
+      }
+      if (read) {
+        const back = new URLSearchParams(location.search);
+        if (back.get('view') === 'search') {
+          back.set('return', '1');
+          back.delete('term');
+        } else if (back.get('view') === 'discover') {
+          back.set('offset', String(Math.max(0, Math.round(document.querySelector('main')?.scrollTop || 0))));
+        }
+        navigate('/books/' + saved.id, { state: { shelf: '?' + back.toString() } });
+      } else toast.success(saved.duplicate ? '书籍已在书架' : '已加入书架');
       close();
     } catch (e) {
       setError(errorMessage(e));
@@ -356,26 +227,54 @@ function BookDetails({
     >
       <DialogContent size="lg" showClose={!busy}>
         <DialogHeader>
-          <DialogTitle>在线书籍</DialogTitle>
+          <DialogTitle>{original ? '作品与阅读版本' : '在线书籍'}</DialogTitle>
         </DialogHeader>
         <DialogBody className="space-y-4">
+          {copies.length > 1 && (
+            <label className="flex items-center gap-3 text-sm">
+              <span className="shrink-0">切换来源</span>
+              <select
+                value={copies.findIndex((x) => x.site.id === site.id && x.hit.url === hit.url)}
+                className="source-select"
+                onChange={(e) => select(copies[Number(e.target.value)])}
+              >
+                {copies.map((c, i) => (
+                  <option key={c.site.id + c.hit.url} value={i}>
+                      {c.site.name}{c.indexed && ' · 已收录'} ·{' '}
+                    {c.site.capabilities.reader ? '内置阅读' : c.site.kind === 3 ? '文件下载' : '原站阅读'}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="flex items-center gap-5">
             <div className="w-20 shrink-0">
-              <BookCover book={{ ...data, format: 'web' }} />
+              <Jacket site={site} hit={data} />
             </div>
             <div className="min-w-0 space-y-2">
               <h2 className="break-all text-lg font-semibold">{data.title || '书籍详情'}</h2>
               <DialogDescription>
-                {[data.author, site.name, d?.chapters ? d.chapters + ' 章' : ''].filter(Boolean).join('　')}
+                {[
+                  data.author,
+                  site.name,
+                  d?.siteCatalog
+                    ? d.siteCatalog.total + ' 章'
+                    : d?.chapters
+                      ? (d.siteMore ? '本页 ' : '') + d.chapters + ' 章'
+                      : '',
+                  data.category,
+                  data.words,
+                  data.score,
+                ]
+                  .filter(Boolean)
+                  .join('　')}
               </DialogDescription>
-              <a
-                className="text-xs text-accent hover:underline"
-                rel="noreferrer"
-                target="_blank"
-                href={data.url}
-              >
-                在原站查看
-              </a>
+              <div className="flex flex-wrap gap-3 text-xs text-accent">
+                <SiteLink site={site} url={data.url}>
+                  在原站查看
+                </SiteLink>
+                {site.capabilities.loginUrl && <button onClick={() => setAccounts(true)}>原站账号</button>}
+              </div>
             </div>
           </div>
           {detail.isPending && <p role="status">正在解析详情和目录…</p>}
@@ -387,14 +286,129 @@ function BookDetails({
               {data.intro && (
                 <p className="line-clamp-4 break-words text-sm leading-6 text-muted-foreground">{data.intro}</p>
               )}
-              {d.chapters > 0 && (
+              {original && (
+                <div className="space-y-3">
+                  {d.siteCatalog ? (
+                    <Suspense fallback={<p role="status">正在打开目录…</p>}>
+                      <OriginReader
+                        key={d.siteCatalog.ticket}
+                        resumeId={choice.resumeId}
+                        commands={commands}
+                        known={copies}
+                        site={site}
+                        book={data}
+                        catalog={d.siteCatalog}
+                        first={d.siteLinks}
+                        current={current}
+                        remember={remember}
+                        refresh={() => void detail.refetch()}
+                        initialSave={initialSave}
+                      />
+                    </Suspense>
+                  ) : (
+                    <>
+                      <p className="source-note">
+                        在原站阅读，登录和会员权限由网站确认。仅保存作品链接，不下载正文。
+                      </p>
+                      {d.siteLinks.length > 0 && (
+                        <>
+                          <div className="flex items-center justify-between gap-3">
+                            <strong className="shrink-0 text-sm">章节目录</strong>
+                            <Input
+                              type="search"
+                              aria-label="查找章节"
+                              placeholder="查找章节"
+                              value={tocSearch}
+                              onChange={(e) => {
+                                setTocPage(0);
+                                setTocSearch(e.target.value);
+                              }}
+                              className="max-w-56"
+                            />
+                          </div>
+                          <div className="origin-list" key={tocPage + ':' + tocSearch}>
+                            {links.slice(30 * tocPage, 30 * (tocPage + 1)).map((c) => (
+                              <SiteLink site={site} key={c.url} url={c.url} onOpen={() => record(c)}>
+                                <span>{c.title}</span>
+                                {c.locked && (
+                                  <small>
+                                    <LockKeyhole size={12} />
+                                    原站验证
+                                  </small>
+                                )}
+                              </SiteLink>
+                            ))}
+                            {!links.length && (
+                              <p className="py-4 text-xs text-muted-foreground">本页未找到章节</p>
+                            )}
+                          </div>
+                          {links.length > 30 && (
+                            <div className="reader-pager">
+                              <Button
+                                size="sm"
+                                disabled={tocPage === 0}
+                                onClick={() => setTocPage(tocPage - 1)}
+                              >
+                                上一页
+                              </Button>
+                              <span>
+                                {tocPage + 1} / {Math.ceil(links.length / 30)}
+                              </span>
+                              <Button
+                                size="sm"
+                                disabled={(tocPage + 1) * 30 >= links.length}
+                                onClick={() => setTocPage(tocPage + 1)}
+                              >
+                                下一页
+                              </Button>
+                            </div>
+                          )}
+                          {(d.siteMore || d.chapters > d.siteLinks.length) && (
+                            <SiteLink site={site} url={d.siteMore || data.url} className="text-sm text-accent">
+                              在原站查看后续目录
+                            </SiteLink>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={siteGroup}
+                      maxLength={36}
+                      onChange={(e) => setSiteGroup(e.target.value)}
+                      aria-label="本机收藏分组"
+                      placeholder="本机收藏分组（可选）"
+                    />
+                    {saved && siteGroup !== saved.group && (
+                      <Button size="sm" onClick={() => setSaved(false)}>
+                        更新分组
+                      </Button>
+                    )}
+                  </div>
+                  {saved?.chapter && !d.siteCatalog && (
+                    <p className="truncate text-xs text-muted-foreground">
+                      上次从书架打开　{saved.chapter.title}
+                    </p>
+                  )}
+                </div>
+              )}
+              {!original && d.locked > 0 && (
+                <p className="source-note">其中 {d.locked} 章需在原站确认阅读权限，下载时将跳过这些章节。</p>
+              )}
+              {!original && d.chapters > 0 && (
                 <>
                   <div className="flex items-center gap-3 border-b pb-2">
                     <Button size="sm" variant={!sample ? 'soft' : 'ghost'} onClick={() => setSample(false)}>
                       目录预览
                     </Button>
-                    <Button size="sm" variant={sample ? 'soft' : 'ghost'} onClick={() => setSample(true)}>
-                      试读首章
+                    <Button
+                      size="sm"
+                      disabled={d.firstLocked}
+                      variant={sample ? 'soft' : 'ghost'}
+                      onClick={() => setSample(true)}
+                    >
+                      {d.firstLocked ? '首章需原站验证' : '试读首章'}
                     </Button>
                   </div>
                   {sample ? (
@@ -439,7 +453,7 @@ function BookDetails({
                   ))}
                 </select>
               )}
-              {!d.existing && write && (
+              {!original && !d.existing && write && (
                 <div className="space-y-2">
                   <select
                     className="source-select"
@@ -459,7 +473,7 @@ function BookDetails({
                   </p>
                 </div>
               )}
-              {!write && !d.existing && (
+              {!original && !write && !d.existing && (
                 <p className="text-sm text-muted-foreground">此设备为只读，可试读首章或前往原站。</p>
               )}
             </>
@@ -470,12 +484,53 @@ function BookDetails({
             </p>
           )}
         </DialogBody>
-        {d && (write || d.existing) && (
+        {saving && <SaveBookDialog book={saving} write={write} close={() => setSaving(undefined)} />}
+        {accounts && <AccountSettings site={site} close={() => setAccounts(false)} />}
+        {original && (
+          <DialogFooter className={d?.siteCatalog ? 'version-footer' : ''}>
+            <Button
+              aria-label={saved ? '移除本机收藏' : '收藏到本机'}
+              disabled={!data.title}
+              onClick={() => setSaved(!!saved)}
+            >
+              <Star size={15} fill={saved ? 'currentColor' : 'none'} />
+              <span>{saved ? '移除本机收藏' : '收藏到本机'}</span>
+            </Button>
+            {d?.siteCatalog ? (
+              <>
+                <Button onClick={() => commands.current?.download()}>下载与导出</Button>
+                <Button variant="primary" onClick={() => commands.current?.read()}>
+                  <BookOpen size={16} />
+                  在书架阅读
+                </Button>
+              </>
+            ) : (
+              <SiteLink
+                site={site}
+                className="website-primary"
+                url={current?.url || d?.siteLinks[0]?.url || data.url}
+                onOpen={() => {
+                  if (current) remember(current);
+                  else if (d?.siteLinks[0]) remember({ ...d.siteLinks[0], page: 1 });
+                }}
+              >
+                {current ? '继续在原站阅读' : d?.siteLinks.length ? '在原站阅读' : '打开原站'}{' '}
+                <ExternalLink size={15} />
+              </SiteLink>
+            )}
+          </DialogFooter>
+        )}
+        {!original && d && (write || d.existing) && (
           <DialogFooter>
             {!d.existing && (
               <Button disabled={busy} onClick={() => add(false)}>
                 <Star size={16} />
                 {site.kind === 3 ? '下载到书架' : '收藏到书架'}
+              </Button>
+            )}
+            {site.kind !== 3 && site.capabilities.download && (
+              <Button disabled={busy} onClick={() => add('download')}>
+                {d.existing ? '下载与导出' : '收藏并下载'}
               </Button>
             )}
             <Button variant="primary" loading={busy} onClick={() => add(true)}>

@@ -1,0 +1,13 @@
+{
+  "passed": true,
+  "when": "2027-01-02T07:49:04.819Z",
+  "added": 2,
+  "blocked": 3,
+  "remoteUnselected": 1,
+  "noInheritedGrants": true,
+  "export": true,
+  "updated": true,
+  "disabled": true,
+  "removed": true,
+  "abortedStaleSearch": true
+}

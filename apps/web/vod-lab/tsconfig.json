@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["../src/features.d.ts", "../src/modules/vod-lab/**/*.ts", "../src/modules/vod-lab/**/*.tsx"]
+}

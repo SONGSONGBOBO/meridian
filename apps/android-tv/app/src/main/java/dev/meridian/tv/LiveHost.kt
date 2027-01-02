@@ -159,7 +159,7 @@ internal fun JSONArray?.liveObjects(max: Int): List<JSONObject> =
     if (this == null) emptyList()
     else (0 until minOf(length(), max)).mapNotNull { optJSONObject(it) }
 
-internal suspend fun Session.liveCatalog(): LiveHost =
+internal suspend fun Session.liveCatalog(onlySource: String? = null): LiveHost =
     withContext(Dispatchers.Default) {
         if (!info.liveTv) throw LiveFailure("电脑未开启直播，仍可添加本机频道")
         val document =
@@ -179,7 +179,10 @@ internal suspend fun Session.liveCatalog(): LiveHost =
                         item
                             .optJSONArray("lines")
                             .liveObjects(128)
-                            .filter { it.optBoolean("enabled", true) }
+                            .filter {
+                                it.optBoolean("enabled", true) &&
+                                    (onlySource == null || it.syncId("sourceId") == onlySource)
+                            }
                             .take(MAX_LIVE_LINES)
                             .mapIndexed { index, line ->
                                 // The admin-only "url" field is deliberately ignored even for a

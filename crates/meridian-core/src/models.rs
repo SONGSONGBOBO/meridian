@@ -232,6 +232,8 @@ pub struct SystemInfo {
     #[serde(default)]
     pub local_access: bool,
     #[serde(default)]
+    pub directory_only: bool,
+    #[serde(default)]
     pub vision_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerMeta>,

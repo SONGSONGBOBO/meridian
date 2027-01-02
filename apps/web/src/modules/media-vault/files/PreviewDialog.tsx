@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronLeft,
@@ -12,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, api, errorMessage } from '../../../lib/api';
-import type { FileEntry } from '../../../lib/types';
+import type { FileEntry, SystemInfo } from '../../../lib/types';
 import { extensionOf, fileKindLabel, isPreviewable } from '../../../lib/files';
 import { formatBytes, formatDateTime } from '../../../lib/utils';
 import { FileIcon } from '../../../components/FileIcon';
@@ -90,6 +91,7 @@ export function PreviewDialog({
   onOpenDetails,
 }: PreviewDialogProps) {
   const queryClient = useQueryClient();
+  const system = useOutletContext<SystemInfo | undefined>();
   const kind = entry?.kind ?? 'other';
   const swipe = useRef<{x:number; y:number} | null>(null);
   const [originalPath, setOriginal] = useState('');
@@ -322,6 +324,11 @@ export function PreviewDialog({
             className="w-full max-w-md"
             onError={() => setMediaError(true)}
           />
+          {__MUSIC__ && system && !system.directoryOnly && (
+            <Button asChild variant="secondary" size="sm">
+              <Link to="/music" state={{ musicFile: { path: entry.path, size: entry.size, modified: entry.modifiedAt } }}>在音乐中播放</Link>
+            </Button>
+          )}
         </div>
       );
     }

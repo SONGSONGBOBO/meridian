@@ -1,0 +1,68 @@
+{
+  "when": "2027-01-02T08:17:54.469Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "animation",
+      "count": 17,
+      "checked": [],
+      "failures": [],
+      "ms": 5038
+    },
+    {
+      "id": "comedies",
+      "count": 15,
+      "checked": [],
+      "failures": [],
+      "ms": 7692
+    },
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [],
+      "failures": [],
+      "ms": 5331
+    }
+  ],
+  "playback": [
+    {
+      "source": "animation",
+      "title": "疯狂猫求爱记",
+      "episode": 1,
+      "passed": true,
+      "startMs": 17794,
+      "engine": "HLS",
+      "width": 1440,
+      "height": 1080,
+      "seconds": 146.936009,
+      "frames": 40,
+      "seekTime": 70.350514
+    },
+    {
+      "source": "comedies",
+      "title": "新婚夫妇",
+      "episode": 1,
+      "passed": true,
+      "startMs": 15892,
+      "engine": "HLS",
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1046.916999,
+      "frames": 30,
+      "seekTime": 390.373312
+    },
+    {
+      "source": "documentary",
+      "title": "爱迪生的一天",
+      "episode": 1,
+      "passed": true,
+      "startMs": 14487,
+      "engine": "HLS",
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1109.632,
+      "frames": 28,
+      "seekTime": 520.351071
+    }
+  ]
+}

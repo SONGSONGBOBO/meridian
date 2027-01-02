@@ -46,6 +46,18 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
 
     const handleKind = (kind: string) => {
       switch (kind) {
+        case 'sync':
+        case 'sync-notify':
+        case 'sync-sources':
+          schedule('sync', [['share-groups']], 180);
+          break;
+        case 'device-access':
+          schedule('device-access', [['system'], ['files'], ['settings'], ['share-groups'], ['directory-groups'], ['group-shortcut']], 80);
+          break;
+        case 'pair-request':
+          schedule('pair-request', [['pair-requests']], 80);
+          window.dispatchEvent(new Event('meridian:pair-request'));
+          break;
         case 'parse':
           schedule('parse', [['parse'], ['history', 'parse'], ['overview']], 90);
           schedule('dedup', [['downloads', 'check']], 240);
@@ -74,6 +86,12 @@ export function useServerEvents(enabled = true): ServerEventsStatus {
           break;
         case 'books':
           schedule('books', [['books']], 300);
+          break;
+        case 'music':
+          if (__MUSIC__) schedule('music', [['music']], 220);
+          break;
+        case 'music-jobs':
+          if (__MUSIC__ && __DOWNLOADS__) schedule('music-jobs', [['music-jobs']], 280);
           break;
         case 'book-sources':
           schedule('book-sources', [['book-sources'], ['books']], 250);

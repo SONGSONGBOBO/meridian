@@ -398,7 +398,10 @@ async fn save_checkpoint(weak: &Weak<AppInner>, active: &ActiveIndex) -> SaveRes
     let Some(inner) = weak.upgrade() else {
         return SaveResult::Gone;
     };
-    let service = AppService { inner };
+    let service = AppService {
+        inner,
+        directory_roots: None,
+    };
     if is_paused(&service.inner) {
         return SaveResult::Deferred;
     }
@@ -431,7 +434,10 @@ async fn is_current(weak: &Weak<AppInner>, active: &ActiveIndex) -> bool {
     let Some(inner) = weak.upgrade() else {
         return false;
     };
-    let service = AppService { inner };
+    let service = AppService {
+        inner,
+        directory_roots: None,
+    };
     service
         .active_file_index()
         .await
@@ -461,7 +467,10 @@ async fn wait_optional(deadline: Option<Instant>) {
 
 fn publish(weak: &Weak<AppInner>, kind: &str) {
     if let Some(inner) = weak.upgrade() {
-        let service = AppService { inner };
+        let service = AppService {
+            inner,
+            directory_roots: None,
+        };
         service.publish(kind);
     }
 }

@@ -1,6 +1,6 @@
 //! Local administration is only available in the bundled desktop webview.
 use super::DesktopState;
-use meridian_core::platform::share::{groups::lan_origin, DevicePermissions};
+use meridian_core::platform::share::{groups::lan_origin, DeviceAccess, DevicePermissions};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{State, WebviewWindow};
@@ -9,6 +9,19 @@ use tauri::{State, WebviewWindow};
 #[serde(tag = "action", rename_all = "camelCase")]
 pub(super) enum Command {
     List,
+    DirectoryList,
+    SaveDirectory {
+        id: Option<String>,
+        name: String,
+        paths: Vec<String>,
+    },
+    DeleteDirectory {
+        id: String,
+    },
+    DeviceAccess {
+        id: String,
+        access: DeviceAccess,
+    },
     Save {
         id: Option<String>,
         name: String,
@@ -83,6 +96,16 @@ pub(super) async fn share_groups(
         Ok(())
     };
     match command {
+        Command::DirectoryList => return Ok(json!(store.directory_groups()?)),
+        Command::SaveDirectory { id, name, paths } => {
+            tokio::task::spawn_blocking(move || store.save_directory_group(id, &name, paths))
+                .await
+                .map_err(|_| "目录检查失败")??;
+        }
+        Command::DeleteDirectory { id } => store.delete_directory_group(&id)?,
+        Command::DeviceAccess { id, access } => {
+            store.set_device_access(&id, access)?;
+        }
         Command::List => return Ok(json!(store.group_panel(None)?)),
         Command::Save {
             id,
@@ -115,6 +138,14 @@ pub(super) async fn share_groups(
             return Ok(json!(meridian_server::groups::leave(&store, &id).await?))
         }
         Command::Limits { id, limits } => store.configure_link(&id, Some(limits))?,
+    }
+    if let Some(service) = state
+        .service
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        service.publish("device-access");
     }
     Ok(Value::Null)
 }

@@ -12,6 +12,7 @@ import {
 import { finished, type Report } from './run.ts';
 import { skillList } from './skills.ts';
 import type { Settings } from './workflow.ts';
+import { v2Limits, type DeviceLimits } from '../pico/capabilities.ts';
 import './flow.css';
 
 interface Props {
@@ -25,6 +26,7 @@ interface Props {
   selected: number;
   disabled: boolean;
   report: Report | null;
+  limits?: DeviceLimits;
   alternate: ReadonlySet<string>;
   toggle: (id: string) => void;
   rehearse: () => void;
@@ -41,7 +43,7 @@ function exitLabel(nodes: FlowNode[], index: number, exit: string) {
 }
 
 export function FlowEditor({ flow, plan, error, dnf, pointing, settings, classes, selected, disabled, report,
-  select, update, alternate, toggle, rehearse, blocked }: Props) {
+  limits = v2Limits, select, update, alternate, toggle, rehearse, blocked }: Props) {
   const { nodes } = flow;
   const active = !!report && !finished(report);
   const index = active ? report.index : selected;
@@ -112,7 +114,7 @@ export function FlowEditor({ flow, plan, error, dnf, pointing, settings, classes
       <div className="vf-flow-head">
         <strong>{active ? '正在执行' : '执行路径'} · {nodes.length} 步</strong>
         <span>{plan && '最长路径含 ' + plan.longest + ' 次主要动作' + (dnf ? '，移动和转身另占次数' : '')}</span>
-        <span>总时限 30 秒 · 最多 5 次动作</span>
+        <span>总时限 {limits.maxRunMs / 1_000} 秒 · 最多 {limits.maxActions} 次动作</span>
       </div>
       <div className="vf-flow-body">
         <div className="vf-path">
@@ -166,7 +168,8 @@ export function FlowEditor({ flow, plan, error, dnf, pointing, settings, classes
               <input type="text" value={node.title} maxLength={32} onChange={(e) => replace({ ...node, title: e.target.value })} />
             </label>
             {field('步骤时限', String(node.seconds),
-              Array.from({ length: 30 }, (_, i) => [String(i + 1), (i + 1) + ' 秒']),
+              Array.from({ length: Math.max(1, Math.floor(limits.maxRunMs / 1_000)) },
+                (_, i) => [String(i + 1), (i + 1) + ' 秒']),
               (seconds) => replace({ ...node, seconds: Number(seconds) }))}
             {node.kind === 'wait' && field('等待出现', node.category, labels, (category) => replace({ ...node, category }))}
             {node.kind === 'branch' && <>

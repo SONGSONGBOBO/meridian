@@ -20,7 +20,7 @@ import {
 
 test('legacy non-interactive builds keep the standard workbench, all targets and yt-dlp', () => {
   const plan = releaseOptions([]);
-  assert.deepEqual(plan.features, ['files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail']);
+  assert.deepEqual(plan.features, ['files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music']);
   assert.deepEqual(plan.targets, ['server', 'portable', 'installer']);
   assert.equal(plan.suffix, '');
   assert.equal(plan.bundled, true);
@@ -70,6 +70,13 @@ test('legacy switches and custom selections agree, typos and empty selections fa
   }
 });
 
+test('music is lazy-selectable without the downloads UI and included in the media preset', () => {
+  assert.deepEqual(featuresFor('music'), ['files', 'music']);
+  assert.deepEqual(cargoFeatures(featuresFor('music')), ['--no-default-features', '--features', 'music']);
+  assert.deepEqual(featuresFor('files'), ['files']);
+  assert.ok(releaseOptions(['--preset', 'media']).features.includes('music'));
+});
+
 test('videos is independently selectable and legacy feature names stay stable', () => {
   const videos = releaseOptions(['--features', 'videos']);
   assert.deepEqual(videos.features, ['files', 'videos']);
@@ -79,8 +86,8 @@ test('videos is independently selectable and legacy feature names stay stable', 
   assert.equal(releaseOptions(['--features', 'books']).suffix, '-files-books');
 });
 
-test('everything is opt-in outside default full and the 64 base UI combinations', () => {
-  assert.deepEqual(optionalFeatures, ['downloads', 'library', 'clipboard', 'books', 'videos', 'mail']);
+test('everything is opt-in outside default full and the 128 base UI combinations', () => {
+  assert.deepEqual(optionalFeatures, ['downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music']);
   assert.deepEqual(optInUiFeatures, ['vision']);
   assert.deepEqual(backendFeatures, ['everything']);
   const full = releaseOptions([]);
@@ -88,20 +95,20 @@ test('everything is opt-in outside default full and the 64 base UI combinations'
   assert.equal(full.features.includes('vision'), false);
 
   const all = releaseOptions([
-    '--features', 'files,everything,mail,videos,books,clipboard,library,downloads',
+    '--features', 'files,everything,mail,videos,books,clipboard,library,downloads,music',
   ]);
   assert.deepEqual(all.features, [
-    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'everything',
+    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music', 'everything',
   ]);
-  assert.equal(all.suffix, '-files-downloads-library-clipboard-books-videos-mail-everything');
+  assert.equal(all.suffix, '-files-downloads-library-clipboard-books-videos-mail-music-everything');
   assert.equal(all.bundled, true);
   assert.deepEqual(cargoFeatures(all.features), [
-    '--no-default-features', '--features', 'downloads,library,clipboard,books,videos,mail,everything',
+    '--no-default-features', '--features', 'downloads,library,clipboard,books,videos,mail,music,everything',
   ]);
   assert.deepEqual(uiFeatures(all.features), full.features);
   assert.equal(
     desktopPlan(all, true).config.build.frontendDist,
-    '../../../.scratch/package-web/files-downloads-library-clipboard-books-videos-mail',
+    '../../../.scratch/package-web/files-downloads-library-clipboard-books-videos-mail-music',
   );
   assert.deepEqual(releaseManifest(all, 'Meridian-test', 'unsigned'), {
     name: 'Meridian-test',
@@ -154,16 +161,16 @@ test('vision is explicit outside full and composes with everything', () => {
 
   const fullVision = releaseOptions(['--features', 'full,vision']);
   assert.deepEqual(fullVision.features, [
-    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'vision',
+    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music', 'vision',
   ]);
-  assert.equal(fullVision.suffix, '-files-downloads-library-clipboard-books-videos-mail-vision');
+  assert.equal(fullVision.suffix, '-files-downloads-library-clipboard-books-videos-mail-music-vision');
   assert.deepEqual(cargoFeatures(fullVision.features), [
-    '--no-default-features', '--features', 'downloads,library,clipboard,books,videos,mail,vision',
+    '--no-default-features', '--features', 'downloads,library,clipboard,books,videos,mail,music,vision',
   ]);
   assert.deepEqual(uiFeatures(fullVision.features), fullVision.features);
   assert.equal(
     desktopPlan(fullVision, true).config.build.frontendDist,
-    '../../../.scratch/package-web/files-downloads-library-clipboard-books-videos-mail-vision',
+    '../../../.scratch/package-web/files-downloads-library-clipboard-books-videos-mail-music-vision',
   );
   assert.equal(desktopPlan(fullVision, true).config.identifier, undefined);
   assert.equal(desktopPlan(fullVision, true).config.productName, undefined);
@@ -354,16 +361,16 @@ test('vision profile composes with integrated builds while legacy full,vision st
     '--features', 'full,vision', '--vision-profile', 'full',
   ], { platform: 'win32' });
   assert.deepEqual(fullVision.features, [
-    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'vision',
+    'files', 'downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music', 'vision',
   ]);
   assert.equal(
     fullVision.suffix,
-    '-files-downloads-library-clipboard-books-videos-mail-vision-full-no-runtime',
+    '-files-downloads-library-clipboard-books-videos-mail-music-vision-full-no-runtime',
   );
   assert.deepEqual(cargoFeatures(fullVision.features, fullVision.visionProfile), [
     '--no-default-features',
     '--features',
-    'downloads,library,clipboard,books,videos,mail,vision,vision-onnx,vision-burn',
+    'downloads,library,clipboard,books,videos,mail,music,vision,vision-onnx,vision-burn',
   ]);
 
   const withEverything = releaseOptions([
@@ -493,7 +500,7 @@ test('installer config maps selected runtime files to vision-runtime Tauri resou
   ]), /白名单/);
 });
 
-test('all 128 UI subsets with backend off or on keep distinct output names', () => {
+test('all 256 UI subsets with backend off or on keep distinct output names', () => {
   const uiFeaturesList = [...optionalFeatures, ...optInUiFeatures];
   const subsets = names => Array.from({ length: 2 ** names.length }, (_, mask) =>
     names.filter((_, index) => mask & (1 << index)));

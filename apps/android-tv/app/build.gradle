@@ -59,5 +59,6 @@ tasks.withType(Test).configureEach {
     maxHeapSize = '2200m'
     // Each opt-in integration run uses a new, loopback-only server.
     inputs.property("fixture", providers.environmentVariable("MERIDIAN_TV_FIXTURE").orElse(""))
+    inputs.property("vodFixture", providers.environmentVariable("MERIDIAN_VOD_FIXTURE").orElse(""))
     inputs.property("liveSample", providers.environmentVariable("MERIDIAN_TV_LIVE_SAMPLE").orElse(""))
 }

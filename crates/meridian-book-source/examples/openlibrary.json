@@ -1,0 +1,76 @@
+{
+  "bookSourceName": "Open Library",
+  "bookSourceGroup": "国际图书",
+  "bookSourceUrl": "https://openlibrary.org",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://openlibrary\\.org/works/OL[0-9]+W(?:/[^?#]*)?$",
+  "concurrentRate": "1/1200",
+  "searchUrl": "/search.json?q={{key}}&page={{page}}&limit=24&fields=title,author_name,key,cover_i",
+  "ruleSearch": {
+    "bookList": "$.docs[*]",
+    "name": "$.title",
+    "author": "$.author_name[0]",
+    "bookUrl": "$.key"
+  },
+  "exploreUrl": "今日热门::/trending/daily.json?limit=24&&本周热门::/trending/weekly.json?limit=24",
+  "ruleExplore": {
+    "bookList": "$.works[*]",
+    "name": "$.title",
+    "author": "$.author_name[0]",
+    "bookUrl": "$.key"
+  },
+  "meridian": {
+    "mode": "site",
+    "searchPage": "/search",
+    "channels": [
+      {
+        "title": "今日热门",
+        "url": "/trending/daily.json?limit=24",
+        "kind": "rank"
+      },
+      {
+        "title": "本周热门",
+        "url": "/trending/weekly.json?limit=24",
+        "kind": "rank"
+      },
+      {
+        "title": "奇幻",
+        "url": "/subjects/fantasy.json?limit=24&offset={{(page-1)*24}}",
+        "kind": "category",
+        "rule": {
+          "bookList": "$.works[*]",
+          "name": "$.title",
+          "author": "$.authors[0].name",
+          "bookUrl": "$.key"
+        }
+      },
+      {
+        "title": "侦探",
+        "url": "/subjects/mystery.json?limit=24&offset={{(page-1)*24}}",
+        "kind": "category",
+        "rule": {
+          "bookList": "$.works[*]",
+          "name": "$.title",
+          "author": "$.authors[0].name",
+          "bookUrl": "$.key"
+        }
+      },
+      {
+        "title": "历史小说",
+        "url": "/subjects/historical_fiction.json?limit=24&offset={{(page-1)*24}}",
+        "kind": "category",
+        "rule": {
+          "bookList": "$.works[*]",
+          "name": "$.title",
+          "author": "$.authors[0].name",
+          "bookUrl": "$.key"
+        }
+      }
+    ]
+  },
+  "ruleBookInfo": {
+    "name": "$.title",
+    "intro": "$.description.value||$.description",
+    "kind": "$.subjects[0]"
+  }
+}

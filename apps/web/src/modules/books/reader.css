@@ -39,3 +39,9 @@
   .reader-progress small { font-size: 10px; }
   .reader footer { min-height: 62px; }
 }
+
+/* Reserve intrinsic space before lazy decoding so restoring a fractional
+   reading position works even when only the first page has decoded. */
+.edition-paper-roll { width: 100%; margin-inline: auto; }
+.edition-paper { display: block; width: 100%; height: auto; margin: 0; mix-blend-mode: multiply; }
+.edition-night .edition-paper { filter: invert(1); mix-blend-mode: screen; }

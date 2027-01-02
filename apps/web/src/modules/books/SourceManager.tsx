@@ -1,10 +1,13 @@
-import { useRef, useState } from 'react';
+import { lazy, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { AccountSettings, canIsolate, closeSiteWindows } from './SiteAccess';
 import {
   BookOpen,
   Check,
   CircleAlert,
   Download,
   FileJson,
+  Library,
   Pencil,
   RotateCcw,
   Search,
@@ -26,7 +29,11 @@ import {
 import { errorMessage } from '../../lib/api';
 import { sourceApi, type Site, type Definition } from './sources';
 import { SourceCheck } from './SourceCheck';
-import { examples } from './sourceExamples';
+import { originalSite } from './originPolicy';
+import { useSourceExamples } from './sourceExamples';
+import { SyncLink } from '../groups/SyncLink';
+
+const CatalogManager = lazy(() => import('./CatalogManager'));
 
 type Props = { sites: Site[]; manage: boolean; search: (site: Site) => void };
 type Editor = { text: string; site?: Site; restore?: boolean };
@@ -39,9 +46,13 @@ export default function SourceManager({ sites, manage, search }: Props) {
   const [remove, setRemove] = useState<Site | null>(null);
   const [testing, setTesting] = useState<Site | null>(null);
   const [page, setPage] = useState(0);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const client = useQueryClient();
+  const examples = useSourceExamples(manage).filter(e => e.raw);
   const available = examples.filter((example) => !sites.some((s) => s.address === example.address));
-  const [chosen, setChosen] = useState('');
+  const [params] = useSearchParams();
+  const [chosen, setChosen] = useState(params.get('example') || '');
+  const [account, setAccount] = useState<Site | null>(null);
   const example = available.find((v) => v.address === chosen) ?? available[0];
   const filtered = sites.filter((s) =>
     [s.name, s.group, s.address].join(' ').toLowerCase().includes(filter.trim().toLowerCase()),
@@ -50,6 +61,8 @@ export default function SourceManager({ sites, manage, search }: Props) {
   function refresh() {
     void client.invalidateQueries({ queryKey: ['books'] });
     void client.invalidateQueries({ queryKey: ['book-sources'] });
+    client.removeQueries({ queryKey: ['book-feed'], type: 'inactive' });
+    client.removeQueries({ queryKey: ['book-menu'], type: 'inactive' });
   }
   async function run(work: () => Promise<unknown>) {
     setBusy(true);
@@ -67,6 +80,9 @@ export default function SourceManager({ sites, manage, search }: Props) {
       setEditor({ text: JSON.stringify(await sourceApi.raw(site.id, restore), null, 2), site, restore }),
     );
   }
+  if (manage && catalogOpen) {
+    return <CatalogManager sites={sites} manage={manage} close={() => setCatalogOpen(false)} />;
+  }
   return (
     <>
       <div className="flex flex-wrap items-center gap-3">
@@ -76,6 +92,12 @@ export default function SourceManager({ sites, manage, search }: Props) {
             {sites.filter((s) => s.enabled).length} / {sites.length} 已启用
           </span>
         </h2>
+        {manage && (
+          <Button variant="secondary" onClick={() => setCatalogOpen(true)}>
+            <Library size={16} />
+            本地书目
+          </Button>
+        )}
         {manage && (
           <Button variant="primary" onClick={() => setEditor({ text: '' })}>
             <FileJson size={16} />
@@ -133,7 +155,7 @@ export default function SourceManager({ sites, manage, search }: Props) {
               ))}
             </select>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              {example.hint}。启用并检索后才访问网站。
+              {example.hint}。启用后进入发现或主动检索时访问网站。
             </p>
           </div>
           <Button onClick={() => setEditor({ text: example.raw })}>查看示例规则</Button>
@@ -165,15 +187,80 @@ export default function SourceManager({ sites, manage, search }: Props) {
                     />
                     <strong className="truncate">{s.name}</strong>
                     <span className="shrink-0 text-xs text-muted-foreground">
-                      {s.kind === 3 ? '文件' : s.kind === 0 ? '文本' : '其他'}　v{s.revision}
+                      {s.kind === 3
+                        ? '文件'
+                        : s.capabilities.reader
+                          ? '内置阅读'
+                          : s.issue
+                            ? '待检查'
+                            : s.capabilities.publicArticle
+                              ? '原站 · 公开章保存'
+                              : '原站阅读'}
+                      　v{s.revision}
                     </span>
                   </div>
                   <p className="mt-1 truncate text-xs text-muted-foreground">
                     {[s.group, s.address, s.books + ' 本收藏'].filter(Boolean).join('　')}
                   </p>
+                  {!s.issue && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {[
+                        s.capabilities.private ? '仅限本机' : null,
+                        s.capabilities.channels ? s.capabilities.channels + ' 个栏目' : null,
+                        s.capabilities.aggregate
+                          ? '聚合搜索'
+                          : originalSite(s)
+                            ? '原站搜索'
+                            : s.searchable
+                              ? '站内搜索'
+                              : null,
+                        s.capabilities.download ? '可下载' : null,
+                        s.priority > 0 ? '优先检索' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  )}
+                  {s.capabilities.exploreIssue && (
+                    <p className="text-xs text-warning">部分栏目不可用 · {s.capabilities.exploreIssue}</p>
+                  )}
                   {s.issue && <p className="mt-1 break-all text-xs text-warning">{s.issue}</p>}
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
+                  {manage && <SyncLink kind="book" localId={s.id} name={s.name} disabled={busy} />}
+                  {manage &&
+                    s.capabilities.channels === 0 &&
+                    examples.some((e) => e.address === s.address && /exploreUrl|"channels"/.test(e.raw)) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setEditor({ text: examples.find((e) => e.address === s.address)!.raw, site: s })
+                        }
+                      >
+                        查看新版示例
+                      </Button>
+                    )}
+                  {s.enabled && s.capabilities.channels > 0 && (
+                    <Button size="sm" variant="ghost" asChild>
+                      <Link to={'/books?view=discover&site=' + s.id}>浏览</Link>
+                    </Button>
+                  )}
+                  {(s.capabilities.loginUrl || canIsolate(s)) && (
+                    <Button size="sm" variant="ghost" onClick={() => setAccount(s)}>
+                      {s.capabilities.loginUrl ? '原站账号' : '浏览空间'}
+                    </Button>
+                  )}
+                  {manage && s.enabled && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => run(() => sourceApi.priority(s, s.priority > 0 ? 0 : 50))}
+                    >
+                      {s.priority > 0 ? '取消优先' : '优先'}
+                    </Button>
+                  )}
                   {manage && s.enabled && (
                     <Button size="sm" variant="ghost" onClick={() => setTesting(s)}>
                       检测
@@ -223,7 +310,12 @@ export default function SourceManager({ sites, manage, search }: Props) {
                         size="sm"
                         variant={s.enabled ? 'secondary' : 'soft'}
                         disabled={busy || !!s.issue}
-                        onClick={() => run(() => sourceApi.toggle(s))}
+                        onClick={() =>
+                          run(async () => {
+                            if (s.enabled) await closeSiteWindows(s);
+                            await sourceApi.toggle(s);
+                          })
+                        }
                       >
                         {s.enabled ? '停用' : '启用'}
                       </Button>
@@ -247,6 +339,7 @@ export default function SourceManager({ sites, manage, search }: Props) {
           )}
         </>
       )}
+      {account && <AccountSettings site={account} close={() => setAccount(null)} />}
       {testing && <SourceCheck site={testing} close={() => setTesting(null)} />}
       {editor && (
         <SourceEditor initial={editor} sites={sites} close={() => setEditor(null)} refresh={refresh} />
@@ -272,6 +365,7 @@ export default function SourceManager({ sites, manage, search }: Props) {
                 loading={busy}
                 onClick={() =>
                   run(async () => {
+                    await closeSiteWindows(remove);
                     await sourceApi.remove(remove.id);
                     setRemove(null);
                   })
@@ -321,6 +415,7 @@ function SourceEditor({
     setBusy(true);
     try {
       if (checked) {
+        if (initial.site?.enabled) await closeSiteWindows(initial.site);
         const r = await sourceApi.import(checked.payload, true, onlyValid);
         toast.success(
           `已保存 ${r.saved} 条，未变化 ${r.unchanged} 条，跳过 ${r.skipped} 条。新规则需手动启用。`,

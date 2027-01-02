@@ -1,11 +1,12 @@
 //! Static URL plans. All tokens are parsed at import, including POST bodies.
 //! Only page arithmetic and known literals are accepted, never JS evaluation.
-use crate::{err, Result};
+use crate::{err, network::url, Result};
 use encoding_rs::Encoding;
 use regex::Regex;
 use std::sync::LazyLock;
+use url::Url;
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 enum Piece {
     Literal(String),
     Keyword,
@@ -13,10 +14,39 @@ enum Piece {
     Choice(Vec<Plan>),
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug, Eq, PartialEq, Hash)]
 pub(super) struct Plan {
     pieces: Vec<Piece>,
     pub paged: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub(super) struct PlanKey(Plan);
+
+// Only strip the authority. URL-normalizing an incomplete path would resolve
+// the dot in "/rank/.{{page}}" before the page number was substituted.
+fn strip_same_origin(prefix: &mut String, base: &Url) {
+    let Some((scheme, rest)) = prefix.split_once("://") else {
+        return;
+    };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return;
+    }
+    let Some(start) = rest.find(['/', '?', '#', '\\']) else {
+        return;
+    };
+    let suffix = &rest[start..];
+    if !suffix.starts_with('/') || suffix.starts_with("//") {
+        return;
+    }
+    let cut = prefix.len() - suffix.len();
+    if Url::parse(&prefix[..cut]).is_ok_and(|origin| {
+        origin.origin() == base.origin()
+            && origin.username().is_empty()
+            && origin.password().is_none()
+    }) {
+        prefix.drain(..cut);
+    }
 }
 
 fn page_expr(src: &str) -> Result<Piece> {
@@ -109,6 +139,55 @@ impl Plan {
         self.write(&keyword, page, &mut output)?;
         Ok(output)
     }
+    pub(super) fn choice_pages(&self) -> u32 {
+        let mut pages = 1;
+        for piece in &self.pieces {
+            if let Piece::Choice(values) = piece {
+                pages = pages
+                    .max(values.len().max(1) as u32)
+                    .max(values.iter().map(Plan::choice_pages).max().unwrap_or(1));
+            }
+        }
+        pages
+    }
+    fn folded(&self) -> Self {
+        let mut pieces = Vec::with_capacity(self.pieces.len());
+        for piece in &self.pieces {
+            match piece {
+                Piece::Literal(value) => {
+                    if value.is_empty() {
+                        continue;
+                    }
+                    if let Some(Piece::Literal(last)) = pieces.last_mut() {
+                        last.push_str(value);
+                    } else {
+                        pieces.push(piece.clone());
+                    }
+                }
+                Piece::Choice(values) => {
+                    pieces.push(Piece::Choice(values.iter().map(Plan::folded).collect()))
+                }
+                other => pieces.push(other.clone()),
+            }
+        }
+        Self {
+            pieces,
+            paged: self.paged,
+        }
+    }
+
+    /// Retain every dynamic branch and distinguish it from literal text.
+    pub(super) fn key(&self, base: Option<&Url>) -> Result<PlanKey> {
+        let mut plan = self.folded();
+        if let Some(base) = base {
+            match plan.pieces.as_mut_slice() {
+                [Piece::Literal(value)] => *value = url(Some(base), value)?.into(),
+                [Piece::Literal(prefix), ..] => strip_same_origin(prefix, base),
+                _ => {}
+            }
+        }
+        Ok(PlanKey(plan))
+    }
     fn write(&self, key: &str, page: u32, out: &mut String) -> Result<()> {
         for part in &self.pieces {
             match part {
@@ -134,6 +213,25 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_paths_keep_dots_and_branch_boundaries() {
+        let base = Url::parse("https://books.example.org/").unwrap();
+        let key = |raw: &str| {
+            Plan::compile(raw, base.as_str())
+                .unwrap()
+                .key(Some(&base))
+                .unwrap()
+        };
+        assert_ne!(key("/rank/.{{page}}"), key("/rank/{{page}}"));
+        assert_ne!(key("/rank/..{{page}}"), key("/{{page}}"));
+        assert_eq!(
+            key("/rank/.{{page}}"),
+            key("https://BOOKS.example.org/rank/.{{page}}")
+        );
+        assert_eq!(key("{{baseUrl}}/rank/{{page}}"), key("/rank/{{page}}"));
+        assert_ne!(key("/rank/<a,b,c,d>"), key("/rank/<a,b,c,e>"));
+    }
+
     #[test]
     fn compile_paging_and_encoding() {
         let p = Plan::compile(

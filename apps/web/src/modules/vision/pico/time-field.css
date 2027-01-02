@@ -1,0 +1,26 @@
+.vp-duration {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  font-variant-numeric: tabular-nums; color: var(--foreground);
+}
+.vt-tools .vp-duration { margin-right: auto; }
+.vt-tools .vp-duration label, .vk-layout .vp-duration label {
+  display: inline-flex; width: auto; gap: 6px; margin: 0; align-items: center;
+}
+.vt-tools .vp-duration input, .vk-layout .vp-duration input[type=number] { width: 82px; }
+.vp-duration > span { color: var(--muted-foreground); }
+.vp-duration input[aria-invalid=true] { border-color: var(--destructive); }
+.vr-root .vp-duration button {
+  display: inline-flex; gap: 5px; align-items: center; background: var(--card);
+  color: var(--muted-foreground); border: 1px solid var(--border-strong); border-radius: 6px;
+  min-height: 32px; padding: 4px 9px; font: inherit;
+}
+.vr-root .vp-duration button[aria-pressed=true] {
+  color: var(--vr-cobalt); border-color: currentColor;
+  background: color-mix(in srgb,var(--vr-cobalt) 9%,var(--card)); font-weight: 600;
+}
+.vr-root .vp-duration button:focus-visible { outline: 2px solid var(--vr-cobalt); outline-offset: 2px; }
+.vk-range-help { flex-basis: 100%; line-height: 1.6; color: var(--muted-foreground); }
+.vk-track .vk-variation {
+  background: repeating-linear-gradient(120deg,transparent 0 2px,var(--vr-cobalt) 2px 4px); opacity: .75;
+}
+.vt-report > .vr-button { margin-left: 12px; }

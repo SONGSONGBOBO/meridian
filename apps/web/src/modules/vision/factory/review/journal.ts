@@ -5,6 +5,7 @@ import type { RecognitionSettings } from '../../recognition/logic';
 import type { Size, Calibration } from '../calibration.ts';
 import type { Flow } from '../flow.ts';
 import type { Input, Report } from '../run.ts';
+import type { DeviceLimits } from '../../pico/capabilities.ts';
 import { validBox, type Inspector, type Program, type Settings } from '../workflow.ts';
 
 export const MAX_FRAMES = 400;
@@ -68,6 +69,8 @@ export interface Recording {
   duration: number;
   mode: Report['mode'];
   limit: number;
+  durationMs?: number;
+  limits?: DeviceLimits;
   sent: number;
   acknowledged: number;
   verified: number;
@@ -107,11 +110,12 @@ export class RunJournal {
       source: options.source, revision: options.revision,
       inference: { modelId, backend, confidence, ocr, roi: roi && { x: roi.x, y: roi.y, w: roi.w, h: roi.h } },
       settings: structuredClone({ bindings, confidence: threshold, stableFrames, action, slot, reach, lane, move, turn, skills,
-        requireIdentity: program.settings.requireIdentity }),
+        arrowKeys: program.settings.arrowKeys, requireIdentity: program.settings.requireIdentity }),
       flow: program.plan && { nodes: structuredClone(program.plan.nodes) },
       calibration: program.calibration && structuredClone(program.calibration),
       group: this.keep ? options.group : undefined,
       startFrame: 0, startCapture: 0, duration: 0, mode: 'mock', limit: 0,
+      limits: program.limits && structuredClone(program.limits),
       sent: 0, acknowledged: 0, verified: 0, outcome: 'stopped', reason: '',
       frames: [], events: [], visited: [], imageBytes: 0, truncated: false, restricted: false,
     };
@@ -195,6 +199,8 @@ export class RunJournal {
     if (report.visited.length > record.visited.length) add('transition');
     record.mode = report.mode;
     record.limit = report.limit;
+    record.durationMs = report.durationMs;
+    record.limits = structuredClone(report.limits);
     record.sent = report.sent;
     record.acknowledged = report.acknowledged;
     record.verified = report.verified;

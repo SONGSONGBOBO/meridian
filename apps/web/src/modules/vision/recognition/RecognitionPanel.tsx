@@ -1,5 +1,9 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActionPanel } from '../actions/ActionPanel';
+import { invoke } from '@tauri-apps/api/core';
+import { getRuntime } from '../../../lib/runtime';
+import { PicoSource, type Selection } from '../pico/PicoSource';
+import { v2Limits } from '../pico/capabilities';
 import type { CombatFrame } from '../factory/combat';
 import type { Aim } from '../factory/calibration';
 import {
@@ -41,6 +45,11 @@ export function RecognitionPanel({
 }: VisionPanelProps & { factory?: boolean; suspended?: boolean }) {
   const [workingProject, setWorkingProject] = useState<Project>(project);
   const [synchronized, setSynchronized] = useState(true);
+  const runtime = getRuntime();
+  const canSelectPico = factory && runtime.desktop && runtime.platform === 'windows';
+  const [localPico, setLocalPico] = useState(false);
+  const [picoTesting, setPicoTesting] = useState(false);
+  const [device, setDevice] = useState<Selection>({ serial: '', limits: v2Limits });
   const [combat, setCombat] = useState<CombatFrame | null>(null);
   const [aim, setAim] = useState<Aim | null>(null);
   const workingRef = useRef(project);
@@ -214,7 +223,13 @@ export function RecognitionPanel({
     config.setRoiEditing(false);
   }
 
-  function changeSource(next: typeof media.source) {
+  function changeSource(next: typeof media.source, local = false) {
+    if (local !== localPico) {
+      session.resetForContextChange('已变更采集来源，请重新授权。');
+      setLocalPico(local);
+      setDevice({ serial: '', limits: v2Limits });
+      session.setConsent(false);
+    }
     warmup.cancel();
     media.selectSource(next);
     config.setRoiEditing(false);
@@ -247,7 +262,8 @@ export function RecognitionPanel({
   function startDisplay() {
     warmup.cancel();
     config.setRoiEditing(false);
-    void session.startDisplayCapture();
+    if (localPico && (!device.target || !canSelectPico)) return;
+    void session.startDisplayCapture(localPico ? device.target : undefined);
   }
 
   function stopDisplay() {
@@ -302,13 +318,22 @@ export function RecognitionPanel({
     media.source === 'display' && session.phase === 'running' && session.captureActive;
   const displayDisabled =
     !session.consent ||
-    !session.captureSupport.supported ||
+    (localPico ? picoTesting || !device.target : !session.captureSupport.supported) ||
     settingsErrors.length > 0 ||
     session.acquiring;
+  const localBinding = localPico ? {
+    captureId: session.nativeId ?? '',
+    serial: device.serial,
+    limits: device.limits,
+    invoke,
+  } : undefined;
 
   return (
     <section className={`vr-root${session.phase === 'running' ? ' is-running' : ''}`} aria-label={factory ? '自动化工厂' : '识别与动作联动'}>
       <RecognitionSourceBar
+        selectLocal={canSelectPico ? () => changeSource('display', true) : undefined}
+        localPico={localPico && <PicoSource project={project.id} value={device} change={setDevice} onTesting={setPicoTesting}
+          locked={displayRunning || session.acquiring} />}
         factory={factory}
         source={media.source}
         onSourceChange={changeSource}
@@ -397,11 +422,16 @@ export function RecognitionPanel({
             previewRef={session.previewRef}
             sampleUrl={media.source === 'sample' ? media.imageUrl : null}
             modelId={config.modelId}
+            detectionHz={config.rates.capture}
+            setDetectionHz={config.setDetectionHz}
             context={JSON.stringify([
               workingProject.revision, config.settings, media.source, media.videoUrl,
-              media.sampleId, session.captureGroupRef.current, stageDimensions, session.scene,
+              media.sampleId, session.captureGroupRef.current, stageDimensions, session.scene, session.nativeId,
+              localPico ? [device.serial, device.limits.maxActions, device.limits.maxRunMs,
+                device.limits.maxHoldMs, device.limits.maxPatterns, device.limits.stateLeaseMs].join(':') : '',
             ])}
             input={{
+              local: localBinding,
               dimensions: stageDimensions,
               image: session.lastFrameRef.current,
               observation: session.evidence,
@@ -434,7 +464,7 @@ export function RecognitionPanel({
             captureActive={session.captureActive}
             previewRef={session.previewRef}
             frameId={session.frameId}
-            synchronized={synchronized && session.phase === 'running'}
+            synchronized={(localPico || synchronized) && session.phase === 'running'}
             dimensions={stageDimensions}
             observation={
               session.matched?.frameId === session.frameId
@@ -456,7 +486,7 @@ export function RecognitionPanel({
             }}
             onVideoEnded={session.handleVideoEnded}
           />
-          {session.phase === 'running' && media.source !== 'sample' && (
+          {session.phase === 'running' && !localPico && media.source !== 'sample' && (
             <PreviewControls
               videoRef={media.videoRef}
               replay={media.source === 'video'}

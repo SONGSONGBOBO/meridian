@@ -12,13 +12,22 @@ use crate::service::AppService;
 use std::path::PathBuf;
 
 impl AppService {
+    /// Request-local view. Never mutate the shared remote-root list or the primary root.
+    pub fn with_directory_roots(&self, roots: std::sync::Arc<Vec<access::RemoteRoot>>) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            directory_roots: Some(roots),
+        }
+    }
+
     pub(crate) fn access_context(&self, scope: AccessScope) -> AccessContext {
-        let remote_roots = self
-            .inner
-            .remote_roots
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
+        let remote_roots = self.directory_roots.as_deref().cloned().unwrap_or_else(|| {
+            self.inner
+                .remote_roots
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        });
         let mut ctx = AccessContext::new(
             scope,
             self.inner.root.clone(),
@@ -26,6 +35,10 @@ impl AppService {
             remote_roots,
         );
         ctx.cache = self.inner.browse.clone();
+        if self.directory_roots.is_some() {
+            ctx.scope = AccessScope::Remote;
+            ctx.directories_only = true;
+        }
         ctx
     }
 
@@ -149,6 +162,12 @@ impl AppService {
     }
 
     pub async fn file_facets_scoped(&self, scope: AccessScope) -> Result<FileFacets, CoreError> {
+        if self.directory_roots.is_some() {
+            return Ok(FileFacets {
+                tags: vec![],
+                authors: vec![],
+            });
+        }
         let roots = self
             .remote_root_infos()
             .into_iter()

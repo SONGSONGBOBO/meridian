@@ -9,14 +9,15 @@ description = "Meridian desktop shell for Windows and macOS, powered by Tauri 2.
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = ["downloads", "library", "clipboard", "books", "videos", "mail"]
+default = ["downloads", "library", "clipboard", "books", "videos", "mail", "music"]
+music = ["meridian-core/music", "meridian-server/music"]
 mail = ["dep:meridian-mail", "dep:notify-rust", "dep:base64", "dep:tempfile", "meridian-server/mail"]
 downloads = ["meridian-core/downloads", "meridian-server/downloads"]
 library = ["meridian-core/library", "meridian-server/library"]
 clipboard = ["meridian-core/clipboard", "meridian-server/clipboard"]
-books = ["meridian-core/books", "meridian-server/books"]
+books = ["meridian-core/books", "meridian-server/books", "dep:webview2-com", "dep:windows-core", "dep:tempfile", "tauri/unstable"]
 videos = ["meridian-core/videos", "meridian-server/videos", "dep:webview2-com", "dep:windows-core", "dep:sha2"]
-vision = ["meridian-core/vision", "meridian-server/vision", "dep:windows-capture"]
+vision = ["meridian-core/vision", "meridian-server/vision", "dep:windows-capture", "dep:meridian-pico-link"]
 vision-standalone = ["vision", "meridian-server/vision-standalone"]
 vision-onnx = ["vision", "meridian-server/vision-onnx"]
 vision-burn = ["vision", "meridian-server/vision-burn"]
@@ -38,6 +39,9 @@ tempfile = { version = "3", optional = true }
 meridian-server = { default-features = false, path = "../../../crates/meridian-server" }
 uuid.workspace = true
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+keyring = { version = "3.6", features = ["windows-native", "apple-native"] }
+
 [target.'cfg(target_os="macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard"] }
 
@@ -46,6 +50,7 @@ sha2 = { workspace = true, optional = true }
 webview2-com = { version = "0.39", optional = true }
 windows-core = { version = "=0.62.2", optional = true }
 windows-capture = { version = "=2.1.0", optional = true }
+meridian-pico-link = { path = "../../../tools/vision/pico/link", optional = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

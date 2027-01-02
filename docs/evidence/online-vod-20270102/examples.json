@@ -1,0 +1,32 @@
+{
+  "when": "2027-01-02T07:48:27.640Z",
+  "label": "examples",
+  "passed": true,
+  "observed": [
+    {
+      "width": 1280,
+      "height": 720,
+      "duration": 120,
+      "frames": 31,
+      "time": 65.2842
+    },
+    {
+      "width": 640,
+      "height": 360,
+      "duration": 120,
+      "frames": 30,
+      "time": 65.2647
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "duration": 120,
+      "frames": 45,
+      "time": 65.2781
+    }
+  ],
+  "merged": true,
+  "sources": 2,
+  "search": true,
+  "poster": true
+}

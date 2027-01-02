@@ -30,7 +30,7 @@ impl AppService {
             FROM books b JOIN book_sections s ON b.id=s.book_id WHERE b.id=? AND b.root_id=(SELECT id FROM active_root) AND s.ordinal=?")
             .bind(id).bind(section).fetch_optional(self.pool()).await?.ok_or_else(||CoreError::not_found("章节不存在"))?;
         if key.starts_with("web-") {
-            let text = self.online_text(id, section, false).await?;
+            let text = self.online_text(id, section, None).await?;
             return Ok(Chapter {
                 section,
                 title,
@@ -58,9 +58,21 @@ impl AppService {
             return Err(CoreError::bad_request("搜索词过长"));
         }
         Ok(sqlx::query(
-            "SELECT ordinal,title FROM book_sections WHERE book_id=? AND ordinal>=?
+            "SELECT s.ordinal,s.title,l.ordinal IS NOT NULL AS locked,c.url AS website,
+                 CASE WHEN l.ordinal IS NOT NULL THEN 'locked' WHEN c.url IS NULL THEN 'local'
+                      WHEN cache.saved=1 THEN 'saved' WHEN cache.saved=0 THEN 'cached'
+                      WHEN src.enabled AND json_extract(p.features,'$.reader')=1 THEN 'online' ELSE 'unavailable' END AS availability,
+                 coalesce(l.ordinal IS NULL AND src.enabled=1 AND json_extract(p.features,'$.download')=1,0) AS can_save
+                FROM book_sections s
+                LEFT JOIN online_books o ON o.book_id=s.book_id
+                LEFT JOIN book_sources src ON src.id=o.source_id
+                LEFT JOIN book_source_profiles p ON p.source_id=o.source_id AND p.revision=src.revision
+                LEFT JOIN book_chapter_cache cache ON cache.book_id=s.book_id AND cache.ordinal=s.ordinal
+                LEFT JOIN online_chapters c ON c.book_id=s.book_id AND c.ordinal=s.ordinal
+                LEFT JOIN book_locked_chapters l ON l.book_id=s.book_id AND l.ordinal=s.ordinal
+                WHERE s.book_id=? AND s.ordinal>=?
                 AND EXISTS(SELECT 1 FROM books WHERE id=? AND root_id=(SELECT id FROM active_root))
-                AND (?='' OR instr(lower(title),lower(?))>0) ORDER BY ordinal LIMIT 101",
+                AND (?='' OR instr(lower(s.title),lower(?))>0) ORDER BY s.ordinal LIMIT 101",
         )
         .bind(id)
         .bind(start)
@@ -68,6 +80,7 @@ impl AppService {
         .bind(q)
         .bind(q)
         .map(|r: SqliteRow| Heading {
+            locked:r.get("locked"),url:r.get("website"),availability:r.get("availability"),can_save:r.get("can_save"),
             section: r.get("ordinal"),
             title: r.get("title"),
         })
@@ -99,6 +112,26 @@ impl AppService {
         }
         self.publish("books");
         Ok(())
+    }
+
+    /// Device readers may have been offline for days. Never overwrite newer
+    /// progress (including another device's) without an explicit re-confirmation.
+    pub async fn merge_book_position(
+        &self,
+        id: &str,
+        pos: Position,
+        expected: Option<i64>,
+    ) -> Result<i64> {
+        pos.validate()?;
+        let now = now_ms().max(expected.unwrap_or(0).saturating_add(1));
+        let changed=sqlx::query("UPDATE books SET section=?,fraction=?,read_at=? WHERE id=? AND root_id=(SELECT id FROM active_root) AND read_at IS ? AND sections=? AND format<>'pdf'")
+            .bind(pos.section).bind(pos.fraction).bind(now).bind(id).bind(expected).bind(pos.sections)
+            .execute(self.pool()).await?;
+        if changed.rows_affected() != 1 {
+            return Err(CoreError::conflict("主机进度或目录已变化，请核对后再同步"));
+        }
+        self.publish("books");
+        Ok(now)
     }
 
     pub async fn book_marks(&self, id: &str) -> Result<Vec<Mark>> {

@@ -125,6 +125,8 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
     var pending by remember { mutableStateOf<Media?>(null) }
     val probe = remember { PlaybackProbe(context) }
     val player = remember { buildPlayer(context, connection, audioOnly, probe) }
+    val ledger by rememberUpdatedState(model.personal.forServer(connection.server))
+    val personalPlayback = remember { ledger != null }
     var view by remember { mutableStateOf<RemotePlayerView?>(null) }
     val save: () -> Unit =
         remember(player) {
@@ -136,7 +138,8 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                 val current = position to player.duration
                 if (loaded && position >= 0 && previous != current) {
                     previous = current
-                    model.progress(namespace, file, position, current.second)
+                    if (!personalPlayback || ledger != null)
+                        model.progress(namespace, file, position, current.second, ledger.takeIf { personalPlayback })
                 }
             }
         }
@@ -144,8 +147,19 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
     DisposableEffect(player, lifecycle) {
         var session: MediaSession? = null
         var firstResume = true
+        if (!audioOnly) ledger?.let { active ->
+            file.videoKey()?.let(active::beginPlayback)
+            player.setPlaybackSpeed(active.preferences().rate.toFloat())
+        }
         val listener =
             object : Player.Listener {
+                override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                    val rate = playbackParameters.speed
+                    val active = ledger ?: return
+                    if (!audioOnly && rate in 0.5f..2f && active.preferences().rate.toFloat() != rate)
+                        active.preference(rate = rate.toDouble())
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
                         loaded = true

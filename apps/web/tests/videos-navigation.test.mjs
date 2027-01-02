@@ -18,28 +18,35 @@ import {
 } from '../src/modules/videos/navigationState.ts';
 import { mobileNavigation } from '../src/platform/mobileNavigation.ts';
 
-test('desktop and mobile navigation expose videos only when enabled', async () => {
+test('desktop navigation keeps music independent of videos and live TV', async () => {
   Object.assign(globalThis, {
     __DOWNLOADS__: true,
     __LIBRARY__: true,
     __CLIPBOARD__: true,
     __BOOKS__: true,
     __VIDEOS__: true,
+    __MUSIC__: true,
     __VISION__: false,
   });
   const enabled = await import('../src/platform/registry.ts?video=enabled');
   assert.deepEqual(
     enabled.MEDIA_VAULT_MODULE.navItems.map((item) => item.id),
-    ['files', 'videos', 'live', 'downloads', 'library', 'books', 'clipboard'],
+    ['files', 'videos', 'live', 'music', 'downloads', 'library', 'books', 'clipboard'],
   );
   assert.equal(enabled.findNavItem('/videos').id, 'videos');
   assert.equal(enabled.findNavItem('/videos').to, '/videos');
   assert.equal(enabled.isNavActive(enabled.findNavItem('/videos'), '/videos'), true);
-
+  assert.equal(enabled.findNavItem('/music').id, 'music');
   assert.equal(enabled.findNavItem('/live').id, 'live');
-  assert.ok(mobileNavigation(enabled.MEDIA_VAULT_MODULE.navItems).more.some(item => item.id === 'live'));
+  const dock = mobileNavigation(enabled.MEDIA_VAULT_MODULE.navItems);
+  assert.deepEqual(dock.visible.map(item => item.id), ['files', 'videos', 'downloads', 'clipboard']);
+  assert.ok(dock.more.some(item => item.id === 'music'));
 
   globalThis.__VIDEOS__ = false;
+  const musicOnly = await import('../src/platform/registry.ts?onlyMusic');
+  assert.equal(musicOnly.findNavItem('/music').id, 'music');
+  assert.ok(!musicOnly.MEDIA_VAULT_MODULE.navItems.some(item => ['videos', 'live'].includes(item.id)));
+  globalThis.__MUSIC__ = false;
   const disabled = await import('../src/platform/registry.ts?video=disabled');
   assert.deepEqual(
     disabled.MEDIA_VAULT_MODULE.navItems.map((item) => item.id),

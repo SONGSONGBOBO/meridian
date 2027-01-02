@@ -185,6 +185,7 @@ pub(crate) struct Listing {
 
 pub(crate) async fn list(
     State(state): State<AppState>,
+    directories: Option<Extension<crate::http::DirectoryView>>,
     Extension(identity): Extension<ClientIdentity>,
     via: Option<Extension<Delegation>>,
 ) -> Result<Json<Listing>, Failure> {
@@ -195,7 +196,14 @@ pub(crate) async fn list(
             active: Some(session.peer),
         }));
     }
-    let groups = match (state.auth.share_devices.as_ref(), identity.device_id) {
+    let groups = match (
+        state
+            .auth
+            .share_devices
+            .as_ref()
+            .filter(|_| directories.is_none()),
+        identity.device_id,
+    ) {
         (Some(store), Some(member)) => {
             store
                 .group_panel(Some(&member))

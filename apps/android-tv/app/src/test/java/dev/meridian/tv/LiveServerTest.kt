@@ -20,25 +20,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LiveServerTest {
+    private suspend fun pair(origin: String, name: String): Server {
+        val request = Transport.pair(origin, "request", "name", name)
+        assertTrue(request.getString("code").matches(Regex("[0-9]{6}")))
+        val token =
+            withTimeout(12_000) {
+                var token = ""
+                while (token.isEmpty()) {
+                    delay(550)
+                    token =
+                        Transport.pair(origin, "poll", "secret", request.getString("secret"))
+                            .optString("token")
+                }
+                token
+            }
+        return Server.direct(origin, token)
+    }
+
     @Test
     fun pairBrowseAndSeek() {
         val origin = System.getenv("MERIDIAN_TV_FIXTURE").orEmpty()
         assumeTrue(Regex("http://127[.]0[.]0[.]1:[0-9]+").matches(origin))
         runBlocking {
-            val request = Transport.pair(origin, "request", "name", "TV roundtrip")
-            assertTrue(request.getString("code").matches(Regex("[0-9]{6}")))
-            val token =
-                withTimeout(12_000) {
-                    var token = ""
-                    while (token.isEmpty()) {
-                        delay(550)
-                        token =
-                            Transport.pair(origin, "poll", "secret", request.getString("secret"))
-                                .optString("token")
-                    }
-                    token
-                }
-            val hub = Server.direct(origin, token)
+            val hub = pair(origin, "TV roundtrip")
             val hubInfo = hub.info()
             assertTrue(hubInfo.groups)
             val host = hub.connect(hub.peers().single())
@@ -52,28 +56,20 @@ class LiveServerTest {
             val file = host.files("", 0).entries.single { it.kind == "video" }
             val movie = host.library(0).entries.single()
             assertEquals(file.path, movie.path)
-            val (checked, subs) = host.inspect(movie)
-            assertEquals(file.version, checked.version)
-            assertEquals(1, subs.size)
-            val item = playlistItem(Playback(checked, subs, 0, false), host)
-            val source = OkHttpDataSource.Factory(host.client).createDataSource()
-            for (offset in listOf(4L, checked.bytes - 32, 128L)) {
-                val spec =
-                    DataSpec.Builder()
-                        .setUri(item.localConfiguration!!.uri)
-                        .setPosition(offset)
-                        .setLength(16)
-                        .build()
-                val data = ByteArray(16)
-                try {
-                    assertEquals(16L, source.open(spec))
-                    assertEquals(206, source.responseCode)
-                    assertEquals(16, source.read(data, 0, 16))
-                    if (offset == 4L) assertEquals("ftyp", String(data, 0, 4))
-                } finally {
-                    source.close()
-                }
-            }
+            checkPlayback(host, movie, file)
+
+            val tv = pair(origin, "TV directories")
+            val restricted = tv.info()
+            assertFalse(restricted.library)
+            assertFalse(restricted.groups)
+            assertFalse(restricted.liveTv)
+            val folder = tv.files("", 0).entries.single()
+            assertEquals("folder", folder.kind)
+            assertTrue(folder.path.startsWith("@root/"))
+            val scoped = tv.files(folder.path, 0).entries.single { it.kind == "video" }
+            val hit = tv.files("", 0, "星空").entries.single { it.kind == "video" }
+            assertEquals(scoped.path, hit.path)
+            checkPlayback(tv, hit, scoped)
         }
     }
 
@@ -109,6 +105,31 @@ class LiveServerTest {
         }
         withTimeout(10_000) {
             while (client.newCall(request).execute().use { it.code } != 404) delay(100)
+        }
+    }
+
+    private suspend fun checkPlayback(host: Server, movie: Media, file: Media) {
+        val (checked, subs) = host.inspect(movie)
+        assertEquals(file.version, checked.version)
+        assertEquals(1, subs.size)
+        val item = playlistItem(Playback(checked, subs, 0, false), host)
+        val source = OkHttpDataSource.Factory(host.client).createDataSource()
+        for (offset in listOf(4L, checked.bytes - 32, 128L)) {
+            val spec =
+                DataSpec.Builder()
+                    .setUri(item.localConfiguration!!.uri)
+                    .setPosition(offset)
+                    .setLength(16)
+                    .build()
+            val data = ByteArray(16)
+            try {
+                assertEquals(16L, source.open(spec))
+                assertEquals(206, source.responseCode)
+                assertEquals(16, source.read(data, 0, 16))
+                if (offset == 4L) assertEquals("ftyp", String(data, 0, 4))
+            } finally {
+                source.close()
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ import {
 } from './logic.ts';
 
 export interface CapturedFrame {
+  nativeFrame?: number;
   blob: Blob;
   width: number;
   height: number;
@@ -61,7 +62,7 @@ export function presentFrame(
   output.dataset.frame = String(frameId);
 }
 
-function canvasToJpegBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+export function canvasToJpegBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {

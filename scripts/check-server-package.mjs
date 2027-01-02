@@ -40,6 +40,7 @@ const STANDALONE_BLOCKED_API_ROUTES = [
   '/api/media/sources',
   '/api/media/videos',
   '/api/live/catalog',
+  '/api/music/library',
   '/api/media/folder?path=',
   '/api/downloads',
   '/api/downloads/policy',
@@ -431,6 +432,7 @@ async function checkServerPackage(directory) {
       for (const [route, feature] of Object.entries({
         files: 'files',
         'media/videos': 'videos',
+        'music/library': 'music',
         'media/folder?path=': 'videos',
         downloads: 'downloads',
         'parse-items': 'downloads',

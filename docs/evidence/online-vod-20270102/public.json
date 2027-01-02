@@ -1,0 +1,14 @@
+{
+  "when": "2027-01-02T07:49:07.432Z",
+  "label": "public",
+  "passed": true,
+  "observed": [
+    {
+      "width": 960,
+      "height": 540,
+      "duration": 5.055,
+      "frames": 150,
+      "audio": 161792
+    }
+  ]
+}

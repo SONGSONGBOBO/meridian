@@ -3,6 +3,7 @@ package dev.meridian.tv
 import android.app.Application
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,7 @@ enum class Tab(val label: String) {
     SEARCH("搜索"),
     FAVORITES("收藏"),
     HISTORY("观看记录"),
+    SHARED("共享组"),
     SERVERS("服务器"),
 }
 
@@ -50,7 +52,8 @@ data class Playback(
 
 class TvModel(application: Application) : AndroidViewModel(application) {
     private val accounts = Accounts(application)
-    internal val live = LiveLibrary(application, viewModelScope, accounts)
+    internal val personal = PersonalSync(application, viewModelScope)
+    internal val live = LiveLibrary(application, viewModelScope, accounts, personal = personal)
     internal var liveOpen by mutableStateOf(false)
         private set
 
@@ -61,6 +64,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     internal fun closeLive() {
         liveOpen = false
+        closeVisit()
     }
 
     var temporary by mutableStateOf(false)
@@ -89,8 +93,100 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     var peers by mutableStateOf<List<Peer>>(emptyList())
         private set
 
-    var records by mutableStateOf<Map<String, Record>>(emptyMap())
+    internal var sharedGroups by mutableStateOf<List<SharedGroup>>(emptyList())
         private set
+
+    internal var sharedSelection by mutableStateOf(SharedSelection())
+    internal var visit by mutableStateOf<SharedVisit?>(null)
+        private set
+    internal var sharedList by mutableStateOf<SharedList?>(null)
+        private set
+
+    internal fun openShared(group: SharedGroup, entry: SharedEntry, node: SharedNode) {
+        val home = session?.home ?: return
+        if (busy || location.tab != Tab.SHARED || group !in sharedGroups ||
+            entry !in group.entries || !entry.canOpen || node !in entry.nodes) return
+        task {
+            try {
+                if (entry.kind.isList) {
+                    sharedList = home.sharedList(group, entry)
+                    return@task
+                }
+                visit = home.openShared(group.id, entry, node)
+                personal.switchTo(visit?.session, temporary)
+                liveOpen = visit is SharedVisit.Live
+            } catch (_: SourceUnavailable) {
+                error = "来源已变更或未向电视开放，请刷新目录或选择其他节点"
+            }
+        }
+    }
+
+    internal fun closeVisit() {
+        if (visit != null) personal.switchTo(session, temporary)
+        visit = null
+        sharedList = null
+    }
+
+    private var localRecords by mutableStateOf<Map<String, Record>>(emptyMap())
+    private var browsed by mutableStateOf<Map<String, Media>>(emptyMap())
+    private val authorized by derivedStateOf {
+        if (!personal.active) emptyMap()
+        else browsed.values.mapNotNull { item -> item.videoKey()?.let { item to it } }
+            .associateBy { it.first.path }
+    }
+    private val loadedPages = linkedMapOf<Browse, Set<String>>()
+    private var catalogNext by mutableStateOf<Int?>(null)
+    internal val canMatchMore get() =
+        personal.active && session?.info?.library == true && catalogNext != null
+    val records: Map<String, Record> by derivedStateOf {
+        val ledger = personal.forServer(session?.server) ?: return@derivedStateOf localRecords
+        buildMap {
+            localRecords.filterValues { it.item.videoKey() == null }.forEach { (path, record) -> put(path, record) }
+            for ((path, pair) in authorized) {
+                val (media, key) = pair
+                ledger.recordFor(media, key)?.let { put(path, it) }
+            }
+        }
+    }
+
+    // A bounded in-memory index of media actually returned by this connection, never paths
+    // recovered from WatchStore. The same key may legitimately match more than one path.
+    private fun forgetMedia() {
+        loadedPages.clear()
+        browsed = emptyMap()
+        catalogNext = null
+    }
+
+    private fun rememberMedia(items: List<Media>, route: Browse? = null) {
+        // Without an active profile, retain only the ordinary last page for an eventual
+        // opt-in. No personal hashes or record matching are needed in device-only mode.
+        val videos = items.filter { it.kind == "video" && it.bytes > 0 && it.modified > 0 }
+        if (!personal.active) {
+            loadedPages.clear()
+            browsed = videos.associateBy { it.path }
+            if (route != null) loadedPages[route] = browsed.keys
+            return
+        }
+        val obsolete = if (route == null) emptySet() else loadedPages.remove(route).orEmpty()
+        if (route != null) {
+            loadedPages[route] = videos.mapTo(hashSetOf()) { it.path }
+            if (loadedPages.size > 60) loadedPages.remove(loadedPages.keys.first())
+        }
+        if (videos.isEmpty() && obsolete.isEmpty()) return
+        browsed = (videos + (browsed - obsolete).values).distinctBy { it.path }
+            .take(1200).associateBy { it.path }
+    }
+
+    internal fun matchMore() {
+        val current = session ?: return
+        val offset = catalogNext ?: return
+        if (!canMatchMore || busy || location.tab !in setOf(Tab.FAVORITES, Tab.HISTORY)) return
+        task {
+            val catalog = current.server.library(offset)
+            rememberMedia(catalog.entries, Browse(Tab.LIBRARY, offset = offset))
+            catalogNext = catalog.next
+        }
+    }
 
     var busy by mutableStateOf(false)
         private set
@@ -111,6 +207,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun foreground(active: Boolean) {
         visible.value = active
+        personal.foreground(active)
     }
 
     private var job: Job? = null
@@ -151,8 +248,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pair(input: String, token: String = "") = task {
-        val origin = lanOrigin(input)
-        var credential = token.trim()
+        val (origin, supplied) = pairingTarget(input, token)
+        var credential = supplied
         if (credential.isEmpty()) {
             val start =
                 Transport.pair(origin, "request", "name", "Meridian TV · " + Build.MODEL.take(26))
@@ -168,6 +265,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         }
         val server = Server.direct(origin, credential)
         val info = server.info()
+        personal.forget(origin)
         live.clearHost(origin)
         temporary =
             withContext(Dispatchers.IO) {
@@ -182,7 +280,10 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val info = try {
             server.info()
         } catch (e: HttpFailure) {
-            if (e.status == 401 || e.status == 403) live.clearHost(address)
+            if (e.status == 401 || e.status == 403) {
+                live.clearHost(address)
+                personal.forget(address)
+            }
             throw e
         }
         temporary = false
@@ -192,6 +293,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     fun forget(address: String) {
         cancel()
         accounts.remove(address)
+        personal.forget(address)
         live.clearHost(address)
         addresses = accounts.names()
         if (session?.home?.origin == address) {
@@ -199,7 +301,12 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             temporary = false
             page = Page(emptyList(), null)
             peers = emptyList()
-            records = emptyMap()
+            sharedGroups = emptyList()
+            sharedSelection = SharedSelection()
+            closeVisit()
+            personal.attach(null)
+            forgetMedia()
+            localRecords = emptyMap()
             trail.clear()
             returnTo = null
         }
@@ -207,6 +314,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun switch(peer: Peer?) = task {
         val base = session?.home ?: return@task
+        if (peer != null && peer !in peers) throw HttpFailure(403)
         val server = if (peer == null) base else base.connect(peer)
         enter(Session(server, server.info(), base))
     }
@@ -215,8 +323,13 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         val saved = withContext(Dispatchers.IO) { store.records(next.info.namespace) }
         session = next
         if (!temporary) accounts.select(next.home.origin)
-        records = saved
+        forgetMedia()
+        localRecords = saved
+        personal.attach(next, temporary)
         peers = emptyList()
+        sharedGroups = emptyList()
+        sharedSelection = SharedSelection()
+        closeVisit()
         trail.clear()
         returnTo = null
         load(Browse())
@@ -224,15 +337,25 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun choose(tab: Tab) {
         if (session == null && tab != Tab.SERVERS) return
-        if (tab == Tab.SERVERS && location.tab != Tab.SERVERS) returnTo = location
-        else if (tab != Tab.SERVERS) returnTo = null
+        sharedList = null
+        if (tab == Tab.SHARED) {
+            val current = session ?: return
+            if (current.server.peer == null && !current.info.groups) return
+            sharedSelection = SharedSelection()
+        }
+        if (tab == Tab.SERVERS || tab == Tab.SHARED) {
+            if (location.tab != tab) returnTo = location
+        } else returnTo = null
         trail.clear()
         task { load(Browse(tab)) }
     }
 
     fun search(text: String) = task { load(Browse(Tab.SEARCH, query = text.trim())) }
 
-    fun refresh() = task { load(location, focusPath) }
+    fun refresh() = task {
+        if (location.tab == Tab.HOME || location.tab == Tab.LIBRARY) forgetMedia()
+        load(location, focusPath)
+    }
 
     fun anchor(path: String) {
         focusPath = path
@@ -259,10 +382,13 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     fun back(): Boolean {
         when {
             liveOpen -> closeLive()
+            visit != null || sharedList != null -> closeVisit()
             playing != null -> playing = null
             photo != null -> photo = null
             busy -> cancel()
             error.isNotEmpty() -> error = ""
+            location.tab == Tab.SHARED && sharedSelection.group != null ->
+                sharedSelection = sharedSelection.back()
             trail.isNotEmpty() -> previous()
             returnTo != null -> {
                 val back = returnTo!!
@@ -298,6 +424,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                     return server.files("", where.offset, query)
                 }
                 page = fetch()
+                rememberMedia(page.entries, where)
+                if (query.isEmpty() && connection.info.library) catalogNext = page.next
                 if (page.scanning) {
                     busy = false
                     // Stop polling once the scan finishes; never poll off-page.
@@ -306,11 +434,23 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                         visible.first { it }
                         val updated = fetch()
                         // Don't move a focused card during a background scan.
-                        if (page.entries.isEmpty() || !updated.scanning) page = updated
+                        if (page.entries.isEmpty() || !updated.scanning) {
+                            page = updated
+                            rememberMedia(page.entries, where)
+                            if (query.isEmpty() && connection.info.library) catalogNext = page.next
+                        }
                     }
                 }
             }
-            Tab.FILES -> page = server.files(where.path, where.offset)
+            Tab.FILES -> {
+                page = server.files(where.path, where.offset)
+                rememberMedia(page.entries, where)
+            }
+            Tab.SHARED -> {
+                sharedGroups = emptyList()
+                sharedGroups = connection.home.sharedGroups()
+                sharedSelection = sharedSelection.checked(sharedGroups)
+            }
             Tab.SERVERS -> {
                 peers = emptyList()
                 if (connection.server.peer != null || connection.info.groups) {
@@ -350,6 +490,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                     }
                     conn.server.inspect(item)
                 } else item to emptyList()
+            rememberMedia(listOf(current))
             val record = records[current.path]
             val changed = record != null && record.item.version != current.version
             focusPath = current.path
@@ -366,24 +507,44 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun bookmark(item: Media) {
-        val space = session?.info?.namespace ?: return
+        val current = session ?: return
+        val space = current.info.namespace
         val old = records[item.path]
         val favorite = old?.favorite != true
+        val ledger = personal.forServer(current.server)
+        val key = if (ledger != null) item.videoKey() else null
+        if (ledger != null && key != null) {
+            if (authorized[item.path]?.second == key) ledger.mark("video", key, "favorite", favorite)
+            return
+        }
         val updated = old?.copy(favorite = favorite) ?: Record(item, 0, true, 0)
-        records = records + (item.path to updated)
+        localRecords = localRecords + (item.path to updated)
         writer.launch { store.put(space, updated.item, favorite = favorite) }
     }
 
-    fun progress(space: String, item: Media, position: Long, duration: Long) {
+    internal fun progress(
+        space: String,
+        item: Media,
+        position: Long,
+        duration: Long,
+        ledger: PersonalLedger? = personal.forServer(session?.server),
+    ) {
         val updated = item.copy(duration = duration.takeIf { it > 0 } ?: item.duration)
+        val key = if (ledger != null) item.videoKey() else null
+        if (ledger != null && key != null) {
+            if (space == session?.info?.namespace &&
+                ledger === personal.forServer(session?.server) && authorized[item.path]?.second == key)
+                ledger.videoProgress(key, position, updated.duration)
+            return
+        }
         if (space == session?.info?.namespace) {
-            records =
-                records +
+            localRecords =
+                localRecords +
                     (item.path to
                         Record(
                             updated,
                             savedPosition(position, updated.duration),
-                            records[item.path]?.favorite == true,
+                            localRecords[item.path]?.favorite == true,
                             System.currentTimeMillis(),
                         ))
         }
@@ -391,9 +552,15 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearHistory() {
-        val space = session?.info?.namespace ?: return
-        records =
-            records.filterValues { it.favorite }.mapValues { it.value.copy(position = 0, seen = 0) }
+        val current = session ?: return
+        val space = current.info.namespace
+        val ledger = personal.forServer(current.server)
+        if (ledger != null) {
+            ledger.clearVideoHistory(records.values)
+            return
+        }
+        localRecords =
+            localRecords.filterValues { it.favorite }.mapValues { it.value.copy(position = 0, seen = 0) }
         writer.launch { store.clear(space) }
     }
 

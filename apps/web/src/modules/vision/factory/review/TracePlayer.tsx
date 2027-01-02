@@ -3,10 +3,11 @@ import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
 import type { Recording, RecordedFrame } from './journal.ts';
 import type { Detection } from '../../types';
 import { diagnose, type Comparison } from './regression.ts';
+import { RUN_MS } from '../run.ts';
 
 const eventNames = { start: '授权', command: '发送', ack: '应答', verified: '复核', transition: '跳转', end: '结束' };
 const skillNames: Record<string, string> = { ready: '就绪', cooldown: '冷却', conflict: '冲突', disabled: '停用', missing: '未识别' };
-const phaseNames = { watch: '观察', sending: '等待回执', verify: '复核中', ready: '就绪',
+const phaseNames = { watch: '观察', sending: '等待回执', verify: '复核中', holding: '保持中', ready: '就绪',
   connecting: '连接中', stopped: '已停止', complete: '完成' };
 
 function RecordedImage({ frame, record, predicted }: { frame: RecordedFrame; record: Recording; predicted?: Detection[] }) {
@@ -78,7 +79,8 @@ export function TracePlayer({ record, cursor, seek, comparison }: {
   return <>
     <div className="vf-record-summary">
       <strong>{reason} · {record.reason}</strong>
-      <span>{(record.duration / 1000).toFixed(2)} 秒 · {frames.length} 帧 · 尝试 {record.sent} · ACK {record.acknowledged} · 复核 {record.verified}</span>
+      <span>{(record.duration / 1000).toFixed(2)} 秒 · {frames.length} 帧 · 上限 {record.limit} 次 / {((record.durationMs ?? RUN_MS) / 1000)} 秒 ·
+        尝试 {record.sent} · ACK {record.acknowledged} · 复核 {record.verified}</span>
       <span>项目版本 {record.revision} · {record.inference.modelId || '合成输入'} · 连续 {record.settings.stableFrames} 帧 · 最低置信度 {Math.round(record.settings.confidence * 100)}%</span>
     </div>
     {record.outcome !== 'complete' && <div className="vf-diagnosis">

@@ -12,6 +12,8 @@ fn main() -> Result<(), String> {
     let mut failures = BTreeMap::<String, usize>::new();
     let mut counts = BTreeMap::<i64, (usize, usize)>::new();
     let mut failed_rows = vec![];
+    let mut features = BTreeMap::<&str, usize>::new();
+    let mut discovery = BTreeMap::<String, usize>::new();
     let start = Instant::now();
     for (i, raw) in sources.iter().enumerate() {
         let result = inspect(raw);
@@ -31,13 +33,33 @@ fn main() -> Result<(), String> {
             }
         } else {
             *passed += 1;
+            let caps = result.capabilities;
+            for (key, enabled) in [
+                ("search", result.searchable),
+                ("reader", caps.reader),
+                ("download", caps.download),
+                ("discovery", caps.channels > 0),
+                (
+                    "partialDiscovery",
+                    caps.explore_issue.is_some() && caps.channels > 0,
+                ),
+                ("loginLink", caps.login_url.is_some()),
+            ] {
+                *features.entry(key).or_default() += usize::from(enabled);
+            }
+            *features.entry("totalChannels").or_default() += caps.channels;
+            if let Some(message) = caps.explore_issue {
+                *discovery
+                    .entry(message.split_whitespace().next().unwrap_or("其他").into())
+                    .or_default() += 1;
+            }
         }
     }
     println!(
         "{}",
         serde_json::json!({
             "compileMs": start.elapsed().as_millis(), "passedAndTotalByType":counts,
-            "firstIssue":failures,"rejectedTextOrFileIndices":failed_rows
+            "capabilities":features,"discoveryIssues":discovery,"firstIssue":failures,"rejectedTextOrFileIndices":failed_rows
         })
     );
     Ok(())

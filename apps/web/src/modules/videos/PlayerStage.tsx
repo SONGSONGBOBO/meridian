@@ -15,6 +15,8 @@ export interface PlayerStageProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   sessionKey: string;
   sourceUrl: string | null;
+  /** MSE controllers own the element's src and detach on source changes. */
+  attachMedia?: (video: HTMLVideoElement) => () => void;
   posterUrl?: string | null;
   title: string;
   subtitleTrack: PlayerSubtitleTrack | null;
@@ -38,6 +40,7 @@ export function PlayerStage({
   videoRef,
   sessionKey,
   sourceUrl,
+  attachMedia,
   posterUrl,
   title,
   subtitleTrack,
@@ -55,6 +58,11 @@ export function PlayerStage({
   downloadUrl,
   downloadName,
 }: PlayerStageProps) {
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video && sourceUrl && attachMedia) return attachMedia(video);
+  }, [attachMedia, sessionKey, sourceUrl, videoRef]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -76,7 +84,7 @@ export function PlayerStage({
         <video
           key={sessionKey}
           ref={videoRef}
-          src={sourceUrl}
+          src={attachMedia ? undefined : sourceUrl}
           poster={posterUrl ?? undefined}
           controls
           playsInline

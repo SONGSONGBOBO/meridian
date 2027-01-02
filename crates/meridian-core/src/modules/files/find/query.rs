@@ -107,6 +107,10 @@ pub(crate) async fn search_files(
         return Err(CoreError::bad_request("请输入要搜索的文件名"));
     }
 
+    if ctx.directories_only && (path.is_empty() || path == access::LOCATIONS_PATH) {
+        return search_directory(pool, ctx, &path, &raw_query, limit, &kind).await;
+    }
+
     if engine == Engine::Directory {
         let directory_path = if global { "" } else { path.as_str() };
         return search_directory(pool, ctx, directory_path, &raw_query, limit, &kind).await;

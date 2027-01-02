@@ -594,7 +594,19 @@ export interface DevicePermissions {
   clipboard: boolean;
 }
 
+export type DeviceAccess =
+  | { mode: 'shared' }
+  | { mode: 'host' }
+  | { mode: 'directories'; groups: string[] };
+
+export interface DirectoryGroup {
+  id: string;
+  name: string;
+  paths: string[];
+}
+
 export interface ShareDevice {
+  access: DeviceAccess;
   permissions: DevicePermissions;
   id: string;
   name: string;

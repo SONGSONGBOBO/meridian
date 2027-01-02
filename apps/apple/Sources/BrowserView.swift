@@ -55,6 +55,10 @@ struct BrowserView: View {
             if !Task.isCancelled { featured = focused }
         }
         #endif
+        .onChange(of: catalog.entries, initial: true) { _, entries in shelf.observe(entries) }
+        .onChange(of: shelf.personal?.active?.bindingId) { _, _ in
+            shelf.observe(catalog.entries)
+        }
     }
 
     #if os(tvOS)
@@ -358,8 +362,29 @@ struct SavedView: View {
     let connection: Connection
     @Environment(Shelf.self) private var shelf
     @State private var confirmClear = false
+    @State private var matching = false
+    @State private var matchFailed = false
 
     var body: some View {
+        records
+            .safeAreaInset(edge: .top) {
+                VStack(spacing: 8) {
+                    SyncEntry(connection: connection)
+                    if matching { ProgressView("正在匹配有权访问的影片…") }
+                    if matchFailed { Text("未能匹配全部影片，请检查主机连接。").foregroundStyle(.secondary) }
+                }.padding(.vertical, 8)
+            }
+            .task(id: shelf.personal?.active?.bindingId) {
+                matchFailed = false
+                guard connection.caps.library, shelf.personal != nil else { matching = false; return }
+                matching = true
+                do { try await shelf.matchLibrary(connection.client) }
+                catch { if !Task.isCancelled { matchFailed = true } }
+                if !Task.isCancelled { matching = false }
+            }
+    }
+
+    @ViewBuilder private var records: some View {
         if shelf.recent.isEmpty && shelf.favorites.isEmpty {
             ContentUnavailableView("还没有收藏或播放记录", systemImage: "bookmark",
                                    description: Text("在详情页添加收藏。未看完的影片和音频会自动出现在这里。"))
@@ -371,9 +396,11 @@ struct SavedView: View {
                             Text("继续播放").font(.title2.bold())
                             Spacer()
                             Button("清除记录") { confirmClear = true }
-                                .confirmationDialog("清除这台设备上当前共享位置的播放进度？",
+                                .disabled(connection.personal.restoring)
+                                .confirmationDialog(shelf.personal == nil ? "清除这台设备上当前共享位置的播放进度？"
+                                                    : "清除所有设备同步的影片进度和观看历史，以及本机音频播放进度？",
                                                     isPresented: $confirmClear, titleVisibility: .visible) {
-                                    Button("清除记录", role: .destructive) { shelf.clearHistory() }
+                                    Button("清除记录", role: .destructive) { shelf.clearVisibleHistory() }
                                 }
                         }
                         ScrollView(.horizontal, showsIndicators: false) {

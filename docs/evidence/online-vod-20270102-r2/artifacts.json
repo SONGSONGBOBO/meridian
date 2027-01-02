@@ -1,0 +1,35 @@
+{
+  "windows": {
+    "name": "Meridian-Online-20270102-r2-windows-x64.zip",
+    "size": 11766289,
+    "sha256": "b31989af91ccb6451f3c790492bfd7674c8534a0553c3cdba95d929f9a978901",
+    "signed": false,
+    "features": [
+      "files",
+      "videos"
+    ],
+    "id": "com.meridian.vodtest",
+    "contents": {
+      "meridian-desktop.exe": "8dde5fc88b07c75984257466c6fa78d5338c04f734dda482b175e6338af769e2",
+      "打开在线影视.cmd": "e671994815cb7aeb1ac0b51f64ef20ad0b45d1f1fafd8ff77959ea8dddedfde0",
+      "README.md": "94498677586b2dffbc00a252f1d9c8c4a968ec0d235eed7fb3be86cec92c90f9",
+      "examples/online-vod-sources.json": "02456780ec24b0954a0e6859af83569e70d1afdeb48af09d3c6482564f71a4ee"
+    }
+  },
+  "android": {
+    "name": "Meridian-TV-Online-0.4.0-20270102-r2-debug.apk",
+    "size": 14893861,
+    "sha256": "c2792a1943175f1ac26523ecac30d911866903a5ddb3873fc76ee278e9e3ff78",
+    "applicationId": "dev.meridian.tv.vodpreview",
+    "version": "0.4.0-online",
+    "minSdk": 26,
+    "debug": true,
+    "signature": "APK v2",
+    "verified": true
+  },
+  "server": {
+    "name": "meridian-server.exe",
+    "size": 24487424,
+    "sha256": "6f7426323e90286b28db52d2fdafb7d4eb0d7291ceb00c1d3147826514a9f8ec"
+  }
+}

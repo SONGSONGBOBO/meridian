@@ -1,0 +1,683 @@
+{
+  "source-probes": {
+    "checkedAt": "2027-01-02T06:30:48.874Z",
+    "online": true,
+    "sources": [
+      {
+        "kind": "demo",
+        "episodes": [
+          {
+            "attempts": 2,
+            "audio": true,
+            "bytes": 1042088,
+            "duration": 10,
+            "engine": "MP4",
+            "format": "mp4",
+            "line": 1,
+            "range": true
+          },
+          {
+            "attempts": 1,
+            "duration": 10,
+            "engine": "HLS",
+            "format": "hls",
+            "line": 0,
+            "videoSegments": 5
+          },
+          {
+            "attempts": 1,
+            "audioDuration": 10.021333333333335,
+            "audioSegments": 7,
+            "audioStart": 0,
+            "duration": 10,
+            "engine": "DASH · 双轨",
+            "format": "hls",
+            "height": 360,
+            "heights": [
+              360
+            ],
+            "line": 0,
+            "range": true,
+            "title": "",
+            "videoSegments": 10,
+            "videoStart": 0,
+            "width": 640
+          }
+        ]
+      },
+      {
+        "kind": "hongguo",
+        "sample": "7723533348051618840",
+        "results": [
+          {
+            "number": 1,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 11700846,
+              "duration": 137.493,
+              "engine": "MP4",
+              "format": "mp4",
+              "line": 0,
+              "range": true
+            }
+          },
+          {
+            "number": 4,
+            "state": "missing",
+            "result": "unlisted"
+          },
+          {
+            "number": 42,
+            "state": "missing",
+            "result": "unlisted"
+          },
+          {
+            "number": 83,
+            "state": "missing",
+            "result": "unlisted"
+          }
+        ],
+        "title": "我的女孩",
+        "total": 83,
+        "rows": 83,
+        "listed": 3,
+        "candidates": 1
+      },
+      {
+        "kind": "hongguo",
+        "sample": "7723621462992489497",
+        "results": [
+          {
+            "number": 1,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 10215802,
+              "duration": 82.269,
+              "engine": "MP4",
+              "format": "mp4",
+              "line": 0,
+              "range": true
+            }
+          },
+          {
+            "number": 4,
+            "state": "missing",
+            "result": "unlisted"
+          },
+          {
+            "number": 98,
+            "state": "missing",
+            "result": "unlisted"
+          },
+          {
+            "number": 195,
+            "state": "missing",
+            "result": "unlisted"
+          }
+        ],
+        "title": "谁让这个文盲修仙的第九季",
+        "total": 195,
+        "rows": 195,
+        "listed": 3,
+        "candidates": 1
+      },
+      {
+        "kind": "bili",
+        "sample": "ss46089",
+        "results": [
+          {
+            "number": 1,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audioDuration": 1559.9359999999967,
+              "audioSegments": 312,
+              "audioStart": 0.02,
+              "declaredDuration": 1559.956,
+              "duration": 1559.7689375000043,
+              "engine": "DASH · 双轨",
+              "format": "hls",
+              "height": 480,
+              "heights": [
+                360,
+                480
+              ],
+              "line": 0,
+              "preview": false,
+              "range": true,
+              "title": "1 冒险的结束",
+              "videoSegments": 314,
+              "videoStart": 0,
+              "width": 852
+            }
+          },
+          {
+            "number": 4,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 19697466,
+              "declaredDuration": 1559.87,
+              "duration": 360.236,
+              "engine": "MP4",
+              "format": "mp4",
+              "height": 480,
+              "line": 0,
+              "preview": true,
+              "range": true,
+              "title": "4 灵魂安眠之地"
+            }
+          },
+          {
+            "number": 14,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 11161915,
+              "declaredDuration": 1466.238,
+              "duration": 180.181,
+              "engine": "MP4",
+              "format": "mp4",
+              "height": 480,
+              "line": 0,
+              "preview": true,
+              "range": true,
+              "title": "14 年轻人的特权"
+            }
+          },
+          {
+            "number": 28,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 10838317,
+              "declaredDuration": 1463.124,
+              "duration": 180.181,
+              "engine": "MP4",
+              "format": "mp4",
+              "height": 480,
+              "line": 0,
+              "preview": true,
+              "range": true,
+              "title": "28 因为再见面时会很难为情"
+            }
+          }
+        ],
+        "title": "葬送的芙莉莲",
+        "total": null,
+        "rows": 28,
+        "listed": 28,
+        "candidates": 28
+      },
+      {
+        "kind": "standard",
+        "sample": "MDN flower",
+        "results": [
+          {
+            "number": 1,
+            "state": "candidate",
+            "result": "headers",
+            "metadata": {
+              "attempts": 1,
+              "audio": true,
+              "bytes": 1128375,
+              "duration": 5.055,
+              "engine": "MP4",
+              "format": "mp4",
+              "line": 0,
+              "range": true
+            }
+          }
+        ],
+        "title": "单集点播",
+        "total": null,
+        "rows": 1,
+        "listed": 1,
+        "candidates": 1
+      }
+    ],
+    "cms": {
+      "total": 4,
+      "lines": [
+        2,
+        0,
+        2,
+        0
+      ]
+    },
+    "search": {
+      "results": 3,
+      "alternateLine": 2,
+      "isolatedInvalidSource": 1,
+      "lines": [
+        1,
+        1,
+        2,
+        1
+      ],
+      "wrongEditionRejected": true
+    }
+  },
+  "public-video-frames": {
+    "checkedAt": "2027-01-02T06:31:50.581Z",
+    "scope": "Public video-only samples via local session, no audio or full-file playback",
+    "checks": [
+      {
+        "kind": "hongguo",
+        "sample": "7723533348051618840",
+        "width": 360,
+        "height": 640,
+        "samples": [
+          {
+            "frame": 1,
+            "decoded": true
+          },
+          {
+            "frame": 2479,
+            "decoded": true
+          }
+        ],
+        "duration": 137.493,
+        "pass": true
+      },
+      {
+        "kind": "hongguo",
+        "sample": "7723621462992489497",
+        "width": 640,
+        "height": 360,
+        "samples": [
+          {
+            "frame": 1,
+            "decoded": true
+          },
+          {
+            "frame": 1668,
+            "decoded": true
+          }
+        ],
+        "duration": 82.269,
+        "pass": true
+      },
+      {
+        "kind": "bili",
+        "sample": "ep779775",
+        "segments": 314,
+        "samples": [
+          {
+            "segment": 1,
+            "decoded": true
+          },
+          {
+            "segment": 211,
+            "decoded": true
+          }
+        ],
+        "duration": 1559.7689375000043,
+        "pass": true
+      }
+    ]
+  },
+  "public-ui": {
+    "date": "2027-01-02T06:32:30.365Z",
+    "passed": true,
+    "hongguo": "检测第 1、4、42、83 项，1 项媒体可读，3 项没有可测线路。",
+    "bili": "检测第 1、4、14、28 项，4 项媒体可读，其中 3 项短于正片。",
+    "bili4": "短于正片",
+    "flower": {
+      "width": 960,
+      "height": 540,
+      "at": 5.055,
+      "duration": 5.055,
+      "ended": true,
+      "frames": 265,
+      "dropped": 2,
+      "audioDecodedBytes": 291499,
+      "seek": true
+    }
+  },
+  "public-video-seek": {
+    "when": "2027-01-02T06:34:24.428Z",
+    "sample": "ep779775",
+    "scope": "video rendition only, capped request count, no external audio",
+    "frames": [
+      {
+        "position": 0.1247,
+        "duration": 1559.7689530000043,
+        "width": 852,
+        "height": 480,
+        "frames": 7,
+        "decodedAudioBytes": 0
+      },
+      {
+        "position": 1045.1325,
+        "duration": 1559.7689530000043,
+        "width": 852,
+        "height": 480,
+        "frames": 22,
+        "decodedAudioBytes": 0
+      },
+      {
+        "position": 1045.1791,
+        "duration": 1559.7266960000045,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "decodedAudioBytes": 0
+      }
+    ],
+    "passed": true
+  },
+  "fixture-checks": {
+    "checkedAt": "2027-01-02T06:36:14.421Z",
+    "online": false,
+    "sources": [
+      {
+        "kind": "demo",
+        "episodes": [
+          {
+            "attempts": 2,
+            "audio": true,
+            "bytes": 1042088,
+            "duration": 10,
+            "engine": "MP4",
+            "format": "mp4",
+            "line": 1,
+            "range": true
+          },
+          {
+            "attempts": 1,
+            "duration": 10,
+            "engine": "HLS",
+            "format": "hls",
+            "line": 0,
+            "videoSegments": 5
+          },
+          {
+            "attempts": 1,
+            "audioDuration": 10.021333333333335,
+            "audioSegments": 7,
+            "audioStart": 0,
+            "duration": 10,
+            "engine": "DASH · 双轨",
+            "format": "hls",
+            "height": 360,
+            "heights": [
+              360
+            ],
+            "line": 0,
+            "range": true,
+            "title": "",
+            "videoSegments": 10,
+            "videoStart": 0,
+            "width": 640
+          }
+        ]
+      }
+    ],
+    "cms": {
+      "total": 4,
+      "lines": [
+        2,
+        0,
+        2,
+        0
+      ]
+    },
+    "search": {
+      "results": 3,
+      "alternateLine": 2,
+      "isolatedInvalidSource": 1,
+      "lines": [
+        1,
+        1,
+        2,
+        1
+      ],
+      "wrongEditionRejected": true
+    }
+  },
+  "av-calibration": {
+    "when": "2027-01-02T06:36:18.261Z",
+    "source": "generated flash and pulse clips",
+    "checks": [
+      {
+        "engine": "MP4",
+        "frames": 250,
+        "audioSamples": 80000,
+        "flashCount": 10,
+        "pulseCount": 10,
+        "offsetsMs": [
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1,
+          0.1
+        ],
+        "worstMs": 0.1
+      },
+      {
+        "engine": "HLS",
+        "frames": 251,
+        "audioSamples": 80214,
+        "flashCount": 10,
+        "pulseCount": 10,
+        "offsetsMs": [
+          21.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5,
+          -18.5
+        ],
+        "worstMs": 21.5
+      },
+      {
+        "engine": "DASH · 双轨",
+        "frames": 250,
+        "audioSamples": 80214,
+        "flashCount": 10,
+        "pulseCount": 10,
+        "offsetsMs": [
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5,
+          21.5
+        ],
+        "worstMs": 21.5
+      }
+    ]
+  },
+  "mse-browser": {
+    "when": "2027-01-02T06:29:24.982Z",
+    "mode": "mse",
+    "played": [
+      {
+        "index": 1,
+        "time": 0.52321,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 17,
+        "dropped": 0,
+        "audioDecoded": 1378,
+        "transport": "native"
+      },
+      {
+        "index": 2,
+        "time": 0.47116,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 19,
+        "dropped": 0,
+        "audioDecoded": 2180,
+        "transport": "MSE"
+      },
+      {
+        "index": 3,
+        "time": 0.483233,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "dropped": 0,
+        "audioDecoded": 1618,
+        "transport": "MSE"
+      },
+      {
+        "index": 1,
+        "time": 0.548526,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 18,
+        "dropped": 0,
+        "audioDecoded": 1386,
+        "transport": "native"
+      },
+      {
+        "index": 3,
+        "time": 0.517798,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 17,
+        "dropped": 0,
+        "audioDecoded": 1378,
+        "transport": "native"
+      },
+      {
+        "index": 4,
+        "time": 0.465754,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 15,
+        "dropped": 0,
+        "audioDecoded": 1607,
+        "transport": "MSE"
+      }
+    ],
+    "passed": true,
+    "released": 7,
+    "autoNext": true,
+    "searchAndMerge": true,
+    "transition3to4": true,
+    "seek": true,
+    "expiredRetry": true
+  },
+  "native-browser": {
+    "when": "2027-01-02T06:36:19.128Z",
+    "mode": "native",
+    "played": [
+      {
+        "index": 1,
+        "time": 0.473201,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "dropped": 0,
+        "audioDecoded": 1370,
+        "transport": "native"
+      },
+      {
+        "index": 2,
+        "time": 0.470905,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 15,
+        "dropped": 0,
+        "audioDecoded": 1618,
+        "transport": "native"
+      },
+      {
+        "index": 3,
+        "time": 0.472651,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "dropped": 0,
+        "audioDecoded": 1618,
+        "transport": "native"
+      },
+      {
+        "index": 1,
+        "time": 0.474534,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "dropped": 0,
+        "audioDecoded": 1370,
+        "transport": "native"
+      },
+      {
+        "index": 3,
+        "time": 0.467009,
+        "duration": 10,
+        "width": 640,
+        "height": 360,
+        "frames": 16,
+        "dropped": 0,
+        "audioDecoded": 1366,
+        "transport": "native"
+      },
+      {
+        "index": 4,
+        "time": 0.459252,
+        "duration": 10.026666,
+        "width": 640,
+        "height": 360,
+        "frames": 15,
+        "dropped": 0,
+        "audioDecoded": 1607,
+        "transport": "native"
+      }
+    ],
+    "passed": true,
+    "released": 7,
+    "autoNext": true,
+    "searchAndMerge": true,
+    "transition3to4": true,
+    "seek": true,
+    "expiredRetry": true
+  },
+  "bundle": {
+    "verified": "2027-01-02T06:36:34.1919280Z",
+    "bundle": "Meridian-VOD-20270102-windows-x64.zip",
+    "sha256": "fe463f5448b5fd92dc75d16e89b322455443b37f4c453d717a2b41ffe174dc66",
+    "filesCompared": 26,
+    "unpackedPlayerTest": "pass"
+  }
+}

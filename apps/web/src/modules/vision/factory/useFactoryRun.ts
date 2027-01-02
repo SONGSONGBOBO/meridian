@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MAX_OBSERVATION_AGE_MS } from '../actions/model.ts';
-import { FactoryRun, MAX_STEPS, finished, inputError, type Input, type Report } from './run.ts';
+import { FactoryRun, finished, inputError, programBudget, type Input, type Report } from './run.ts';
 import type { CombatFrame } from './combat.ts';
 import type { Recorder } from './review/journal.ts';
 import type { Decision, Inspector, Program } from './workflow.ts';
@@ -104,13 +104,16 @@ export function useFactoryRun(
     }, Date.now, record?.(program));
     current.current = run;
     await run.connect(input);
-    if (current.current === run && mode === 'mock') arm(MAX_STEPS);
+    if (current.current === run && mode === 'mock') {
+      const budget = programBudget(program);
+      arm(budget.limit, budget.durationMs);
+    }
   }
 
-  function arm(limit: number) {
+  function arm(limit: number, durationMs?: number) {
     if (document.visibilityState !== 'hidden') {
       setReading(null);
-      current.current?.arm(limit);
+      void current.current?.requestArm(limit, durationMs);
     }
   }
 

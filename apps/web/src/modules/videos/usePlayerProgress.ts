@@ -3,6 +3,7 @@ import type { VideoItem } from './model';
 
 export interface PlayerProgressHistory {
   ready: boolean;
+  owner?: string;
   save: (item: VideoItem, position: number, duration: number) => void;
 }
 
@@ -31,6 +32,7 @@ export function usePlayerProgress({
     if (!video) return;
 
     const savedItem = item;
+    let owner = historyRef.current.ready ? historyRef.current.owner : undefined;
     let metadataReady = video.readyState >= 1;
     let hasStarted = metadataReady && video.currentTime > 0.25;
     let lastSavedPosition = Number.NaN;
@@ -40,6 +42,8 @@ export function usePlayerProgress({
       if (!metadataReady || video.readyState < 1) return;
       const currentHistory = historyRef.current;
       if (!currentHistory.ready) return;
+      owner ??= currentHistory.owner;
+      if (owner !== currentHistory.owner) return;
       if (!Number.isFinite(video.duration) || video.duration <= 0) return;
       if (!Number.isFinite(position) || position < 0) return;
       const clamped = Math.min(position, video.duration);

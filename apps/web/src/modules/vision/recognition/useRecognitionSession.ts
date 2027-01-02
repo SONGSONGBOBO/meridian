@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { visionApi } from '../api';
+import type { Target } from '../capture/source';
+import { beginCapture, closeCapture, createNativeScheduler, readCapture } from '../pico/nativeCapture';
 import type { Observation, Project, Sample } from '../types';
 import { splitStreamSettings, type StreamRates } from './cadence';
 import { useTextSampling } from './useTextSampling';
@@ -177,6 +179,9 @@ export function useRecognitionSession({
   const frameTaskRef = useRef<Promise<void> | null>(null);
   const collectingEpoch = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const localId = useRef<string | null>(null);
+  const lastNative = useRef(0);
+  const [nativeId, setNativeId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
   const frameIdRef = useRef(0);
@@ -347,6 +352,10 @@ export function useRecognitionSession({
   }
 
   function stopDisplayStream() {
+    closeCapture(localId.current);
+    localId.current = null;
+    lastNative.current = 0;
+    setNativeId(null);
     if (streamRef.current) {
       stopMediaStream(streamRef.current);
       streamRef.current = null;
@@ -475,6 +484,7 @@ export function useRecognitionSession({
         frame !== undefined
           ? {
               blob: frame.blob,
+              nativeFrame: frame.nativeFrame,
               width: frame.width,
               height: frame.height,
               frameId: nextFrameId,
@@ -607,11 +617,22 @@ export function useRecognitionSession({
       const streamSettings = streamSettingsRef.current;
       if (!activeSettings || !streamSettings) throw new Error('识别配置未就绪');
       if (!canvasRef.current) canvasRef.current = document.createElement('canvas');
-      frame = await captureVideoFrame(
-        video,
-        canvasRef.current,
-        captureDimensionForSettings(activeSettings),
-      );
+      const id = localId.current;
+      if (id) {
+        const fresh = await readCapture(id, canvasRef.current, captureDimensionForSettings(activeSettings));
+        if (epochRef.current !== epoch || controller.signal.aborted || localId.current !== id) return;
+        if (!fresh) { discardFrameGateCapture(gate); return; }
+        const prev = displayDimsRef.current;
+        if (prev && (prev.width !== fresh.dims.width || prev.height !== fresh.dims.height)) {
+          throw Error('目标窗口尺寸改变，请重新采集');
+        }
+        if (!prev) { displayDimsRef.current = fresh.dims; setDisplayDims(fresh.dims); }
+        frame = fresh.frame;
+        capturedAt = fresh.capturedAt;
+        lastNative.current = capturedAt;
+      } else {
+        frame = await captureVideoFrame(video, canvasRef.current, captureDimensionForSettings(activeSettings));
+      }
       if (epochRef.current !== epoch || controller.signal.aborted || !mountedRef.current) return;
 
       if (mediaGeneration !== mediaGenerationRef.current) {
@@ -720,7 +741,7 @@ export function useRecognitionSession({
       handleStreamError(new Error('播放画面已关闭'));
       return;
     }
-    schedulerRef.current = createVideoScheduler({
+    const options: Parameters<typeof createVideoScheduler>[0] = {
       video, gate, mode,
       active: () =>
         mountedRef.current && runningRef.current && collectingEpoch.current !== epoch && epochRef.current === epoch &&
@@ -751,7 +772,8 @@ export function useRecognitionSession({
         displayDimsRef.current = dims;
         setDisplayDims(dims);
       },
-    });
+    };
+    schedulerRef.current = localId.current ? createNativeScheduler(options) : createVideoScheduler(options);
     schedulerRef.current.reschedule();
   }
 
@@ -873,17 +895,19 @@ export function useRecognitionSession({
     scheduleFrameLoop(epoch, controller, gate, 'video');
   }
 
-  async function startDisplayCapture() {
+  async function startDisplayCapture(target?: Target) {
     if (acquiringRef.current || runningRef.current) return;
     if (!consent) {
       setNotice('请先确认仅用于已授权的应用或离线游戏测试。');
       return;
     }
-    const support = browserDisplayCaptureSupport();
-    setCaptureSupport(support);
-    if (!support.supported) {
-      setNotice(support.message);
-      return;
+    if (!target) {
+      const support = browserDisplayCaptureSupport();
+      setCaptureSupport(support);
+      if (!support.supported) {
+        setNotice(support.message);
+        return;
+      }
     }
     const activeSettings = readySettings();
     if (!activeSettings) return;
@@ -893,7 +917,7 @@ export function useRecognitionSession({
       return;
     }
     const mediaDevices = navigator.mediaDevices;
-    if (!mediaDevices || typeof mediaDevices.getDisplayMedia !== 'function') {
+    if (!target && (!mediaDevices || typeof mediaDevices.getDisplayMedia !== 'function')) {
       setNotice('当前环境不支持 getDisplayMedia 窗口共享。');
       return;
     }
@@ -901,6 +925,42 @@ export function useRecognitionSession({
     const epoch = ++epochRef.current;
     acquiringRef.current = true;
     setAcquiring(true);
+    if (target) {
+      try {
+        const id = await beginCapture(target);
+        if (epochRef.current !== epoch || !mountedRef.current || document.hidden) {
+          closeCapture(id);
+          return;
+        }
+        localId.current = id;
+        setNativeId(id);
+        captureGroupRef.current = captureSessionGroup(createSessionNonce());
+        activeSettingsRef.current = activeSettings;
+        lastContentBytesRef.current = null;
+        setCaptureActive(true);
+        runningRef.current = true;
+        setPhase('running');
+        setError('');
+        setNotice('正在采集已绑定的窗口。此时不会产生键鼠输入。');
+        const gate = createFrameGate(rates.capture, performance.now());
+        gateRef.current = gate;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        prepareStream(builtSettings.settings, epoch, controller.signal);
+        scheduleFrameLoop(epoch, controller, gate, 'display');
+      } catch (reason) {
+        if (epochRef.current === epoch && mountedRef.current) {
+          haltSession(String(reason), 'error', { clearResult: true });
+          setError(String(reason));
+        }
+      } finally {
+        if (epochRef.current === epoch && mountedRef.current) {
+          acquiringRef.current = false;
+          setAcquiring(false);
+        }
+      }
+      return;
+    }
     let stream: MediaStream;
     try {
       stream = await mediaDevices.getDisplayMedia({
@@ -1065,6 +1125,8 @@ export function useRecognitionSession({
       abortRef.current = null;
       stopMediaStream(streamRef.current);
       streamRef.current = null;
+      closeCapture(localId.current);
+      localId.current = null;
       lastFrameRef.current = null;
       lastContentBytesRef.current = null;
       releaseCanvas();
@@ -1083,6 +1145,10 @@ export function useRecognitionSession({
   // Recheck the actual track immediately before a factory action. React's
   // rendered captureActive flag can briefly outlive a stopped or muted track.
   const hasLiveTrack = useCallback(() => {
+    if (localId.current) {
+      const age = Date.now() - lastNative.current;
+      return runningRef.current && document.visibilityState === 'visible' && !!displayDimsRef.current && age >= 0 && age <= 1500;
+    }
     const track = streamRef.current?.getVideoTracks()[0];
     const video = videoRef.current;
     const dims = displayDimsRef.current;
@@ -1106,6 +1172,7 @@ export function useRecognitionSession({
   const evidenceId = paired ? matched?.frameId ?? 0 : frameId;
   return {
     observation,
+    nativeId,
     frameId,
     evidence,
     evidenceId,

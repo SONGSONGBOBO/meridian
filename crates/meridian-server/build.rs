@@ -48,6 +48,7 @@ fn main() {
                 "books",
                 "videos",
                 "mail",
+                "music",
                 "everything",
             ] {
                 assert!(
@@ -65,6 +66,7 @@ fn main() {
                 "books",
                 "videos",
                 "mail",
+                "music",
                 "vision",
             ] {
                 if std::env::var_os(format!("CARGO_FEATURE_{}", feature.to_uppercase())).is_some() {

@@ -1,0 +1,39 @@
+{
+  "when": "2027-01-02T09:09:23.251Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [],
+      "failures": [],
+      "ms": 8490
+    }
+  ],
+  "playback": [
+    {
+      "source": "documentary",
+      "title": "爱迪生的一天",
+      "episode": 1,
+      "passed": true,
+      "startMs": 17125,
+      "choice": "auto",
+      "engine": "HLS",
+      "points": [
+        {
+          "at": 520.337932,
+          "frames": 28,
+          "width": 1920,
+          "height": 1080
+        }
+      ],
+      "finalEngine": "HLS",
+      "totalMs": 30699,
+      "width": 1920,
+      "height": 1080,
+      "seconds": 1109.632,
+      "frames": 28,
+      "seekTime": 520.343417
+    }
+  ]
+}

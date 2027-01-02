@@ -1,0 +1,110 @@
+.vt-tabs {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px;
+  padding: 3px; border-radius: 7px; background: var(--muted); color: var(--muted-foreground);
+}
+.vr-root .vt-tabs > button {
+  color: inherit; font: inherit; background: transparent; padding: 5px 12px;
+  border: 1px solid transparent; border-radius: 5px; min-height: 29px;
+}
+.vr-root .vt-tabs > button[aria-pressed=true] {
+  background: var(--card); border-color: var(--border); color: var(--foreground); font-weight: 600;
+}
+.vt-custom { margin-top: 10px; min-width: 0; font-variant-numeric: tabular-nums; }
+.vt-setup { padding: 0; border: none; min-width: 0; margin: 0; }
+.vt-scope,.vt-head,.vt-tools,.vt-run {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px 11px;
+}
+.vt-scope > span,.vt-head > span,.vt-run > span,.vt-path { color: var(--muted-foreground); }
+.vt-path { padding: 4px 0; overflow-wrap: anywhere; }
+.vt-target { display: grid; grid-template-columns: minmax(140px, .42fr) minmax(180px,1fr); gap: 9px; margin: 8px 0 3px; }
+.vt-target input,.vt-target select,.vt-tools input {
+  background: var(--card); border: 1px solid var(--border-strong); border-radius: 6px;
+  padding: 5px 8px; min-height: 33px; width: 100%; min-width: 0; text-overflow: ellipsis; color: inherit;
+}
+.vp-drills .vt-help { border-inline-start: 3px solid var(--vr-cobalt); padding-left: 10px; color: var(--foreground); }
+.vt-head { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border); }
+.vt-head button:first-of-type { margin-left: auto; }
+.vt-capability {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 9px 0 4px;
+  padding: 8px 10px; border-inline-start: 3px solid var(--vr-cobalt); border-radius: 6px;
+  background: var(--muted); font-size: 12px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere;
+}
+.vt-capability.is-v3 { border-inline-start-color: var(--vr-mint); }
+.vt-capability > span { color: var(--muted-foreground); }
+.vt-duration,.vt-step-select {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--muted-foreground);
+}
+.vt-duration input {
+  width: 105px; min-height: 30px; padding: 3px 6px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--card); color: var(--foreground); font: inherit;
+}
+.vt-step-select select {
+  max-width: 190px; min-height: 30px; padding: 3px 6px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--card); color: var(--foreground); font: inherit;
+}
+.vt-timeline { display: flex; gap: 5px; list-style: none; padding: 0; margin: 8px 0; overflow: auto; }
+.vt-timeline li { flex: 1 0 158px; min-width: 0; }
+.vt-timeline li:only-child { max-width: 100%; }
+.vr-root .vt-timeline button {
+  background: var(--card); color: var(--foreground); width: 100%; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: 7px; display: grid; text-align: left; gap: 7px;
+  grid-template-columns: minmax(0,1fr);
+}
+.vr-root .vt-timeline button[aria-pressed=true] { border-color: var(--vr-cobalt); background: color-mix(in srgb,var(--vr-cobalt) 6%,var(--card)); }
+.vr-root .vt-timeline button[aria-current=step] { border-color: var(--vr-mint); box-shadow: inset 0 0 0 1px var(--vr-mint); }
+.vt-timeline strong,.vt-caption { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.vt-caption { color: var(--muted-foreground); font-size: 11.5px; }
+.vt-caption b { color: var(--vr-cobalt); margin-right: 7px; }
+.vt-state {
+  color: var(--vr-mint); font-size: 11px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  font-weight: 550;
+}
+.vt-track { display: flex; justify-content: flex-end; height: 5px; background: var(--border); overflow: hidden; border-radius: 2px; }
+.vt-track span { background: var(--vr-cobalt); }
+.vt-tools { margin: 9px 0 14px; }
+.vt-tools label { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-right: auto; }
+.vt-tools input { width: 89px; }
+.vt-run { justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--border); }
+.vt-run span { margin-right: auto; overflow-wrap: anywhere; }
+.vt-report { padding: 10px 0; overflow-wrap: anywhere; }
+.vt-report > strong { color: var(--foreground); }
+.vt-report .vp-results { max-height: 250px; }
+.vt-custom .vk-tabs { margin: 0; }
+.vt-held {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; margin: 10px 0 3px;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px;
+  background: color-mix(in srgb, var(--vr-mint) 5%, var(--card)); min-width: 0;
+  overflow-wrap: anywhere; font-size: 12px;
+}
+.vt-held > span:last-child { color: var(--muted-foreground); }
+.vt-held-value { font-weight: 650; color: var(--foreground); }
+.vt-absolute { padding: 10px 0; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.vs-editor { border: 0; padding: 0; margin: 4px 0 8px; min-width: 0; }
+.vs-editor legend { padding: 0; margin-bottom: 7px; font-weight: 600; }
+.vs-kinds { margin-bottom: 9px; }
+.vs-pickers {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .65fr);
+  gap: 8px 12px; align-items: end; min-width: 0;
+}
+.vs-pickers label { display: grid; gap: 5px; min-width: 0; color: var(--foreground); }
+.vs-pickers label > span { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; }
+.vs-pickers select {
+  width: 100%; min-width: 0; min-height: 34px; padding: 4px 8px; border: 1px solid var(--border-strong);
+  border-radius: 6px; background: var(--card); color: var(--foreground); font: inherit;
+}
+.vs-selected { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 9px; min-width: 0; }
+.vr-root .vs-chip,.vr-root .vs-reset {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 29px; padding: 3px 8px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: var(--card);
+  color: var(--foreground); font: inherit;
+}
+.vr-root .vs-chip span { color: var(--muted-foreground); }
+.vs-placeholder { color: var(--muted-foreground); font-size: 12px; }
+.vs-note { margin: 7px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.vt-custom :is(button,input,select):focus-visible,.vt-tabs button:focus-visible { outline: 2px solid var(--vr-cobalt); outline-offset: -2px; }
+@media (max-width: 760px) {
+  .vt-target { grid-template-columns: minmax(0,1fr); }
+  .vs-pickers { grid-template-columns: minmax(0,1fr); }
+  .vt-tools label,.vt-scope span { width: 100%; }
+  .vt-run > span { width: 100%; }
+}

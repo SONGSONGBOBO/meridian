@@ -69,12 +69,14 @@ internal class LiveLibrary(
     private val scope: CoroutineScope,
     private val accounts: Accounts,
     private val store: LiveStore = LiveStore(context),
+    private val personal: PersonalSync? = null,
 ) {
     private val prefs = context.getSharedPreferences("tv.live.history", Context.MODE_PRIVATE)
     private val lock = Mutex()
     private var loaded = false
     private var readable = true
     private var session: Session? = null
+    private var visit: SharedVisit.Live? = null
     private var allowCache = false
     private var syncJob: Job? = null
     private var editJob: Job? = null
@@ -88,14 +90,24 @@ internal class LiveLibrary(
     var channels by mutableStateOf<List<LiveChannel>>(emptyList())
         private set
 
-    var favorites by mutableStateOf(prefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
-        private set
+    private var localFavorites by mutableStateOf(prefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
 
-    var recent by
+    private var localRecent by
         mutableStateOf(
             prefs.getString("recent", "").orEmpty().split(',').filter { it.isNotBlank() }
         )
-        private set
+
+    val favorites by derivedStateOf {
+        val ledger = personal?.forServer(host?.server) ?: return@derivedStateOf localFavorites
+        val remote = channels.filter { it.remoteId != null }.mapTo(hashSetOf()) { it.key }
+        (localFavorites - remote) + ledger.liveMarks(channels, "favorite")
+    }
+
+    val recent by derivedStateOf {
+        val ledger = personal?.forServer(host?.server) ?: return@derivedStateOf localRecent
+        val remote = channels.filter { it.remoteId != null }.mapTo(hashSetOf()) { it.key }
+        (ledger.liveMarks(channels, "history") + (localRecent - remote)).take(60)
+    }
 
     var busy by mutableStateOf(false)
         private set
@@ -128,6 +140,11 @@ internal class LiveLibrary(
     }
 
     private fun publish() {
+        if (visit != null) {
+            sources = emptyList()
+            channels = numberLiveChannels(host?.channels.orEmpty())
+            return
+        }
         val current = session
         val owner = current?.home?.origin ?: accounts.last()
         sources =
@@ -163,12 +180,14 @@ internal class LiveLibrary(
         }
     }
 
-    fun attach(current: Session?, temporary: Boolean) {
+    fun attach(current: Session?, temporary: Boolean, shared: SharedVisit.Live? = null) {
         session = current
-        allowCache = !temporary
-        host = null
+        visit = shared
+        allowCache = !temporary && shared == null
+        host = shared?.catalog
         publish()
-        sync()
+        if (shared == null) sync()
+        else note = "共享组 · ${shared.catalog.channels.size} 个频道"
     }
 
     fun detach() {
@@ -178,6 +197,8 @@ internal class LiveLibrary(
         busy = false
         host = null
         session = null
+        if (visit != null) channels = emptyList()
+        visit = null
     }
 
     fun clearHost(address: String) {
@@ -221,9 +242,9 @@ internal class LiveLibrary(
                             return@launch
                         }
                     }
-                    val catalog = current!!.liveCatalog()
+                    val catalog = current!!.liveCatalog(visit?.source)
                     lock.withLock {
-                        host = catalog
+                        host = if (visit == null) catalog else catalog.copy(recordings = emptyList(), admin = false)
                         // Keep one approved host snapshot. Do not mix different hosts, root scopes
                         // or temporary connections with the last selected account.
                         if (allowCache)
@@ -240,11 +261,12 @@ internal class LiveLibrary(
                     if (e is HttpFailure && e.status in listOf(401, 403, 404)) {
                         host = null
                         lock.withLock {
-                            update(
-                                stored.filterNot {
-                                    it.owner == current?.home?.origin && it.owner != null
-                                }
-                            )
+                            if (visit == null)
+                                update(
+                                    stored.filterNot {
+                                        it.owner == current?.home?.origin && it.owner != null
+                                    }
+                                )
                             publish()
                         }
                     }
@@ -348,14 +370,26 @@ internal class LiveLibrary(
     }
 
     fun bookmark(key: String) {
-        favorites = if (key in favorites) favorites - key else favorites + key
-        prefs.edit().putStringSet("favorites", favorites).apply()
+        val channel = host?.channels?.find { it.key == key }
+        val ledger = personal?.forServer(host?.server)
+        if (channel?.remoteId != null && ledger != null) {
+            ledger.mark("live", syncHash("live\n${channel.remoteId}"), "favorite", key !in favorites)
+            return
+        }
+        localFavorites = if (key in localFavorites) localFavorites - key else localFavorites + key
+        prefs.edit().putStringSet("favorites", localFavorites).apply()
     }
 
     fun watched(channel: LiveChannel) {
-        if (recent.firstOrNull() == channel.key) return
-        recent = (listOf(channel.key) + (recent - channel.key)).take(60)
-        prefs.edit().putString("recent", recent.joinToString(",")).apply()
+        val ledger = personal?.forServer(host?.server)
+        if (channel.remoteId != null && ledger != null) {
+            if (host?.channels?.any { it.key == channel.key && it.remoteId == channel.remoteId } == true)
+                ledger.mark("live", syncHash("live\n${channel.remoteId}"), "history", true)
+            return
+        }
+        if (localRecent.firstOrNull() == channel.key) return
+        localRecent = (listOf(channel.key) + (localRecent - channel.key)).take(60)
+        prefs.edit().putString("recent", localRecent.joinToString(",")).apply()
     }
 
     fun record(channel: LiveChannel, program: LiveProgram? = null) = edit {

@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
 };
 use meridian_core::{
-    platform::share::{ShareDevice, ShareDeviceStore},
+    platform::share::{DeviceAccess, DevicePermissions, ShareDevice, ShareDeviceStore},
     AppService,
 };
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ mod tests;
 
 const PAIR_TTL: Duration = Duration::from_secs(300);
 const MAX_PAIR_REQUESTS: usize = 16;
-const PAIR_UNAVAILABLE: &str = "配对申请已过期或已处理，请在电视上重新申请";
+const PAIR_UNAVAILABLE: &str = "申请已过期或已处理，请在接入设备上重新申请";
 
 /// A desktop decision uses an independent id. Neither this id nor the
 /// human-readable comparison code can redeem a credential.
@@ -37,6 +37,7 @@ const PAIR_UNAVAILABLE: &str = "配对申请已过期或已处理，请在电视
 pub struct PendingPairRequest {
     pub id: String,
     pub name: String,
+    pub address: IpAddr,
     pub code: String,
     pub expires_in: u64,
 }
@@ -44,6 +45,7 @@ pub struct PendingPairRequest {
 struct PairRequest {
     id: String,
     name: String,
+    address: IpAddr,
     code: String,
     secret: String,
     expires: Instant,
@@ -173,6 +175,7 @@ impl LanAccess {
             .map(|r| PendingPairRequest {
                 id: r.id.clone(),
                 name: r.name.clone(),
+                address: r.address,
                 code: r.code.clone(),
                 expires_in: r
                     .expires
@@ -184,12 +187,33 @@ impl LanAccess {
     }
 
     pub fn approve_pair_request(&self, id: &str) -> Result<ShareDevice, String> {
+        self.approve_pair_with_access(id, DevicePermissions::default(), None)
+    }
+
+    pub fn approve_pair_with_access(
+        &self,
+        id: &str,
+        permissions: DevicePermissions,
+        group_id: Option<&str>,
+    ) -> Result<ShareDevice, String> {
+        self.approve_pair_with_policy(id, permissions, group_id, DeviceAccess::Shared)
+    }
+
+    pub fn approve_pair_with_policy(
+        &self,
+        id: &str,
+        permissions: DevicePermissions,
+        group_id: Option<&str>,
+        access: DeviceAccess,
+    ) -> Result<ShareDevice, String> {
         // Serialize the decision with expiry, rejection, polling and shutdown.
         // A failed database write leaves the request pending for a retry.
         let mut codes = self.codes();
         let index = codes.pending_index(id)?;
         let request = &mut codes.requests[index];
-        let device = self.devices.create(Some(&request.name))?;
+        let device =
+            self.devices
+                .create_with_policy(Some(&request.name), permissions, group_id, access)?;
         request.token = Some(device.token.clone());
         Ok(device)
     }
@@ -298,11 +322,15 @@ async fn request_pair(
     codes.requests.push(PairRequest {
         id: Uuid::new_v4().simple().to_string(),
         name: name.to_owned(),
+        address: remote.ip(),
         code,
         secret,
         expires: Instant::now() + PAIR_TTL,
         token: None,
     });
+    drop(codes);
+    // Wake the local desktop without exposing the challenge, device or secret.
+    state.service.publish("pair-request");
     Ok(([("cache-control", "no-store")], Json(result)).into_response())
 }
 

@@ -462,7 +462,6 @@ function ServerWatch({
   navigate,
   goBack,
 }: ServerWatchProps) {
-  const history = useWatchHistory(system);
   const preferences = usePlayerPreferences();
   const [retryNonce, setRetryNonce] = useState(0);
   const [info, setInfo] = useState<InfoState>({
@@ -568,6 +567,7 @@ function ServerWatch({
     };
   }, [activeInfo, baseItem, serverPath]);
 
+  const history = useWatchHistory(system, versionItem);
   const record = useMemo(
     () => history.records.find((entry) => entry.path === serverPath),
     [history.records, serverPath],
@@ -695,7 +695,7 @@ function ServerWatch({
   const favoriteReady = history.ready && Boolean(versionItem) && !emptyFile;
   const onToggleFavorite = useCallback(() => {
     if (!mountedRef.current || !versionItem || !history.ready) return;
-    history.toggleFavorite(versionItem);
+    if (!history.toggleFavorite(versionItem)) toast.warning('无法确认视频版本或个人身份，请刷新后再收藏。');
   }, [history.ready, history.toggleFavorite, versionItem]);
   const onRetry = useCallback(() => {
     if (!mountedRef.current) return;

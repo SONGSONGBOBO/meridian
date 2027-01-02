@@ -80,6 +80,28 @@ pub(super) fn run() {
             crate::vision_capture::vision_capture_frame,
             #[cfg(windows)]
             crate::vision_capture::vision_capture_stop,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_devices,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_probe,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_test,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_trial_start,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_trial_status,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_frame,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_begin,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_poll,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_send,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_renew,
+            #[cfg(windows)]
+            crate::vision_capture::pico::vision_pico_stop,
         ]);
     let app = match builder.build(super::desktop_context()) {
         Ok(app) => app,

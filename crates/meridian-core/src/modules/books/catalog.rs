@@ -4,13 +4,26 @@ use sqlx::{QueryBuilder, Row, Sqlite};
 use std::path::PathBuf;
 use tokio::fs;
 
-const BOOKS: &str =
-    "SELECT b.*, o.url AS online_url, o.cached, o.saved, o.owner, o.job, o.failure, o.checked_at,
+pub(super) const BOOKS: &str =
+    "SELECT b.*, o.url AS online_url,
+    o.cached-(SELECT count(*) FROM book_locked_chapters l JOIN book_chapter_cache k ON k.book_id=l.book_id AND k.ordinal=l.ordinal WHERE l.book_id=b.id) AS cached,
+    o.saved-(SELECT count(*) FROM book_locked_chapters l JOIN book_chapter_cache k ON k.book_id=l.book_id AND k.ordinal=l.ordinal WHERE l.book_id=b.id AND k.saved=1) AS saved,
+    o.owner, o.job, o.failure, o.checked_at,
+    o.source_id, coalesce(json_extract(p.features,'$.download'),0) AS download_allowed,
+    coalesce(json_extract(p.features,'$.exportTxt'),json_extract(p.features,'$.download'),0) AS export_txt,
+    coalesce(json_extract(p.features,'$.exportEpub'),0) AS export_epub,
+    coalesce(json_extract(p.features,'$.deviceCopy'),0) AS device_copy,src.revision AS source_revision,
+    jobstate.status AS download_status,jobstate.retry_at AS retry_at,
+    (SELECT count(*) FROM book_locked_chapters l WHERE l.book_id=b.id) AS locked,
+    r.first_ordinal,r.last_ordinal,ad.book_id IS NOT NULL AS auto_download,
     f.book_id IS NOT NULL AS following, f.additions, f.last_error AS follow_error,
     src.name AS source_name, src.enabled AS source_enabled, (SELECT title FROM book_sections s
     WHERE s.book_id=b.id AND s.ordinal=b.section) AS current_title
     FROM books b LEFT JOIN online_books o ON b.id=o.book_id
     LEFT JOIN book_sources src ON o.source_id=src.id LEFT JOIN book_follows f ON f.book_id=b.id
+    LEFT JOIN book_source_profiles p ON p.source_id=o.source_id AND p.revision=src.revision
+    LEFT JOIN book_download_jobs jobstate ON jobstate.book_id=b.id
+    LEFT JOIN book_download_ranges r ON r.book_id=b.id LEFT JOIN book_follow_downloads ad ON ad.book_id=b.id
     WHERE b.root_id=(SELECT id FROM active_root)";
 
 fn filtered<'a>(select: &str, query: &'a ShelfQuery) -> QueryBuilder<'a, Sqlite> {

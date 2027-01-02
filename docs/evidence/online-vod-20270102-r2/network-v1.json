@@ -1,0 +1,658 @@
+{
+  "when": "2027-01-02T08:09:07.025Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "shanghai",
+      "count": 3,
+      "checked": [
+        {
+          "title": "雪中孤雏",
+          "number": 1,
+          "format": "WebM · AV1",
+          "seconds": 4540.56,
+          "audio": false,
+          "width": 512,
+          "height": 384,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2482
+        },
+        {
+          "title": "劳工之爱情",
+          "number": 1,
+          "format": "WebM · VP9",
+          "seconds": 1324.16,
+          "audio": false,
+          "width": 978,
+          "height": 720,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3209
+        },
+        {
+          "title": "劳工之爱情",
+          "number": 1,
+          "format": "WebM · VP9",
+          "seconds": 1329.24,
+          "audio": false,
+          "width": 384,
+          "height": 288,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2588
+        }
+      ],
+      "failures": [],
+      "ms": 3544
+    },
+    {
+      "id": "serial",
+      "count": 1,
+      "checked": [
+        {
+          "title": "吸血鬼",
+          "number": 1,
+          "format": "WebM · VP8",
+          "seconds": 1863.762,
+          "audio": false,
+          "width": 352,
+          "height": 272,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2292
+        },
+        {
+          "title": "吸血鬼",
+          "number": 2,
+          "format": "WebM · VP8",
+          "seconds": 788.121,
+          "audio": false,
+          "width": 480,
+          "height": 360,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3278
+        },
+        {
+          "title": "吸血鬼",
+          "number": 3,
+          "format": "WebM · VP8",
+          "seconds": 2351.35,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3123
+        },
+        {
+          "title": "吸血鬼",
+          "number": 4,
+          "format": "WebM · VP8",
+          "seconds": 1797.963,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2614
+        },
+        {
+          "title": "吸血鬼",
+          "number": 5,
+          "format": "WebM · VP8",
+          "seconds": 2128.627,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3952
+        },
+        {
+          "title": "吸血鬼",
+          "number": 6,
+          "format": "WebM · VP8",
+          "seconds": 3213.211,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3501
+        },
+        {
+          "title": "吸血鬼",
+          "number": 7,
+          "format": "WebM · VP8",
+          "seconds": 2525.857,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2223
+        },
+        {
+          "title": "吸血鬼",
+          "number": 8,
+          "format": "WebM · VP8",
+          "seconds": 2988.986,
+          "audio": false,
+          "width": 352,
+          "height": 272,
+          "line": 0,
+          "attempts": 1,
+          "ms": 1898
+        },
+        {
+          "title": "吸血鬼",
+          "number": 9,
+          "format": "WebM · VP8",
+          "seconds": 2899.897,
+          "audio": false,
+          "width": 352,
+          "height": 256,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2309
+        },
+        {
+          "title": "吸血鬼",
+          "number": 10,
+          "format": "WebM · VP8",
+          "seconds": 3272.536,
+          "audio": false,
+          "width": 640,
+          "height": 360,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2233
+        }
+      ],
+      "failures": [],
+      "ms": 4489
+    },
+    {
+      "id": "animation",
+      "count": 17,
+      "checked": [
+        {
+          "title": "滑稽脸的幽默相",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 192.192,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3809
+        },
+        {
+          "title": "疯狂猫求爱记",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 146.96,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5507
+        },
+        {
+          "title": "疯狂猫捉虫记",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 212.417,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 4115
+        },
+        {
+          "title": "疯狂猫和老鼠看马戏",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 191.774,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3767
+        },
+        {
+          "title": "玛丽与格蕾特",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 424.693,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 7483
+        },
+        {
+          "title": "恐龙与失落的环节",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 387.495,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6938
+        },
+        {
+          "title": "杜德离家",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 309.035,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 7079
+        },
+        {
+          "title": "琼斯一家 · 女装",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 181.163,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5352
+        },
+        {
+          "title": "琼斯一家 · 男装",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 266.821,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6327
+        },
+        {
+          "title": "杜德决定戒烟",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 315.397,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 7999
+        },
+        {
+          "title": "鲍比组建俱乐部",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 327.239,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6028
+        },
+        {
+          "title": "面包店的趣事",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 95.249,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5909
+        },
+        {
+          "title": "破碎的爱情",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 132.099,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6653
+        },
+        {
+          "title": "霍姆买车记",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 92.369,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 2986
+        },
+        {
+          "title": "超速警官的故事",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 131.402,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6148
+        },
+        {
+          "title": "保险和馅饼",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 431.776,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6985
+        },
+        {
+          "title": "胖太太的故事",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 140.11,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5124
+        }
+      ],
+      "failures": [],
+      "ms": 6124
+    },
+    {
+      "id": "train",
+      "count": 2,
+      "checked": [
+        {
+          "title": "火车大劫案",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 701.1626666666667,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 7227
+        },
+        {
+          "title": "小火车大劫案",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 641.266,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 9250
+        }
+      ],
+      "failures": [],
+      "ms": 4099
+    },
+    {
+      "id": "comedies",
+      "count": 15,
+      "checked": [
+        {
+          "title": "新婚夫妇",
+          "number": 1,
+          "format": "HLS",
+          "seconds": 1046.917,
+          "line": 1,
+          "attempts": 2,
+          "ms": 19844
+        },
+        {
+          "title": "马格西当英雄",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 767.084,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 8840
+        },
+        {
+          "title": "一条金项链",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 599.167,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 9449
+        },
+        {
+          "title": "牙医诊所",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 270.99733333333336,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 8810
+        },
+        {
+          "title": "年少时光",
+          "number": 1,
+          "format": "HLS",
+          "seconds": 493.917,
+          "line": 1,
+          "attempts": 2,
+          "ms": 10697
+        },
+        {
+          "title": "被打断的约会",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 27.818,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5794
+        },
+        {
+          "title": "吊床上的爱情",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 65.945,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5085
+        },
+        {
+          "title": "孤独的渔夫",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 71.611,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5527
+        },
+        {
+          "title": "催眠师与乡下夫妇",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 120.86,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6009
+        },
+        {
+          "title": "不受欢迎的玩笑",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 66.828,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5217
+        },
+        {
+          "title": "渔夫的运气",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 34.621,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 4286
+        },
+        {
+          "title": "杰克先生在更衣室",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 75.071,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6110
+        },
+        {
+          "title": "加演一场",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 104.328,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 4911
+        },
+        {
+          "title": "劳拉与拳击小狗",
+          "number": 1,
+          "format": "HLS",
+          "seconds": 104.026,
+          "line": 1,
+          "attempts": 2,
+          "ms": 18628
+        },
+        {
+          "title": "滑稽步舞",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 41.309,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3858
+        }
+      ],
+      "failures": [],
+      "ms": 4780
+    },
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [
+        {
+          "title": "爱迪生的一天",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 1109.632,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 8189
+        },
+        {
+          "title": "纽约港引航船",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 56.564,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3438
+        },
+        {
+          "title": "沿波托马克河而下",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 622.08,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 4963
+        },
+        {
+          "title": "圣地亚哥路上的驮队",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 60.697,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3603
+        },
+        {
+          "title": "南非的金矿与钻石矿",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 167.741,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 6859
+        },
+        {
+          "title": "清晨的警报",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 36.525,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5388
+        },
+        {
+          "title": "赶赴火场",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 28.19,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5951
+        },
+        {
+          "title": "初次雪橇之旅",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 30.326,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3748
+        },
+        {
+          "title": "旧金山华人出殡实录",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 112.733,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5624
+        },
+        {
+          "title": "日本舞蹈",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 42.563,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 3467
+        },
+        {
+          "title": "拳击猫表演",
+          "number": 1,
+          "format": "MP4",
+          "seconds": 31.742,
+          "audio": true,
+          "line": 0,
+          "attempts": 1,
+          "ms": 5485
+        }
+      ],
+      "failures": [],
+      "ms": 6760
+    }
+  ],
+  "playback": []
+}

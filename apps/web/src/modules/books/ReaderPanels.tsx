@@ -22,6 +22,7 @@ export const defaults = {
   serif: true,
   indent: true,
   zoom: 1,
+  paperZoom: 1,
 };
 export type Settings = typeof defaults;
 export type Panel = 'contents' | 'marks' | 'settings';
@@ -67,7 +68,17 @@ function Step({
   );
 }
 
-function Appearance({ value, pdf, set }: { value: Settings; pdf: boolean; set: (settings: Settings) => void }) {
+function Appearance({
+  value,
+  pdf,
+  imageChapter,
+  set,
+}: {
+  value: Settings;
+  pdf: boolean;
+  imageChapter: boolean;
+  set: (settings: Settings) => void;
+}) {
   const change = (patch: Partial<Settings>) => set({ ...value, ...patch });
   return (
     <div className="space-y-5 text-sm">
@@ -88,7 +99,21 @@ function Appearance({ value, pdf, set }: { value: Settings; pdf: boolean; set: (
           );
         })}
       </div>
-      {pdf ? (
+      {imageChapter ? (
+        <>
+          <Step
+            label="版面缩放"
+            value={value.paperZoom}
+            min={0.75}
+            max={2.5}
+            step={0.25}
+            update={(paperZoom) => change({ paperZoom })}
+          />
+          <p className="text-xs text-muted-foreground">
+            图文版保留原站字形。放大后可左右拖动查看，使用上下章按钮翻章。
+          </p>
+        </>
+      ) : pdf ? (
         <Step
           label="页面缩放"
           value={value.zoom}
@@ -155,6 +180,7 @@ interface Props {
   close: () => void;
   id: string;
   pdf: boolean;
+  imageChapter: boolean;
   section: number;
   sections: number;
   settings: Settings;
@@ -177,7 +203,7 @@ export function ReaderPanels(props: Props) {
     queryKey: ['book-contents', id, start, term],
     enabled: tab === 'contents' && !pdf,
     queryFn: ({ signal }) => books.contents(id, start, term, signal),
-    staleTime: Infinity,
+    staleTime: 2500,
     gcTime: 30000,
   });
   useEffect(() => {
@@ -210,7 +236,12 @@ export function ReaderPanels(props: Props) {
         </DialogHeader>
         {tab === 'settings' ? (
           <DialogBody>
-            <Appearance value={props.settings} pdf={pdf} set={props.setSettings} />
+            <Appearance
+              value={props.settings}
+              pdf={pdf}
+              imageChapter={props.imageChapter}
+              set={props.setSettings}
+            />
           </DialogBody>
         ) : (
           <>
@@ -306,6 +337,20 @@ export function ReaderPanels(props: Props) {
                           {item.section + 1}
                         </span>
                         <span className="min-w-0 truncate">{item.title}</span>
+                        {(item.locked ||
+                          item.availability === 'cached' ||
+                          item.availability === 'saved' ||
+                          item.availability === 'unavailable') && (
+                          <small className="ml-auto shrink-0 text-muted-foreground">
+                            {item.locked
+                              ? '原站验证'
+                              : item.availability === 'saved'
+                                ? '已下载'
+                                : item.availability === 'cached'
+                                  ? '临时缓存'
+                                  : '不可用'}
+                          </small>
+                        )}
                       </button>
                     ))}
                   </>

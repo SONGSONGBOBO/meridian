@@ -1,6 +1,6 @@
 use meridian_core::{
     models::AccessScope,
-    platform::share::{groups::lan_origin, DevicePermissions, ShareDeviceStore},
+    platform::share::{groups::lan_origin, DeviceAccess, DevicePermissions, ShareDeviceStore},
     AppService, CoreConfig,
 };
 use meridian_server::{groups, spawn_server, ServerHandle, ServerOptions};
@@ -72,6 +72,210 @@ impl Node {
             .await
             .unwrap()
     }
+}
+
+#[tokio::test]
+async fn host_access_requires_a_direct_authorization_and_does_not_transfer() {
+    let node = Node::start("home").await;
+    let other = Node::start("peer").await;
+    let phone = node.db.create(Some("phone")).unwrap();
+    let target = node.data.path().join("outside.txt");
+    std::fs::write(&target, "outside").unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    let get = || {
+        client
+            .get(node.url("files/raw"))
+            .query(&[("path", target.to_str().unwrap())])
+            .bearer_auth(&phone.token)
+            .send()
+    };
+    assert!(!get().await.unwrap().status().is_success());
+    node.db
+        .set_device_access(&phone.id, DeviceAccess::Host)
+        .unwrap();
+    assert_eq!(get().await.unwrap().text().await.unwrap(), "outside");
+    let sys: Value = node
+        .read(&phone.token, "system")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sys["localAccess"], true);
+    for key in ["write", "delete", "downloads", "clipboard"] {
+        assert_eq!(sys["permissions"][key], true);
+    }
+    let group = node
+        .db
+        .save_group(None, "g", "local", vec![phone.id.clone()])
+        .unwrap();
+    let peer = node.add(&group, &other, "peer").await;
+    let grant: Value = node.launch(&phone.token, &peer).await.json().await.unwrap();
+    let token = grant["token"].as_str().unwrap();
+    let remote: Value = other.read(token, "system").await.json().await.unwrap();
+    assert_eq!(remote["localAccess"], false);
+    assert_eq!(remote["permissions"]["write"], false);
+    node.db
+        .save_directory_group(
+            None,
+            "one",
+            vec![node.data.path().join("files").display().to_string()],
+        )
+        .unwrap();
+    let id = node.db.directory_groups().unwrap()[0].id.clone();
+    node.db
+        .set_device_access(&phone.id, DeviceAccess::Directories { groups: vec![id] })
+        .unwrap();
+    assert!(!node.launch(&phone.token, &peer).await.status().is_success());
+    assert!(!other.read(token, "system").await.status().is_success());
+    node.db
+        .set_device_access(&phone.id, DeviceAccess::Shared)
+        .unwrap();
+    assert!(!get().await.unwrap().status().is_success());
+    let normal: Value = node
+        .read(&phone.token, "system")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(normal["localAccess"], false);
+    assert_eq!(normal["permissions"]["write"], false);
+    other.server.shutdown().await;
+    node.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn directory_grants_apply_to_browse_search_read_write_and_revocation() {
+    let node = Node::start("home").await;
+    let one = node.data.path().join("files").join("Family");
+    let two = node.data.path().join("Movies");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    for dir in [&one, &two] {
+        std::fs::write(dir.join("sample.txt"), "allowed").unwrap();
+    }
+    let paths = |dir: &std::path::Path| vec![dir.display().to_string()];
+    for dir in [node.data.path().to_owned(), node.data.path().join("db")] {
+        assert!(node
+            .db
+            .save_directory_group(None, "deny", paths(&dir))
+            .is_err());
+    }
+    node.db
+        .save_directory_group(None, "Family", paths(&one))
+        .unwrap();
+    node.db
+        .save_directory_group(
+            None,
+            "More",
+            vec![one.display().to_string(), two.display().to_string()],
+        )
+        .unwrap();
+    let groups = node.db.directory_groups().unwrap();
+    let access = DeviceAccess::Directories {
+        groups: groups.iter().map(|g| g.id.clone()).collect(),
+    };
+    let tv = node
+        .db
+        .create_with_policy(
+            Some("TV"),
+            DevicePermissions::default(),
+            None,
+            access.clone(),
+        )
+        .unwrap();
+    let normal = node.db.create(None).unwrap();
+    let db = ShareDeviceStore::open(&node.data.path().join("db"));
+    assert_eq!(db.directory_groups().unwrap().len(), 2);
+    assert_eq!(
+        db.validate_and_touch_device(&tv.token).unwrap().access,
+        access
+    );
+    let sys: Value = node.read(&tv.token, "system").await.json().await.unwrap();
+    assert_eq!(sys["directoryOnly"], true);
+    assert_eq!(sys["localAccess"], false);
+    let roots = sys["remoteRoots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    assert!(roots.iter().all(|r| r["path"] == ""));
+    let base = format!("@root/{}", roots[1]["id"].as_str().unwrap());
+    for path in ["files", "files?path=@locations", "system/dirs"] {
+        let list: Value = node.read(&tv.token, path).await.json().await.unwrap();
+        assert_eq!(list["entries"].as_array().unwrap().len(), 2, "{list}");
+        assert!(!list.to_string().contains("identity.txt"));
+    }
+    let data: Value = node
+        .read(&tv.token, "files/search?q=sample")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(data["items"].as_array().unwrap().len(), 2, "{data}");
+    let raw = format!("files/raw?path={base}/sample.txt");
+    assert_eq!(
+        node.read(&tv.token, &raw).await.text().await.unwrap(),
+        "allowed"
+    );
+    assert!(!node.read(&normal.token, &raw).await.status().is_success());
+    for path in [
+        "files/raw?path=identity.txt",
+        "files/raw?path=Family/sample.txt",
+        "files?path=Family",
+        "files/thumb?path=identity.txt",
+        "files/text?path=identity.txt",
+        "media/info?path=identity.txt",
+        "files?path=@root/unknown",
+        "library",
+        "media/videos",
+        "books",
+        "downloads",
+        "overview",
+        "videos/1/thumb",
+    ] {
+        assert!(
+            !node.read(&tv.token, path).await.status().is_success(),
+            "{path}"
+        );
+    }
+    let client = Client::builder().no_proxy().build().unwrap();
+    let mkdir = |path: &str| {
+        client
+            .post(node.url("files/mkdir"))
+            .bearer_auth(&tv.token)
+            .header("x-meridian-workspace", sys["workspaceId"].as_str().unwrap())
+            .json(&json!({"path":path,"name":"added"}))
+            .send()
+    };
+    assert_eq!(mkdir(&base).await.unwrap().status(), StatusCode::FORBIDDEN);
+    node.db
+        .set_permissions(&tv.id, DevicePermissions::all())
+        .unwrap();
+    assert!(mkdir(&base).await.unwrap().status().is_success());
+    assert!(two.join("added").is_dir());
+    assert!(!mkdir("").await.unwrap().status().is_success());
+    assert!(!node
+        .read(&tv.token, "clipboard")
+        .await
+        .status()
+        .is_success());
+    node.db
+        .save_directory_group(Some(groups[1].id.clone()), "Only family", paths(&one))
+        .unwrap();
+    assert!(!node.read(&tv.token, &raw).await.status().is_success());
+    for g in groups {
+        node.db.delete_directory_group(&g.id).unwrap();
+    }
+    let listed: Value = node.read(&tv.token, "files").await.json().await.unwrap();
+    assert_eq!(listed["entries"], json!([]));
+    assert!(!node
+        .read(&tv.token, "files/raw?path=identity.txt")
+        .await
+        .status()
+        .is_success());
+    assert!(node
+        .read(&normal.token, "files/raw?path=identity.txt")
+        .await
+        .status()
+        .is_success());
+    node.server.shutdown().await;
 }
 
 #[tokio::test]
@@ -497,6 +701,10 @@ async fn tv_roundtrip() {
     assert_eq!(scan.media_files, 1);
     #[cfg(feature = "videos")]
     let _live_fixture = live_tv_fixture(&[&hub, &other], &dir.join("星空 + 海 #1.mp4")).await;
+    hub.db
+        .save_directory_group(None, "Cinema", vec![dir.display().to_string()])
+        .unwrap();
+    let cinema = hub.db.directory_groups().unwrap().remove(0).id;
     let group = hub.db.save_group(None, "Family", "Home", vec![]).unwrap();
     hub.add(&group, &other, "Storage").await;
     let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -526,12 +734,26 @@ async fn tv_roundtrip() {
         .unwrap();
     let lan = hub.server.lan.as_ref().unwrap();
     let mut paired = false;
+    let mut restricted = false;
     let result = tokio::time::timeout(std::time::Duration::from_secs(300), async {
         loop {
             if let Some(status) = client.try_wait().unwrap() {
                 break status;
             }
             if let Some(req) = lan.pending_pair_requests().first() {
+                if req.name == "TV directories" {
+                    lan.approve_pair_with_policy(
+                        &req.id,
+                        DevicePermissions::default(),
+                        None,
+                        DeviceAccess::Directories {
+                            groups: vec![cinema.clone()],
+                        },
+                    )
+                    .unwrap();
+                    restricted = true;
+                    continue;
+                }
                 assert_eq!(req.name, "TV roundtrip");
                 let device = lan.approve_pair_request(&req.id).unwrap();
                 assert_eq!(device.permissions, DevicePermissions::default());
@@ -545,7 +767,7 @@ async fn tv_roundtrip() {
     })
     .await
     .unwrap();
-    assert!(result.success() && paired);
+    assert!(result.success() && paired && restricted);
 }
 
 // Exercise the actual LAN and delegated playback clients without a third-party source.

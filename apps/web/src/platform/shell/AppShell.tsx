@@ -1,5 +1,6 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { useQuery } from '@tanstack/react-query';
 import { api, request } from '../../lib/api';
 import { isDesktop, rememberGroupHome } from '../../lib/runtime';
@@ -11,6 +12,7 @@ import { findNavItem, visionVisible } from '../registry';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { MobileNav } from './MobileNav';
+import { MusicDock, useMusic } from '../../modules/music/MusicScope';
 const CommandPalette = lazy(() => import('./CommandPalette').then(m => ({ default: m.CommandPalette })));
 const QuickClipboardDialog = __CLIPBOARD__ ? lazy(() => import('../../modules/media-vault/clipboard/QuickClipboardDialog')
   .then(m => ({ default: m.QuickClipboardDialog }))) : null;
@@ -31,6 +33,39 @@ export function AppShell({
   useDownloadDefaultsSync(system);
   const sseStatus = useServerEvents(!inactive);
   const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (inactive || !isDesktop()) return;
+    const id = 'pending-pair-request';
+    if (location.pathname === '/groups' || (location.pathname === '/settings' && location.hash === '#devices')) {
+      toast.dismiss(id);
+      return;
+    }
+    const notify = () => {
+      toast.info('有设备申请访问这台电脑', {
+        id, duration: 15000,
+        action: { label: '核对申请', onClick: () => navigate('/groups') },
+      });
+    };
+    // The live event stream sleeps when the desktop is hidden. Reconcile
+    // once on return without polling every page in the background.
+    let stopped = false;
+    const checkPending = async () => {
+      if (document.hidden) return;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const requests = await invoke<unknown[]>('list_pair_requests');
+        if (!stopped && requests.length) notify();
+      } catch { /* Sharing can be disabled. */ }
+    };
+    document.addEventListener('visibilitychange', checkPending);
+    window.addEventListener('meridian:pair-request', notify);
+    return () => {
+      stopped = true;
+      document.removeEventListener('visibilitychange', checkPending);
+      window.removeEventListener('meridian:pair-request', notify);
+    };
+  }, [inactive, navigate, location.pathname, location.hash]);
   const [commandOpen, setCommandOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const collapsed = usePreferences((state) => state.sidebarCollapsed);
@@ -39,7 +74,7 @@ export function AppShell({
   const activeItem = findNavItem(location.pathname, { visionEnabled });
   const { data: membership } = useQuery({
     queryKey: ['group-shortcut'],
-    enabled: !isDesktop() && !!system.permissions,
+    enabled: !isDesktop() && !!system.permissions && !system.directoryOnly,
     staleTime: 30_000,
     retry: false,
     queryFn: async () => {
@@ -62,13 +97,16 @@ export function AppShell({
     staleTime: 1500,
   });
   const counts = system.permissions?.downloads === false ? undefined : overviewQ.data?.counts;
+  const { jobs: musicJobs } = useMusic();
   const pendingCount =
+    musicJobs +
     (counts?.parsing ?? 0) +
     (counts?.queuedParse ?? 0) +
     (counts?.readyParse ?? 0) +
     (counts?.activeDownloads ?? 0) +
     (counts?.queuedDownloads ?? 0);
   const runningCount =
+    musicJobs +
     (counts?.parsing ?? 0) +
     (counts?.queuedParse ?? 0) +
     (counts?.activeDownloads ?? 0) +
@@ -97,6 +135,28 @@ export function AppShell({
     setClipboardOpen(false);
   }, [inactive]);
 
+  if (system.directoryOnly) {
+    return (
+      <BackgroundActiveContext.Provider value={!inactive}>
+        <ServerEventsContext.Provider value={sseStatus}>
+          <div className="app-shell flex h-dvh flex-col bg-background text-foreground">
+            <header className="flex flex-wrap items-center gap-3 border-b bg-card px-5 py-3">
+              <Link to="/?path=" className="font-semibold text-accent">全部授权目录</Link>
+              <span className="text-xs text-muted-foreground">
+                {system.remoteRoots.length ? `${system.remoteRoots.length} 个目录` : '暂无可访问的目录，请联系主机调整目录组'}
+              </span>
+            </header>
+            <main className="min-h-0 flex-1 overflow-y-auto">
+              <div className="mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 lg:p-6">
+                {location.pathname === '/' ? <Outlet context={system} /> : <Navigate to="/?path=" replace />}
+              </div>
+            </main>
+          </div>
+        </ServerEventsContext.Provider>
+      </BackgroundActiveContext.Provider>
+    );
+  }
+
   return (
     <BackgroundActiveContext.Provider value={!inactive}>
       <ServerEventsContext.Provider value={sseStatus}>
@@ -121,13 +181,14 @@ export function AppShell({
             activeTaskCount={runningCount}
           />
           <main className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 sm:pb-6 lg:p-6">
+            <div className={__MUSIC__ && location.pathname === '/music' ? 'music-page-slot' : 'mx-auto w-full max-w-[1440px] p-4 pb-24 sm:p-5 sm:pb-6 lg:p-6'}>
               {system.permissions && ((location.pathname === '/clipboard' && !system.permissions.clipboard) ||
                 (location.pathname === '/downloads' && !system.permissions.downloads)) ? (
                 <p role="status" className="py-8 text-sm text-muted-foreground">当前设备没有此项权限。请在主机的授权设备设置中开启。</p>
               ) : <Outlet context={system} />}
             </div>
           </main>
+          {__MUSIC__ && !inactive && <MusicDock />}
         </div>
         <MobileNav badge={badge} permissions={system.permissions} visionEnabled={visionEnabled} />
         <Suspense fallback={null}>

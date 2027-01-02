@@ -1,0 +1,71 @@
+{
+  "sources": [
+    {
+      "name": "自然短片选",
+      "priority": 10,
+      "list": [
+        {
+          "title": "花朵",
+          "category": "自然短片",
+          "summary": "MDN 的公开播放样片，用于检查视频和音频是否正常。",
+          "url": "https://developer.mozilla.org/shared-assets/videos/flower.mp4",
+          "total": 1
+        },
+        {
+          "title": "从月球南极看地球与太阳",
+          "year": 2021,
+          "category": "自然短片",
+          "edition": "无声版",
+          "summary": "月球南极三个月的天空，浓缩为两分钟。本片没有配乐或解说。NASA Scientific Visualization Studio · Ernie Wright (USRA)。",
+          "cover": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004900/a004944/shackleton_earth-0002_print.jpg",
+          "total": 1,
+          "episodes": [
+            {
+              "number": 1,
+              "title": "月球南极 · 无声版",
+              "duration": 120,
+              "lines": [
+                {
+                  "name": "720p",
+                  "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004900/a004944/shackleton_earth_720p30.mp4"
+                },
+                {
+                  "name": "360p",
+                  "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004900/a004944/shackleton_earth_360p30.mp4"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "天文高清选",
+      "priority": 20,
+      "list": [
+        {
+          "title": "从月球南极看地球与太阳",
+          "year": 2021,
+          "category": "自然短片",
+          "edition": "无声版",
+          "summary": "月球南极三个月的天空，浓缩为两分钟。本片没有配乐或解说。NASA Scientific Visualization Studio · Ernie Wright (USRA)。",
+          "cover": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004900/a004944/shackleton_earth-0002_print.jpg",
+          "total": 1,
+          "episodes": [
+            {
+              "number": 1,
+              "title": "月球南极 · 无声版",
+              "duration": 120,
+              "lines": [
+                {
+                  "name": "1080p",
+                  "url": "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004900/a004944/shackleton_earth_1080p30.mp4"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

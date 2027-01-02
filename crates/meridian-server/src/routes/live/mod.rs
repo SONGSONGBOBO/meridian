@@ -9,6 +9,7 @@ mod playlist;
 mod recordings;
 mod relay;
 mod sources;
+pub(crate) mod sync;
 
 use crate::{
     error::{ApiError, ApiQuery, ApiResult},
@@ -50,6 +51,7 @@ struct Live {
     svc: AppService,
     client: OnceLock<reqwest::Client>,
     db: OnceCell<Store>,
+    sync_index: sync::Index,
     writer: AsyncMutex<()>,
     sessions: playback::Sessions,
     engine_limit: Arc<Semaphore>,
@@ -105,6 +107,7 @@ impl Live {
             svc: svc.clone(),
             client: OnceLock::new(),
             db: OnceCell::new(),
+            sync_index: Default::default(),
             writer: AsyncMutex::new(()),
             sessions: Default::default(),
             engine_limit: Arc::new(Semaphore::new(6)),

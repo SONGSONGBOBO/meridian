@@ -1,9 +1,9 @@
 //! File listing, search, facets, tags and raw file streaming.
 
 use crate::error::{ApiError, ApiJson, ApiQuery, ApiResult, ApiScope};
-use crate::http::AppState;
+use crate::http::FileState;
 use axum::body::Body;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, Path};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
     RANGE, X_CONTENT_TYPE_OPTIONS,
@@ -111,7 +111,7 @@ pub(crate) fn image_response(bytes: Vec<u8>, content_type: &str) -> Response {
 }
 
 pub(crate) async fn list_files(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<FilesQuery>,
 ) -> ApiResult<FileListing> {
@@ -136,7 +136,7 @@ pub(crate) async fn list_files(
 }
 
 pub(crate) async fn search_files(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<SearchQuery>,
 ) -> ApiResult<SearchResponse> {
@@ -159,7 +159,7 @@ pub(crate) async fn search_files(
 }
 
 pub(crate) async fn search_index_status(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
 ) -> ApiResult<FileIndexStatus> {
     if scope != AccessScope::Local {
@@ -169,7 +169,7 @@ pub(crate) async fn search_index_status(
 }
 
 pub(crate) async fn search_index_command(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(cmd): ApiJson<FileIndexCommand>,
 ) -> ApiResult<FileIndexStatus> {
@@ -180,7 +180,7 @@ pub(crate) async fn search_index_command(
 }
 
 pub(crate) async fn search_index_cover_cache(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
 ) -> ApiResult<CoverCacheStats> {
     if scope != AccessScope::Local {
@@ -190,14 +190,14 @@ pub(crate) async fn search_index_cover_cache(
 }
 
 pub(crate) async fn file_facets(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
 ) -> ApiResult<FileFacets> {
     Ok(Json(state.service.file_facets_scoped(scope).await?))
 }
 
 pub(crate) async fn add_file_tag(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(body): ApiJson<TagBody>,
 ) -> ApiResult<FileTagsResponse> {
@@ -210,7 +210,7 @@ pub(crate) async fn add_file_tag(
 }
 
 pub(crate) async fn remove_file_tag(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(body): ApiJson<TagBody>,
 ) -> ApiResult<FileTagsResponse> {
@@ -223,7 +223,7 @@ pub(crate) async fn remove_file_tag(
 }
 
 pub(crate) async fn create_folder(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(body): ApiJson<FileMkdirRequest>,
 ) -> ApiResult<FileWriteResponse> {
@@ -236,7 +236,7 @@ pub(crate) async fn create_folder(
 }
 
 pub(crate) async fn upload_file(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<UploadQuery>,
     headers: HeaderMap,
@@ -275,7 +275,7 @@ pub(crate) async fn upload_file(
 }
 
 pub(crate) async fn read_text_file(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<FileTextQuery>,
 ) -> ApiResult<FileTextContent> {
@@ -288,7 +288,7 @@ pub(crate) async fn read_text_file(
 }
 
 pub(crate) async fn write_text_file(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(body): ApiJson<FileTextWriteRequest>,
 ) -> ApiResult<FileWriteResponse> {
@@ -298,7 +298,7 @@ pub(crate) async fn write_text_file(
 }
 
 pub(crate) async fn rename_entry(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiJson(body): ApiJson<FileRenameRequest>,
 ) -> ApiResult<FileWriteResponse> {
@@ -311,7 +311,7 @@ pub(crate) async fn rename_entry(
 }
 
 pub(crate) async fn delete_entry(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<FileDeleteQuery>,
 ) -> ApiResult<FileDeleteResponse> {
@@ -324,7 +324,7 @@ pub(crate) async fn delete_entry(
 }
 
 pub(crate) async fn file_thumbnail(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<ThumbQuery>,
 ) -> Result<Response, ApiError> {
@@ -412,7 +412,7 @@ pub(crate) fn content_disposition(disposition: &str, name: &str) -> String {
 /// Stat one selected item, never walk the directory or run a probe for every card.
 /// Even conventional sidecar names must pass the same root checks as the video.
 pub(crate) async fn media_info(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<RawQuery>,
 ) -> ApiResult<serde_json::Value> {
@@ -463,7 +463,7 @@ pub(crate) async fn media_info(
 }
 
 pub(crate) async fn raw_file(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<RawQuery>,
     headers: HeaderMap,
@@ -558,7 +558,7 @@ pub(crate) async fn stream_open_file(
 
 #[cfg(any(feature = "downloads", feature = "library"))]
 pub(crate) async fn video_thumbnail(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Response, ApiError> {
     let video_id = id
@@ -603,7 +603,7 @@ fn upload_id(id: &str) -> Result<Uuid, CoreError> {
 }
 
 pub(crate) async fn start_upload(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     Owner(owner): Owner,
     ApiJson(spec): ApiJson<UploadSpec>,
 ) -> ApiResult<UploadStatus> {
@@ -611,7 +611,7 @@ pub(crate) async fn start_upload(
 }
 
 pub(crate) async fn upload_chunk(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     Owner(owner): Owner,
     Path(id): Path<String>,
     ApiQuery(query): ApiQuery<ChunkQuery>,
@@ -627,7 +627,7 @@ pub(crate) async fn upload_chunk(
 }
 
 pub(crate) async fn finish_upload(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     Owner(owner): Owner,
     Path(id): Path<String>,
 ) -> ApiResult<FileWriteResponse> {
@@ -637,7 +637,7 @@ pub(crate) async fn finish_upload(
 }
 
 pub(crate) async fn cancel_upload(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     Owner(owner): Owner,
     Path(id): Path<String>,
 ) -> ApiResult<()> {

@@ -23,6 +23,7 @@ pub(crate) struct AppInner {
     pub(crate) config: CoreConfig,
     pub(crate) root: PathBuf,
     pub(crate) workspace_id: String,
+    pub(crate) group_sync: crate::platform::group_sync::GroupSync,
     /// Extra directories exposed to remote/LAN clients.
     pub(crate) remote_roots: std::sync::RwLock<Vec<RemoteRoot>>,
     pub(crate) pool: SqlitePool,

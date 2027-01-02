@@ -1,4 +1,5 @@
 import { actionSignature, type SafeGameAction } from '../actions/protocol.ts';
+import type { DeviceLimits } from '../pico/capabilities.ts';
 import { needsTakeover } from '../safety.ts';
 import type { Box, Detection, Observation } from '../types';
 import type { CombatFrame } from './combat.ts';
@@ -20,6 +21,7 @@ export interface Settings {
   confidence: number;
   stableFrames: number;
   move: boolean;
+  arrowKeys?: boolean;
   turn?: boolean;
   /** Older DNF recipes store their single skill in action, slot, reach and lane. */
   skills?: Skill[];
@@ -74,6 +76,7 @@ export interface Program {
   settings: Settings;
   stableFrames: number;
   actions: SafeGameAction[];
+  limits?: DeviceLimits;
   plan?: Plan;
   calibration?: Calibration;
   inspect: Inspector;

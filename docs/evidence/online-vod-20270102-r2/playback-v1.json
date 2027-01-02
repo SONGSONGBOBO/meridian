@@ -1,0 +1,144 @@
+{
+  "when": "2027-01-02T08:10:15.931Z",
+  "passed": false,
+  "collections": [
+    {
+      "id": "shanghai",
+      "count": 3,
+      "checked": [],
+      "failures": [],
+      "ms": 2842
+    },
+    {
+      "id": "serial",
+      "count": 1,
+      "checked": [],
+      "failures": [],
+      "ms": 1903
+    },
+    {
+      "id": "animation",
+      "count": 17,
+      "checked": [],
+      "failures": [],
+      "ms": 4565
+    },
+    {
+      "id": "train",
+      "count": 2,
+      "checked": [],
+      "failures": [],
+      "ms": 3427
+    },
+    {
+      "id": "comedies",
+      "count": 15,
+      "checked": [],
+      "failures": [],
+      "ms": 7092
+    },
+    {
+      "id": "documentary",
+      "count": 11,
+      "checked": [],
+      "failures": [],
+      "ms": 7044
+    }
+  ],
+  "playback": [
+    {
+      "source": "shanghai",
+      "title": "雪中孤雏",
+      "episode": 1,
+      "passed": true,
+      "startMs": 4496,
+      "engine": "WebM · AV1",
+      "width": 512,
+      "height": 384,
+      "seconds": 4540.56,
+      "frames": 160,
+      "seekTime": 1100.3759
+    },
+    {
+      "source": "shanghai",
+      "title": "劳工之爱情",
+      "episode": 1,
+      "passed": true,
+      "startMs": 5739,
+      "engine": "WebM · VP9",
+      "width": 978,
+      "height": 720,
+      "seconds": 1324.16,
+      "frames": 102,
+      "seekTime": 351.3565
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 1,
+      "passed": true,
+      "startMs": 4029,
+      "engine": "WebM · VP8",
+      "width": 352,
+      "height": 272,
+      "seconds": 1863.762,
+      "frames": 73,
+      "seekTime": 106.3439
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 10,
+      "passed": true,
+      "startMs": 5641,
+      "engine": "WebM · VP8",
+      "width": 640,
+      "height": 360,
+      "seconds": 3272.536,
+      "frames": 166,
+      "seekTime": 1800.3652
+    },
+    {
+      "source": "animation",
+      "title": "疯狂猫求爱记",
+      "episode": 1,
+      "passed": true,
+      "startMs": 36600,
+      "engine": "MP4",
+      "width": 1440,
+      "height": 1080,
+      "seconds": 146.936009,
+      "frames": 57,
+      "seekTime": 70.343302
+    },
+    {
+      "source": "train",
+      "title": "火车大劫案",
+      "episode": 1,
+      "passed": true,
+      "startMs": 12289,
+      "engine": "MP4",
+      "width": 1920,
+      "height": 1080,
+      "seconds": 701.162667,
+      "frames": 37,
+      "seekTime": 180.37858
+    },
+    {
+      "source": "comedies",
+      "title": "新婚夫妇",
+      "episode": 1,
+      "passed": false,
+      "startMs": 36283,
+      "engine": "HLS · 已换到线路 2",
+      "error": "page.waitForFunction: Timeout 42000ms exceeded."
+    },
+    {
+      "source": "documentary",
+      "title": "爱迪生的一天",
+      "episode": 1,
+      "passed": false,
+      "error": "page.waitForFunction: Timeout 52000ms exceeded."
+    }
+  ]
+}

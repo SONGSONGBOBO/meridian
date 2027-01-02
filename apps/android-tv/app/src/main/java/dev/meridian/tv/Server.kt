@@ -47,11 +47,30 @@ fun lanOrigin(input: String): String {
 
 class HttpFailure(val status: Int) : IOException("HTTP $status")
 
+// A server enrollment secret cannot authorize a TV. Keep only the validated LAN
+// origin, even if a full invitation was pasted into the manual credential field.
+private val invitation = Regex("""(http://[^/#?]+)/#meridian-join=[a-f0-9]{32}\.[a-f0-9]{64}""")
+private val bareInvitation = Regex("""[a-f0-9]{32}\.[a-f0-9]{64}""")
+
+internal fun invitationHost(text: String): String? {
+    val host = invitation.matchEntire(text.trim())?.groupValues?.get(1) ?: return null
+    return lanOrigin(host)
+}
+
+internal fun pairingTarget(address: String, token: String): Pair<String, String> {
+    val host = invitationHost(address) ?: invitationHost(token)
+    if (host != null) return host to ""
+    require(listOf(address, token).none { "#meridian-" in it || bareInvitation.matches(it.trim()) }) {
+        "邀请码不能登录电视。请填电脑的局域网地址，选择「申请配对」"
+    }
+    return lanOrigin(address) to token.trim()
+}
+
 fun Throwable.forViewer() =
     when (this) {
         is HttpFailure ->
             when (status) {
-                401 -> "授权已失效，请检查组主机或重新配对"
+                401 -> "设备未获授权。请选择「重新配对」，不要把共享组邀请码填入访问令牌"
                 403 -> "没有访问权限，请检查主机授权"
                 404 -> "内容不存在或服务器版本不支持此功能"
                 410 -> "配对已过期或被拒绝，请重新申请"
@@ -69,10 +88,19 @@ data class ServerInfo(
     val library: Boolean,
     val groups: Boolean,
     val metadata: Boolean,
+    val music: Boolean = false,
     val liveTv: Boolean = false,
+    val vod: Boolean = false,
+    val workspace: String = "",
 )
 
-data class Peer(val name: String, val group: String, val id: String, val origin: String)
+data class Peer(
+    val name: String,
+    val group: String,
+    val id: String,
+    val origin: String,
+    val groupId: String = "",
+)
 
 data class Media(
     val path: String,
@@ -178,6 +206,7 @@ private constructor(
     companion object {
         fun direct(address: String, token: String): Server {
             require(token.isNotBlank() && token.all { it.code in 33..126 }) { "访问令牌格式有误" }
+            require(!token.startsWith("mg1.")) { "请使用设备配对，组内临时授权不能保存为设备令牌" }
             return Server(lanOrigin(address), token)
         }
     }
@@ -205,7 +234,8 @@ private constructor(
                     original.newBuilder().header("Authorization", "Bearer $t").build()
                 val response = chain.proceed(authenticated(sent))
                 if (
-                    response.code != 401 || home == null || peer == null || original.method != "GET"
+                    response.code != 401 || home == null || peer == null || original.method != "GET" ||
+                        original.url.encodedPath.startsWith("/api/sync/me")
                 ) {
                     response
                 } else {
@@ -231,7 +261,9 @@ private constructor(
             if (lanOrigin(grant.getString("origin")) != target.origin)
                 throw IOException("server changed")
             return grant.getString("token").also {
-                if (!it.startsWith("mg1." + target.id + ".")) throw IOException("invalid grant")
+                val prefix = "mg1." + target.id + "."
+                if (!it.startsWith(prefix) || !Regex("[A-Za-z0-9_-]{1,160}").matches(it.removePrefix(prefix)))
+                    throw IOException("invalid grant")
             }
         } catch (e: IOException) {
             throw e
@@ -274,7 +306,10 @@ private constructor(
             caps?.optBoolean("library", true) ?: true,
             caps?.optBoolean("groups", true) ?: true,
             caps != null,
+            caps?.optBoolean("music", false) ?: false,
             caps?.optBoolean("liveTv", false) ?: false,
+            caps?.optBoolean("vod", false) ?: false,
+            sys.text("workspaceId"),
         )
     }
 
@@ -285,9 +320,16 @@ private constructor(
                 val lan =
                     runCatching { lanOrigin(s.getString("origin")) }.getOrNull()
                         ?: return@mapNotNull null
-                Peer(s.text("name"), g.text("name"), s.getString("id"), lan)
+                val id = s.syncId("id") ?: return@mapNotNull null
+                Peer(
+                    s.syncLabel("name", "组内电脑"),
+                    g.syncLabel("name", "共享组"),
+                    id,
+                    lan,
+                    g.text("id"),
+                )
             }
-        }
+        }.groupBy { it.id }.values.mapNotNull { it.singleOrNull() }
     }
 
     suspend fun library(offset: Int, query: String = ""): Page {

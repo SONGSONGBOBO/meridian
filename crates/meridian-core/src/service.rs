@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub struct AppService {
     pub(crate) inner: Arc<AppInner>,
+    pub(crate) directory_roots: Option<Arc<Vec<crate::modules::files::access::RemoteRoot>>>,
 }
 
 impl AppService {
@@ -115,6 +116,7 @@ impl AppService {
         let inner = AppInner {
             config,
             workspace_id: uuid::Uuid::new_v4().to_string(),
+            group_sync: Default::default(),
             root,
             remote_roots: std::sync::RwLock::new(remote_roots),
             pool,
@@ -167,6 +169,7 @@ impl AppService {
         };
         let service = Self {
             inner: Arc::new(inner),
+            directory_roots: None,
         };
         tracing::debug!(
             elapsed_ms = init_started.elapsed().as_millis() as u64,

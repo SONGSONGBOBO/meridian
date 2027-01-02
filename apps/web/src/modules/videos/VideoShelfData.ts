@@ -56,11 +56,13 @@ export function useVideoShelfData({
   const pageVisible = backgroundActive && documentVisible;
   const {
     ready: historyReady,
+    profile,
+    paused,
     records,
     toggleFavorite,
     remove: removeRecord,
     clearHistory,
-  } = useWatchHistory(system);
+  } = useWatchHistory(system, undefined, pageVisible && archiveEnabled);
 
   const pagingKey = `${system.workspaceId}\u0000${tab}\u0000${query}`;
   const [pagingState, setPagingState] = useState<VideoShelfPagingState>({
@@ -245,6 +247,8 @@ export function useVideoShelfData({
 
   return {
     historyReady,
+    profile,
+    paused,
     recordByPath,
     historyCount: history.length,
     local,

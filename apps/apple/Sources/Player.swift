@@ -68,6 +68,7 @@ final class Playback {
             guard try await client.capabilities().scope == connection.caps.scope else { throw ClientError.changed }
             let file = try await client.inspect(entry)
             try Task.checkCancellation()
+            shelf.begin(file)
             let source = try Stream(client: client, entry: file)
             stream = source
             try await source.prepare()
@@ -190,6 +191,7 @@ final class Playback {
         if let timer { player?.removeTimeObserver(timer) }
         timer = nil
         save(to: shelf)
+        shelf.endPlayback()
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil

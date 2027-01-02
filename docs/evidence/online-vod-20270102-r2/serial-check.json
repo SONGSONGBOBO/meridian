@@ -1,0 +1,295 @@
+{
+  "when": "2027-01-02T08:46:11.903Z",
+  "passed": true,
+  "collections": [
+    {
+      "id": "serial",
+      "count": 1,
+      "checked": [],
+      "failures": [],
+      "ms": 1861
+    }
+  ],
+  "playback": [
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 1,
+      "passed": true,
+      "startMs": 3778,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 931.3534,
+          "frames": 38,
+          "width": 352,
+          "height": 272
+        },
+        {
+          "at": 1848.3499,
+          "frames": 103,
+          "width": 352,
+          "height": 272
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 272,
+      "seconds": 1863.762,
+      "frames": 104,
+      "seekTime": 1848.3821
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 2,
+      "passed": true,
+      "startMs": 4849,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 394.3529,
+          "frames": 145,
+          "width": 480,
+          "height": 360
+        },
+        {
+          "at": 773.3477,
+          "frames": 228,
+          "width": 480,
+          "height": 360
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 480,
+      "height": 360,
+      "seconds": 788.121,
+      "frames": 229,
+      "seekTime": 773.3622
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 3,
+      "passed": true,
+      "startMs": 5412,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1175.3687,
+          "frames": 83,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 2336.3576,
+          "frames": 210,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 2351.35,
+      "frames": 210,
+      "seekTime": 2336.3711
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 4,
+      "passed": true,
+      "startMs": 5920,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 898.3382,
+          "frames": 61,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 1782.3407,
+          "frames": 154,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 1797.963,
+      "frames": 155,
+      "seekTime": 1782.3549
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 5,
+      "passed": true,
+      "startMs": 4021,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1064.3437,
+          "frames": 97,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 2113.3408,
+          "frames": 125,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 2128.627,
+      "frames": 125,
+      "seekTime": 2113.3453
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 6,
+      "passed": true,
+      "startMs": 4341,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1606.3451,
+          "frames": 89,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 3198.3498,
+          "frames": 158,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 3213.211,
+      "frames": 158,
+      "seekTime": 3198.3539
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 7,
+      "passed": true,
+      "startMs": 5741,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1262.3616,
+          "frames": 37,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 2510.3419,
+          "frames": 112,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 2525.857,
+      "frames": 112,
+      "seekTime": 2510.3521
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 8,
+      "passed": true,
+      "startMs": 7341,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1494.3461,
+          "frames": 172,
+          "width": 352,
+          "height": 272
+        },
+        {
+          "at": 2973.3359,
+          "frames": 213,
+          "width": 352,
+          "height": 272
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 272,
+      "seconds": 2988.986,
+      "frames": 213,
+      "seekTime": 2973.3415
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 9,
+      "passed": true,
+      "startMs": 6859,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1449.351,
+          "frames": 60,
+          "width": 352,
+          "height": 256
+        },
+        {
+          "at": 2884.3505,
+          "frames": 155,
+          "width": 352,
+          "height": 256
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 352,
+      "height": 256,
+      "seconds": 2899.897,
+      "frames": 155,
+      "seekTime": 2884.3558
+    },
+    {
+      "source": "serial",
+      "title": "吸血鬼",
+      "episode": 10,
+      "passed": true,
+      "startMs": 4006,
+      "engine": "WebM · VP8",
+      "points": [
+        {
+          "at": 1636.3392,
+          "frames": 40,
+          "width": 640,
+          "height": 360
+        },
+        {
+          "at": 3257.3436,
+          "frames": 168,
+          "width": 640,
+          "height": 360
+        }
+      ],
+      "finalEngine": "WebM · VP8",
+      "width": 640,
+      "height": 360,
+      "seconds": 3272.536,
+      "frames": 168,
+      "seekTime": 3257.3487
+    }
+  ]
+}

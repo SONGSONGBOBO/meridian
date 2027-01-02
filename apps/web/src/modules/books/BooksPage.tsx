@@ -1,9 +1,11 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { SaveBookDialog } from './DeviceLibrary';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useOutletContext, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
   ArrowRight,
+  ArrowLeftRight,
   Globe2,
   Settings2,
   RefreshCw,
@@ -38,6 +40,9 @@ import type { SystemInfo } from '../../lib/types';
 import { formatBytes } from '../../lib/utils';
 import { books, type Book } from './api';
 import { localProgress, locationLabel, percent, readStorage, writeStorage } from './reading';
+import { usePersonal } from '../groups/personal/usePersonal';
+import { orderedShelf, readingView } from '../groups/personal/books';
+import { bookKey } from '../groups/personal/protocol';
 import { BookCover, EmptyBooks } from './BookCover';
 import { ShelfDialog, type Action } from './ShelfDialogs';
 import './shelf.css';
@@ -54,11 +59,13 @@ import {
   DialogFooter,
 } from '../../components/ui/dialog';
 
+const EditionDialog = lazy(() => import('./EditionDialog'));
 const OnlineBooks = lazy(() => import('./OnlineBooks'));
 
 const pageSize = 36;
 export default function BooksPage() {
   const { permissions, workspaceId } = useOutletContext<SystemInfo>();
+  const sync = usePersonal();
   const writable = permissions?.write ?? true;
   const deletable = writable && (permissions?.delete ?? true);
   const client = useQueryClient();
@@ -66,7 +73,9 @@ export default function BooksPage() {
   const [params, setParams] = useSearchParams();
   const area = params.get('view');
   const scope = params.get('scope') || '';
-  const online = area === 'discover' || area === 'sources';
+  const online = area === 'discover' || area === 'sources' || area === 'downloads' || area === 'search';
+  const [edition, setEdition] = useState<Book>();
+  const [saving, setSaving] = useState<Book>();
   const [clearing, setClearing] = useState<Book | null>(null);
   const [updating, setUpdating] = useState('');
   const groupId = params.has('group') ? Number(params.get('group')) : null;
@@ -82,20 +91,46 @@ export default function BooksPage() {
   const [selected, setSelected] = useState<string[] | null>(null);
   const [moving, setMoving] = useState(false);
   const top = useRef<HTMLDivElement>(null);
-  const filter = { groupId, q, sort, scope, offset: (page - 1) * pageSize, limit: pageSize };
+  const recent = useMemo(() => sync.data?.items('reading').map(item => item.key) ?? [], [sync.data, sync.version]);
+  const personalOrder = sort === 'recent' && recent.length > 0 && !online;
+  const filter = {
+    groupId, q, sort: !sync.local && sort === 'recent' ? 'added' : sort,
+    scope, offset: (page - 1) * pageSize, limit: pageSize,
+  };
   const shelf = useQuery({
-    queryKey: ['books', filter],
-    queryFn: ({ signal }) => books.list(filter, signal),
+    queryKey: personalOrder ? ['books', filter, sync.me?.bindingId, recent] : ['books', filter],
+    queryFn: ({ signal }) => personalOrder
+      ? orderedShelf(recent, filter.offset, filter.limit, offset => books.list({ ...filter, offset, limit: 100 }, signal), signal)
+      : books.list(filter, signal),
     staleTime: 0,
     refetchOnMount: 'always',
-    gcTime: 60_000,
+    gcTime: personalOrder ? 0 : 60_000,
     refetchInterval: (query) =>
       query.state.data?.books.some((b) => b.online?.job && b.online.owner === workspaceId) ? 2000 : false,
   });
   const data = shelf.data;
   const active = data?.groups.find((g) => g.id === groupId);
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
-  const view = (book: Book) => (writable ? book : localProgress(book));
+  const view = (book: Book) => !sync.local ? readingView(book, sync.data) : writable ? book : localProgress(book);
+  const firstPage = !online && page === 1 && !q && groupId === null && !scope;
+  const lastRead = firstPage && !personalOrder ? recent[0] : undefined;
+  const latestHere = lastRead && data?.books.find(b => bookKey(b.id) === lastRead);
+  const remoteResume = useQuery({
+    queryKey: ['personal-book-resume', workspaceId, sync.me?.bindingId, lastRead, data?.total],
+    enabled: !!lastRead && !!data && !latestHere && data.total > pageSize,
+    retry: false, gcTime: 0, staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      let offset = pageSize;
+      while (offset < (data?.total ?? 0) && !signal.aborted) {
+        const next = await books.list({ ...filter, offset, limit: 100 }, signal);
+        const match = next.books.find(b => bookKey(b.id) === lastRead);
+        if (match) return match;
+        if (!next.books.length) break;
+        offset += next.books.length;
+      }
+      return null;
+    },
+  });
   useEffect(() => {
     // Consume the file-manager handoff once, before any group filter changes.
     if (location.state?.source) setParams(params, { replace: true, state: null });
@@ -154,8 +189,10 @@ export default function BooksPage() {
     { id: 0, name: '未分组', count: data?.ungrouped ?? 0 },
     ...(data?.groups ?? []),
   ];
-  let resume = data?.resume && view(data.resume);
-  if (!writable && data && page === 1 && !q && groupId === null && !scope) {
+  const last = latestHere || (lastRead ? remoteResume.data : undefined);
+  let resume = sync.local ? data?.resume && view(data.resume) : last ? view(last) : null;
+  if (resume && !resume.readAt) resume = null;
+  if ((!writable || !sync.local) && data && firstPage) {
     for (const item of data.books) {
       const local = view(item);
       if ((local.readAt ?? 0) > (resume?.readAt ?? 0)) resume = local;
@@ -171,7 +208,10 @@ export default function BooksPage() {
         refresh();
         return;
       }
-      const result = await sourceApi.manage(book, command);
+      const result =
+        command === 'cache' && book.online?.firstOrdinal != null && book.online.lastOrdinal != null
+          ? await sourceApi.range(book.id, book.online.firstOrdinal, book.online.lastOrdinal)
+          : await sourceApi.manage(book, command);
       toast.success(
         command === 'refresh'
           ? result
@@ -201,7 +241,15 @@ export default function BooksPage() {
       </Link>
       <Link to="/books?view=discover" aria-current={area === 'discover' ? 'page' : undefined}>
         <Globe2 size={16} />
-        在线找书
+        发现
+      </Link>
+      <Link to="/books?view=search" aria-current={area === 'search' ? 'page' : undefined}>
+        <Search size={16} />
+        搜索
+      </Link>
+      <Link to="/books?view=downloads" aria-current={area === 'downloads' ? 'page' : undefined}>
+        <Download size={16} />
+        下载
       </Link>
       <Link to="/books?view=sources" aria-current={area === 'sources' ? 'page' : undefined}>
         <Settings2 size={16} />
@@ -214,7 +262,7 @@ export default function BooksPage() {
       <div className="shelf mx-auto max-w-[1220px]">
         {navigation}
         <Suspense fallback={<p role="status">正在打开…</p>}>
-          <OnlineBooks groups={data?.groups ?? []} />
+          <OnlineBooks groups={data?.groups ?? []} recent={data?.books ?? []} />
         </Suspense>
       </div>
     );
@@ -567,19 +615,36 @@ export default function BooksPage() {
                                   <RefreshCw size={15} />
                                   检查更新
                                 </DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => setEdition(book)}>
+                                  <ArrowLeftRight size={15} />
+                                  切换书源
+                                </DropdownMenuItem>
+                                {book.online.downloadAllowed && (
+                                  <DropdownMenuItem asChild>
+                                    <Link to="/books?view=downloads">
+                                      <Download size={15} />
+                                      下载管理
+                                    </Link>
+                                  </DropdownMenuItem>
+                                )}
                                 {book.online.job && book.online.owner === workspaceId ? (
                                   <DropdownMenuItem onSelect={() => void manage(book, 'pause')}>
                                     <Pause size={15} />
                                     暂停下载
                                   </DropdownMenuItem>
                                 ) : (
-                                  book.online.saved < book.sections && (
+                                  book.online.downloadAllowed &&
+                                  book.online.saved < book.sections - book.online.locked && (
                                     <DropdownMenuItem
                                       disabled={!book.online.enabled || !!updating}
                                       onSelect={() => void manage(book, 'cache')}
                                     >
                                       <Download size={15} />
-                                      {book.online.saved ? '继续下载' : '下载全部章节'}
+                                      {book.online.saved
+                                        ? '继续下载'
+                                        : book.online.locked
+                                          ? '下载公开章节'
+                                          : '下载全部章节'}
                                     </DropdownMenuItem>
                                   )
                                 )}
@@ -607,7 +672,17 @@ export default function BooksPage() {
                             编辑与分组
                           </DropdownMenuItem>
                         )}
-                        {(!book.online || book.online.cached === book.sections) && (
+                        {book.format !== 'pdf' && (
+                          <DropdownMenuItem onSelect={() => setSaving(book)}>
+                            <Download size={15} />
+                            下载与导出
+                          </DropdownMenuItem>
+                        )}
+                        {(!book.online ||
+                          (book.online.downloadAllowed &&
+                            !book.online.locked &&
+                            book.online.exportTxt &&
+                            book.online.saved === book.sections)) && (
                           <DropdownMenuItem
                             onSelect={() =>
                               void books.download(book).catch((e) => toast.error(errorMessage(e)))
@@ -647,6 +722,12 @@ export default function BooksPage() {
             </div>
           )}
         </>
+      )}
+      {saving && <SaveBookDialog book={saving} write={writable} close={() => setSaving(undefined)} />}
+      {edition && (
+        <Suspense fallback={null}>
+          <EditionDialog book={edition} close={() => setEdition(undefined)} />
+        </Suspense>
       )}
       {clearing && (
         <Dialog

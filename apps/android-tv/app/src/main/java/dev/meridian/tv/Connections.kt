@@ -141,18 +141,41 @@ internal fun Entry(
 
 @Composable
 internal fun Connections(vm: TvModel) {
+    var personalOpen by remember(vm.session) { mutableStateOf(false) }
+    if (personalOpen) {
+        PersonalSettings(vm.personal) { personalOpen = false }
+        return
+    }
     val activity = LocalContext.current
     val context = activity.applicationContext
-    val discovered by
-        remember(context) { nearbyHosts(context) }
-            .collectAsStateWithLifecycle(initialValue = emptyList())
+    var scan by remember { mutableIntStateOf(0) }
+    val discovered by key(scan) {
+        remember(context) { nearbyHosts(context) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    }
+    var searching by remember { mutableStateOf(true) }
+    LaunchedEffect(scan) {
+        searching = true
+        kotlinx.coroutines.delay(5000)
+        searching = false
+    }
     val current = vm.session
     val initial = current == null
     val ticket = vm.ticket
     var address by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var advanced by remember { mutableStateOf(false) }
+    var fromInvite by remember { mutableStateOf(false) }
     var remove by remember { mutableStateOf<String?>(null) }
+    val nearby = discovered.filterNot { it.address in vm.addresses }
+    fun editInput(value: String, isToken: Boolean) {
+        val host = runCatching { invitationHost(value) }.getOrNull()
+        fromInvite = host != null
+        if (host != null) {
+            address = host
+            token = ""
+            advanced = false
+        } else if (isToken) token = value else address = value
+    }
     fun connect() {
         vm.pair(addressInput(address), if (advanced) token else "")
     }
@@ -194,8 +217,8 @@ internal fun Connections(vm: TvModel) {
                     lineHeight = 40.sp,
                 )
                 Text(
-                    if (ticket != null) "在电脑上打开「设置与系统」里的「授权设备」，确认数字一致后批准只读访问。"
-                    else "在电脑上打开 Meridian 并开启网络共享。\n请将电视和电脑连接到同一可信局域网。",
+                    if (ticket != null) "在电脑的「设置与系统 → 授权设备」核对这 6 位数字，批准后电视会自动连接。"
+                    else "打开电脑端的网络共享，选择同一局域网中的电脑申请配对。\n电视无需共享组邀请码。",
                     fontSize = 15.sp,
                     lineHeight = 24.sp,
                     color = White.copy(.88f),
@@ -235,11 +258,21 @@ internal fun Connections(vm: TvModel) {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         if (vm.error.isNotEmpty())
                             item { Text(vm.error, color = Amber, fontSize = small) }
+                        if (current != null && (current.info.groups || current.server.peer != null))
+                            item {
+                                Action("浏览共享组", Modifier.fillMaxWidth()) { vm.choose(Tab.SHARED) }
+                            }
+                        if (current?.info?.workspace?.isNotBlank() == true && (current.info.groups || current.server.peer != null))
+                            item {
+                                Action("个人同步", Modifier.fillMaxWidth(), selected = vm.personal.enabled) {
+                                    personalOpen = true
+                                }
+                            }
                         if (
                             current != null &&
                                 (vm.peers.isNotEmpty() || current.server.peer != null)
                         ) {
-                            item { Label("共享组", Mint) }
+                            item { Label("组内服务器", Mint) }
                             item {
                                 Action(
                                     "组主机   ·   " + current.home.origin.removePrefix("http://"),
@@ -274,6 +307,7 @@ internal fun Connections(vm: TvModel) {
                                     ) {
                                         vm.remember(origin)
                                     }
+                                    Action("重新配对") { vm.pair(origin) }
                                     Action(if (remove == origin) "确认移除" else "移除") {
                                         if (remove == origin) {
                                             vm.forget(origin)
@@ -284,19 +318,35 @@ internal fun Connections(vm: TvModel) {
                             }
                         }
                         item {
-                            Label(if (discovered.isEmpty()) "局域网内未发现新服务器，可手动连接" else "局域网发现", Mint)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) {
+                                    Label(
+                                        when {
+                                            nearby.isNotEmpty() -> "选择电脑申请配对"
+                                            searching -> "正在查找局域网中的电脑…"
+                                            else -> "未发现新电脑，可手动输入地址"
+                                        },
+                                        Mint,
+                                    )
+                                }
+                                Action("重新查找") { scan++ }
+                            }
                         }
                         items(
-                            discovered.filterNot { it.address in vm.addresses },
+                            nearby,
                             key = { it.address },
                         ) { nearby ->
                             Action(
                                 nearby.name + "  ·  " + nearby.address.removePrefix("http://"),
                                 Modifier.fillMaxWidth(),
+                                initial = vm.addresses.isEmpty() && !advanced && address.isBlank() &&
+                                    nearby.address == discovered.firstOrNull()?.address,
                             ) {
                                 vm.pair(nearby.address)
                             }
                         }
+                        if (fromInvite)
+                            item { Label("已提取邀请中的电脑地址，请选择「申请配对」", Mint) }
                         item {
                             Entry(
                                 address,
@@ -305,20 +355,20 @@ internal fun Connections(vm: TvModel) {
                                 addressField = true,
                                 submit = { connect() },
                             ) {
-                                address = it
+                                editInput(it, false)
                             }
                         }
                         if (advanced)
                             item {
                                 Entry(
                                     token,
-                                    "访问令牌",
+                                    "仅填设备令牌，电视配对无需令牌",
                                     Modifier.fillMaxWidth(),
                                     hide = true,
                                     initial = true,
                                     submit = { connect() },
                                 ) {
-                                    token = it
+                                    editInput(it, true)
                                 }
                             }
                         item {
@@ -329,7 +379,7 @@ internal fun Connections(vm: TvModel) {
                                 Action(
                                     if (advanced) "直接连接" else "申请配对",
                                     Modifier.weight(1.55f),
-                                    initial = vm.addresses.isEmpty() && !advanced,
+                                    initial = !advanced && (fromInvite || (vm.addresses.isEmpty() && nearby.isEmpty())),
                                 ) {
                                     connect()
                                 }

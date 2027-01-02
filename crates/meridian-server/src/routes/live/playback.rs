@@ -256,12 +256,27 @@ struct Ticket {
     line: String,
     source: String,
     recording: String,
+    group_proxy: bool,
     idle: Duration,
     software: bool,
     feed: Shared,
     issued: Instant,
 }
 impl Ticket {
+    // Catalogue edits run outside the viewer's request scope. Prune revoked
+    // media immediately, but leave membership checks to valid() on each read.
+    fn still_present(&self, book: &Book) -> bool {
+        if !self.group_proxy {
+            return self.current(book);
+        }
+        (!self.software || book.settings.software)
+            && book.source(&self.source).is_ok_and(|s| s.enabled)
+            && book.channel(&self.channel).is_ok_and(|c| {
+                c.lines
+                    .iter()
+                    .any(|l| l.id == self.line && l.source_id == self.source)
+            })
+    }
     fn current(&self, book: &Book) -> bool {
         if self.software && !book.settings.software {
             return false;
@@ -275,7 +290,11 @@ impl Ticket {
             .is_ok_and(|(s, _)| s.id == self.source)
     }
     async fn valid(&self, state: &AppState, book: &Book) -> bool {
-        if !self.current(book) {
+        if !crate::sync::access::scope(&state.service, &self.who, self.auth.as_deref(), async {
+            self.current(book)
+        })
+        .await
+        {
             return false;
         }
         let Some(id) = self.who.device_id.as_deref() else {
@@ -319,7 +338,7 @@ impl Sessions {
         self.tickets
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|_, s| !s.expired() && s.ticket.current(book));
+            .retain(|_, s| !s.expired() && s.ticket.still_present(book));
     }
     pub fn cleanup(&self) {
         self.tickets
@@ -419,6 +438,7 @@ pub(super) async fn play(
         line: q.line_id,
         source: String::new(),
         recording: q.recording_id,
+        group_proxy: false,
         idle: IDLE,
         software: false,
         feed: Arc::new(OnceCell::new()),
@@ -442,6 +462,7 @@ pub(super) async fn play(
         let (s, l) = book.select(&ticket.who, &ticket.channel, &ticket.line)?;
         ticket.line = l.id.clone();
         ticket.source = s.id.clone();
+        ticket.group_proxy = s.group_proxy(&ticket.who);
         let replay = match (q.start, q.end) {
             (Some(start), Some(end)) => Some((start, end)),
             (None, None) => None,

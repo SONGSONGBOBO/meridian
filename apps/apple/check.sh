@@ -9,6 +9,12 @@ swift=(xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-appl
 art=(apps/android-tv/app/src/main/res/drawable-nodpi/{fjords,scenes}.webp)
 
 case "${1:-test}" in
+  sync-core)
+    swiftc -parse-as-library -swift-version 5 -D SYNC_PORTABLE_TESTS -warnings-as-errors \
+      apps/apple/Shared/LiveMedia.swift apps/apple/Sources/{LiveModels,SyncGateway,SyncJournal,PersonalSync}.swift \
+      apps/apple/Tests/SyncChecks.swift -o "$out/sync-core"
+    "$out/sync-core"
+    ;;
   live-core)
     swiftc -parse-as-library -swift-version 5 -D LIVE_PORTABLE_TESTS -warnings-as-errors \
       apps/apple/Shared/{LiveMedia,Remote}.swift apps/apple/Sources/{LiveModels,LivePlaylist,LiveGateway}.swift \

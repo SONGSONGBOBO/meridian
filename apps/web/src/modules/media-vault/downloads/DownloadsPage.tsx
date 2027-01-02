@@ -647,6 +647,11 @@ export default function DownloadsPage() {
                 ffmpeg {system.tools.ffmpeg.available ? '就绪' : '未找到'}
               </StatusPill>
             </div>
+            {__MUSIC__ && (
+              <Button size="sm" variant="secondary" onClick={() => navigate('/music?downloads')}>
+                音乐下载
+              </Button>
+            )}
             <DownloadSettingsPopover />
           </>
         }

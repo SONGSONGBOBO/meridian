@@ -1,0 +1,27 @@
+[package]
+name = "meridian-pico"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = []
+hid = ["dep:usbd-hid"]
+flash = []
+watchdog-test = []
+
+[dependencies]
+meridian-pico-wire = { path = "../wire" }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+usb-device = { version = "0.3.3", features = ["control-buffer-256"] }
+usbd-serial = "0.2.2"
+usbd-hid = { version = "0.10.2", optional = true }
+
+[[bin]]
+name = "meridian-pico"
+path = "src/main.rs"
+test = false
+bench = false

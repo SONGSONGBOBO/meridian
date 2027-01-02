@@ -26,7 +26,8 @@ import { Input } from '../../components/ui/input';
 import { Select, type SelectOption } from '../../components/ui/select';
 import { Spinner } from '../../components/ui/spinner';
 import { StatusPill } from '../../components/ui/status-pill';
-import { DevicePairRequests } from './DevicePairRequests';
+import { DevicePairRequests } from '../../modules/groups/DevicePairRequests';
+import { accessLabel, DeviceAccessEditor, DirectoryGroups } from '../../modules/groups/DeviceAccess';
 
 function errorText(error: unknown): string {
   if (typeof error === 'string') return error;
@@ -138,28 +139,6 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
       toast.error('添加设备失败', { description: errorText(error) });
     } finally {
       setCreating(false);
-    }
-  };
-
-  const decidePairRequest = async (id: string, approve: boolean) => {
-    if (busyAction || creating) return;
-    setBusyAction('pair');
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      if (approve) {
-        const device = await invoke<ShareDevice>('approve_pair_request', { id });
-        setDevices((current) => [...current.filter((item) => item.id !== device.id), device]);
-        toast.success(`已批准「${device.name}」只读访问`, {
-          description: '请在发起申请的设备上完成连接。',
-        });
-      } else {
-        await invoke('reject_pair_request', { id });
-        toast.success('已拒绝设备配对申请');
-      }
-    } catch (error) {
-      toast.error('处理设备配对申请失败', { description: errorText(error) });
-    } finally {
-      setBusyAction(null);
     }
   };
 
@@ -289,7 +268,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
             <div>
               <h2 className="text-sm font-semibold text-foreground">授权设备</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                每台设备使用独立令牌。浏览器可扫码配对。Apple 客户端和 Android TV 可主动申请配对，请在这里核对并批准。
+                每台设备使用独立令牌。手机和电脑可扫码配对，电视需先发起申请，再在这里核对并批准。
               </p>
             </div>
           </div>
@@ -345,7 +324,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                 <span className="text-[11px] text-muted-foreground">
                   {shareState?.enabled
                     ? `启动时自动开启 · 端口 ${shareState.port} · 可用地址 ${shareUrls.length} 个`
-                    : (shareState?.error || '手动关闭后，下次启动仍保持关闭。开启后可扫码或接收设备配对申请。')}
+                    : (shareState?.error || '手动关闭后，下次启动仍保持关闭。开启后可扫码或接收设备申请。')}
                 </span>
               </div>
               <Button
@@ -366,11 +345,15 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
               </Button>
             </div>
 
+            <DirectoryGroups devices={devices} reload={load} />
             {shareState?.enabled && (
               <DevicePairRequests
                 address={activeShareUrl}
                 disabled={Boolean(busyAction) || creating}
-                onDecision={decidePairRequest}
+                onApproved={(device) => {
+                  setDevices((current) => [...current.filter((item) => item.id !== device.id), device]);
+                  setSelectedId(device.id);
+                }}
               />
             )}
 
@@ -509,6 +492,9 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                                       >
                                         {device.name}
                                       </span>
+                                      <span className={device.access.mode === 'host' ? 'text-danger' : 'text-muted-foreground'}>
+                                        {accessLabel(device.access)}
+                                      </span>
                                       {selected ? (
                                         <span className="shrink-0 rounded-sm border border-accent/25 bg-card px-1.5 py-0.5 text-[10px] leading-none text-accent">
                                           当前
@@ -626,7 +612,11 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                       </StatusPill>
                     </div>
 
-                    <fieldset className="space-y-2 rounded-lg border border-border p-3 text-xs">
+                    <DeviceAccessEditor
+                      key={selectedDevice.id + JSON.stringify(selectedDevice.access)}
+                      device={selectedDevice} disabled={!!busyAction || loading} reload={load}
+                    />
+                    {selectedDevice.access.mode !== 'host' && <fieldset className="space-y-2 rounded-lg border border-border p-3 text-xs">
                       <legend className="px-1 font-medium">设备权限</legend>
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium">
@@ -641,7 +631,8 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                       <p className="leading-relaxed text-muted-foreground">新设备默认只读。允许增删会同时开放上传、编辑、重命名和删除，请仅授权可信设备。</p>
                       {([['write', '上传、新建、编辑和重命名'], ['delete', '删除文件和文件夹'],
                         ['downloads', '管理解析、下载和历史'], ['clipboard', '读写共享剪贴板']] as const)
-                        .filter(([key]) => (key !== 'downloads' || __DOWNLOADS__) && (key !== 'clipboard' || __CLIPBOARD__))
+                        .filter(([key]) => (key !== 'downloads' || __DOWNLOADS__) && (key !== 'clipboard' || __CLIPBOARD__)
+                          && (selectedDevice.access.mode !== 'directories' || key === 'write' || key === 'delete'))
                         .map(([key, label]) => (
                         <label key={key} className="flex items-center gap-2">
                           <input type="checkbox" checked={selectedDevice.permissions[key]}
@@ -650,7 +641,7 @@ export function DevicesSection({ system: _system }: { system: SystemInfo }) {
                           {label}
                         </label>
                       ))}
-                    </fieldset>
+                    </fieldset>}
                     {shareState?.enabled && activeShareUrl ? (
                       <>
                         <div className="mx-auto w-fit rounded-lg border border-border bg-white p-2.5 shadow-xs">

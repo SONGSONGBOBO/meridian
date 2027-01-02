@@ -42,7 +42,7 @@ export function skillList(settings: Settings): Skill[] {
 export function additionalSkill(settings: Settings): Skill {
   const skills = skillList(settings);
   const key = ALLOWED_GAME_KEYS.find((candidate) =>
-    !['KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(candidate) &&
+    !(settings.arrowKeys ? ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] : ['KeyW', 'KeyA', 'KeyS', 'KeyD']).includes(candidate) &&
     !skills.some((s) => s.action.key === candidate))!;
   let n = skills.length + 1;
   while (skills.some((skill) => skill.name === '技能 ' + n)) n++;
@@ -92,8 +92,8 @@ export function skillError(
     names.add(name.trim());
     if (keys.has(action.key)) return '启用的技能不能使用同一按键';
     keys.add(action.key);
-    if ((settings.move && ['KeyW', 'KeyS'].includes(action.key)) ||
-      ((settings.move || settings.turn) && ['KeyA', 'KeyD'].includes(action.key))) {
+    if ((settings.move && (settings.arrowKeys ? ['ArrowUp', 'ArrowDown'] : ['KeyW', 'KeyS']).includes(action.key)) ||
+      ((settings.move || settings.turn) && (settings.arrowKeys ? ['ArrowLeft', 'ArrowRight'] : ['KeyA', 'KeyD']).includes(action.key))) {
       return '技能键不能与已授权的移动或转身键冲突';
     }
     if (skill.minReach >= skill.reach) return name + ' 的最小距离必须小于最大射程';

@@ -9,20 +9,22 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 delete process.env.MERIDIAN_VISION_PROFILE;
 const uiFeatures = [...optionalFeatures, ...optInUiFeatures];
 const pages = {
+  music: ['MusicPage'],
   mail: ['MailPage'],
   books: ['BooksPage'],
   library: ['LibraryPage'],
   downloads: ['DownloadsPage'],
   clipboard: ['ClipboardPage'],
-  videos: ['VideosPage', 'WatchPage', 'LivePage'],
+  videos: ['VideosPage', 'WatchPage', 'LivePage', 'OnlineVideos'],
   vision: ['VisionPage'],
 };
 const endpoints = {
+  music: ['/api/music/'],
   books: ['/api/books'],
   library: ['/api/library'],
   downloads: ['/api/downloads'],
   clipboard: ['/api/clipboard'],
-  videos: ['/api/media/videos', '/api/media/folder', '/api/live/'],
+  videos: ['/api/media/videos', '/api/media/folder', '/api/live/', '/api/vod/'],
   vision: ['/api/vision'],
 };
 
@@ -55,6 +57,17 @@ for (let mask = 0; mask < 2 ** uiFeatures.length; mask++) {
   );
   assert.equal(names.some(name => name.includes('pdf.worker')), enabled.includes('books'));
   assert.equal(names.some(name => name.startsWith('pdf-assets/')), enabled.includes('books'));
+  for (const file of ['books/offline/index.html', 'books/offline/sw.js']) {
+    assert.equal(names.includes(file), enabled.includes('books'), selection + ' ' + file);
+  }
+  if (enabled.includes('books')) {
+    const worker = items.find(item => item.fileName === 'books/offline/sw.js');
+    const files = JSON.parse(String(worker.source).match(/FILES=(\[[^;]+\]);/)[1]);
+    assert.ok(files.includes('/books/offline/index.html'));
+    assert.ok(files.every(path => names.includes(path.slice(1)) &&
+      (path.startsWith('/assets/') || path === '/books/offline/index.html')));
+    assert.ok(!files.some(path => /(?:pdf\.worker|\/api\/|VisionPage|MusicPage|FilesPage|WatchPage)/.test(path)));
+  }
   assert.equal(names.some(name => name.includes('QuickClipboardDialog')), enabled.includes('clipboard'));
   assert.ok(names.includes('favicon.svg'));
   assert.ok(names.some(name => name.includes('hash.worker-')), selection + ' upload worker');

@@ -60,6 +60,210 @@ impl Host {
 }
 
 #[tokio::test]
+async fn applicants_cannot_select_their_own_host_or_directory_roles() {
+    let host = Host::start().await;
+    let lan = host.lan();
+    let ticket = host
+        .post(
+            "pair/request",
+            json!({
+                "name": "TV", "access": {"mode":"host"}, "permissions":{"write":true},
+            }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let id = &lan.pending_pair_requests()[0].id;
+    let readonly = lan.approve_pair_request(id).unwrap();
+    assert_eq!(readonly.access, DeviceAccess::Shared);
+    assert_eq!(readonly.permissions, DevicePermissions::default());
+    assert_eq!(host.poll(&ticket["secret"]).await.status(), StatusCode::OK);
+    let path = host._data.path().join("files");
+    lan.devices
+        .save_directory_group(None, "TV", vec![path.display().to_string()])
+        .unwrap();
+    let group = lan.devices.directory_groups().unwrap().remove(0);
+    let ticket = host.request().await;
+    let id = &lan.pending_pair_requests()[0].id;
+    let restricted = DeviceAccess::Directories {
+        groups: vec![group.id],
+    };
+    assert!(lan
+        .approve_pair_with_policy(
+            id,
+            DevicePermissions::default(),
+            Some("peer"),
+            restricted.clone()
+        )
+        .is_err());
+    assert!(lan
+        .approve_pair_with_policy(
+            id,
+            DevicePermissions::default(),
+            None,
+            DeviceAccess::Directories { groups: vec![] }
+        )
+        .is_err());
+    assert_eq!(
+        host.poll(&ticket["secret"]).await.status(),
+        StatusCode::ACCEPTED
+    );
+    let device = lan
+        .approve_pair_with_policy(id, DevicePermissions::default(), None, restricted.clone())
+        .unwrap();
+    assert_eq!(device.access, restricted);
+    let token = host
+        .poll(&ticket["secret"])
+        .await
+        .json::<Value>()
+        .await
+        .unwrap()["token"]
+        .clone();
+    let sys = host
+        .client
+        .get(host.url("system"))
+        .bearer_auth(token.as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(sys["directoryOnly"], true);
+    assert_eq!(sys["localAccess"], false);
+    assert_eq!(sys["remoteRoots"].as_array().unwrap().len(), 1);
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_the_host_stream_signals_new_pair_requests() {
+    async fn through_marker(mut stream: reqwest::Response) -> String {
+        assert_eq!(stream.status(), StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut bytes = Vec::new();
+            loop {
+                bytes.extend_from_slice(&stream.chunk().await.unwrap().unwrap());
+                let text = String::from_utf8_lossy(&bytes);
+                if text.contains("test-end") {
+                    return text.into_owned();
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    let host = Host::start().await;
+    let lan = host.lan();
+    let viewer = lan.devices.create(Some("Existing")).unwrap();
+    let desktop = spawn_server(lan.service.clone(), ServerOptions::embedded("desktop-test"))
+        .await
+        .unwrap();
+    let local = host
+        .client
+        .get(format!("{}/api/events", desktop.base_url))
+        .bearer_auth("desktop-test")
+        .send()
+        .await
+        .unwrap();
+    let remote = host
+        .client
+        .get(host.url("events"))
+        .bearer_auth(&viewer.token)
+        .send()
+        .await
+        .unwrap();
+    let ticket = host.request().await;
+    lan.service.publish("test-end");
+    let local = through_marker(local).await;
+    assert!(local.contains("pair-request"));
+    assert!(!local.contains(ticket["secret"].as_str().unwrap()));
+    assert!(!local.contains("客厅电视"));
+    assert!(!through_marker(remote).await.contains("pair-request"));
+    desktop.shutdown().await;
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_decides_permissions_and_membership_before_one_time_delivery() {
+    let host = Host::start().await;
+    let lan = host.lan();
+    let db = &lan.devices;
+    let other = db.create(Some("另一台电视")).unwrap();
+    let group = db
+        .save_group(None, "家人", "主机", vec![other.id.clone()])
+        .unwrap();
+    let private = db.save_group(None, "私有", "主机", vec![]).unwrap();
+    let mut events = lan.service.subscribe();
+    let ticket = host
+        .post(
+            "pair/request",
+            json!({
+                "name": "平板", "groupId":private, "permissions":{"delete":true,"write":true}
+            }),
+        )
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(events.try_recv().unwrap().kind, "pair-request");
+    let request = lan.pending_pair_requests().remove(0);
+    let permissions = DevicePermissions {
+        downloads: true,
+        ..Default::default()
+    };
+    assert!(lan
+        .approve_pair_with_access(&request.id, permissions, Some("removed"))
+        .is_err());
+    assert!(lan
+        .approve_pair_with_access(
+            &request.id,
+            DevicePermissions {
+                delete: true,
+                ..Default::default()
+            },
+            None
+        )
+        .is_err());
+    assert_eq!(db.list().len(), 1);
+    assert_eq!(
+        host.poll(&ticket["secret"]).await.status(),
+        StatusCode::ACCEPTED
+    );
+    let device = lan
+        .approve_pair_with_access(&request.id, permissions, Some(&group))
+        .unwrap();
+    let result = host
+        .poll(&ticket["secret"])
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(result["token"], device.token);
+    assert_eq!(
+        host.poll(&ticket["secret"]).await.status(),
+        StatusCode::GONE
+    );
+    let restored = ShareDeviceStore::open(&host._data.path().join("db"));
+    assert_eq!(
+        restored
+            .validate_and_touch_device(&device.token)
+            .unwrap()
+            .permissions,
+        permissions
+    );
+    let groups = restored.group_panel(Some(&device.id)).unwrap().groups;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].id, group);
+    assert_eq!(
+        restored.group_panel(Some(&other.id)).unwrap().groups.len(),
+        1
+    );
+    host.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn only_desktop_approval_creates_a_new_read_only_device_and_one_delivery() {
     let host = Host::start().await;
     let lan = host.lan();
@@ -83,7 +287,8 @@ async fn only_desktop_approval_creates_a_new_read_only_device_and_one_delivery()
     assert_eq!(
         serde_json::to_value(request).unwrap(),
         json!({
-            "id":request.id, "name":request.name, "code":code, "expiresIn":request.expires_in
+            "id":request.id, "name":request.name, "address":"127.0.0.1",
+            "code":code, "expiresIn":request.expires_in
         })
     );
     assert!(lan.approve_pair_request(code).is_err());

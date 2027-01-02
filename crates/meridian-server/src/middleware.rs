@@ -9,7 +9,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use meridian_core::models::{AccessScope, ClientIdentity};
-use meridian_core::platform::share::{DevicePermissions, ShareDeviceStore};
+use meridian_core::platform::share::{DeviceAccess, DevicePermissions, ShareDeviceStore};
 use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,6 +22,13 @@ pub(crate) struct AuthState {
     pub(crate) share_devices: Option<Arc<ShareDeviceStore>>,
 }
 
+struct Principal {
+    id: Option<String>,
+    name: String,
+    permissions: Option<DevicePermissions>,
+    access: DeviceAccess,
+}
+
 impl AuthState {
     fn required(&self) -> bool {
         self.token.is_some() || self.share_devices.is_some()
@@ -30,25 +37,29 @@ impl AuthState {
     /// Resolve a request token to an optional authorized device identity.
     /// The fixed token yields `(None, "")`; device tokens yield their device
     /// id and display name.
-    fn resolve(
-        &self,
-        candidate: &str,
-    ) -> Option<(Option<String>, String, Option<DevicePermissions>)> {
+    fn resolve(&self, candidate: &str) -> Option<Principal> {
         let fixed = self
             .token
             .as_deref()
             .map(|expected| constant_time_eq(candidate, expected))
             .unwrap_or(false);
         if fixed {
-            return Some((None, String::new(), None));
+            return Some(Principal {
+                id: None,
+                name: String::new(),
+                permissions: None,
+                access: DeviceAccess::Shared,
+            });
         }
         self.share_devices
             .as_ref()
             .and_then(|store| store.validate_and_touch_device(candidate))
-            // This listener has no directory-scoped file view. Never promote an
-            // existing restricted device to a full-share identity.
-            .filter(|device| !device.access.restricted())
-            .map(|device| (Some(device.id), device.name, Some(device.permissions)))
+            .map(|device| Principal {
+                id: Some(device.id),
+                name: device.name,
+                permissions: Some(device.permissions),
+                access: device.access,
+            })
     }
 }
 
@@ -65,15 +76,67 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
+// Allow only these read operations on an individual, shareable book source.
+// The handler additionally checks the source's workspace and private flag.
+fn public_source_operation(method: &Method, path: &str) -> bool {
+    let Some((id, op)) = path
+        .strip_prefix("/api/books/sources/")
+        .and_then(|tail| tail.split_once('/'))
+    else {
+        return false;
+    };
+    uuid::Uuid::parse_str(id).is_ok()
+        && ((method == Method::POST
+            && matches!(
+                op,
+                "search" | "preview" | "explore" | "catalog" | "versions" | "article"
+            ))
+            || (method == Method::GET && matches!(op, "menu" | "cover")))
+}
+
 fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/sync/") {
+        return (matches!(*method, Method::GET | Method::HEAD)
+            && (matches!(path, "/api/sync/directory" | "/api/sync/me")
+                || path.starts_with("/api/sync/directory/")))
+            || (method == Method::POST
+                && matches!(path, "/api/sync/me/pull" | "/api/sync/me/push"));
+    }
+    if cfg!(feature = "music") && path == "/api/music/handoff" && method == Method::POST {
+        return true;
+    }
+    if path.starts_with("/api/vod/") {
+        return (method == Method::POST
+            && matches!(
+                path,
+                "/api/vod/search"
+                    | "/api/vod/mark"
+                    | "/api/vod/revisit"
+                    | "/api/vod/forget"
+                    | "/api/vod/open"
+                    | "/api/vod/probe"
+                    | "/api/vod/play"
+                    | "/api/vod/feedback"
+                    | "/api/vod/stop"
+            ))
+            || (matches!(*method, Method::GET | Method::HEAD)
+                && (matches!(path, "/api/vod/sources" | "/api/vod/shelf")
+                    || path.starts_with("/api/vod/poster/")));
+    }
     if path.starts_with("/api/live/") {
         return (method == Method::POST && matches!(path, "/api/live/play" | "/api/live/stop"))
             || (matches!(*method, Method::GET | Method::HEAD)
                 && (matches!(path, "/api/live/catalog" | "/api/live/guide")
                     || path.starts_with("/api/live/logo/")));
     }
+    if path.starts_with("/api/music/jobs") {
+        return permissions.downloads && permissions.write;
+    }
     if path.starts_with("/api/books/sources/") {
-        return method == Method::POST && (path.ends_with("/search") || path.ends_with("/preview"));
+        return public_source_operation(method, path);
+    }
+    if path == "/api/books/catalog/search" && method == Method::POST {
+        return true;
     }
     if path.starts_with("/api/books/excerpt/") {
         return method == Method::POST;
@@ -118,6 +181,34 @@ fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) ->
     false
 }
 
+// Other modules expose host-wide catalogs, job IDs or independent file paths.
+// A directory-only device starts in the file browser, including on Android TV.
+fn directory_endpoint(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/capabilities"
+            | "/api/system"
+            | "/api/system/dirs"
+            | "/api/events"
+            | "/api/settings"
+            | "/api/share-groups"
+            | "/api/files"
+            | "/api/files/mkdir"
+            | "/api/files/upload"
+            | "/api/files/uploads"
+            | "/api/files/rename"
+            | "/api/files/text"
+            | "/api/files/search"
+            | "/api/files/facets"
+            | "/api/files/raw"
+            | "/api/files/thumb"
+            | "/api/files/tags/add"
+            | "/api/files/tags/remove"
+            | "/api/media/info"
+            | "/api/media/folder"
+    ) || path.starts_with("/api/files/uploads/")
+}
+
 fn vision_requires_workspace(path: &str, method: &Method) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return false;
@@ -153,7 +244,10 @@ pub(crate) async fn workspace_precondition(
 ) -> Response {
     let path = req.uri().path();
     let changes_disk = path == "/api/files"
+        || path.starts_with("/api/sync/")
+        || path.starts_with("/api/vod/")
         || path.starts_with("/api/live/")
+        || path.starts_with("/api/music/")
         || path == "/api/books"
         || path.starts_with("/api/books/")
         || path.starts_with("/api/files/")
@@ -175,6 +269,28 @@ pub(crate) async fn workspace_precondition(
         && !workspace_header_matches(&req, service.workspace_id())
     {
         return workspace_changed();
+    }
+    if path.starts_with("/api/live/")
+        || path.starts_with("/api/vod/")
+        || (path.starts_with("/api/music/")
+            && !path.starts_with("/api/music/jobs")
+            && !path.starts_with("/api/music/handoff"))
+    {
+        if let Some(who) = req
+            .extensions()
+            .get::<ClientIdentity>()
+            .cloned()
+            .filter(|w| w.device_id.is_some())
+        {
+            let watch = req.extensions().get::<crate::groups::Watch>().cloned();
+            return crate::sync::access::scope(
+                &service,
+                &who,
+                watch.as_ref().map(|w| w.0.as_str()),
+                next.run(req),
+            )
+            .await;
+        }
     }
     next.run(req).await
 }
@@ -213,11 +329,23 @@ pub(crate) async fn require_token(
         .copied()
         .map(|scope| scope == AccessScope::Local)
         .unwrap_or(false);
+    // A LAN device with host-level file access still cannot distribute
+    // source definitions, issue sync codes or change a family profile.
+    if path.starts_with("/api/sync/")
+        && !path.starts_with("/api/sync/directory/")
+        && !matches!(
+            path,
+            "/api/sync/me" | "/api/sync/me/pull" | "/api/sync/me/push" | "/api/sync/directory"
+        )
+        && (!local || auth.share_devices.is_some() || auth.token.is_none())
+    {
+        return forbidden();
+    }
     let local_only = !local
         && (path.starts_with("/api/tools/")
             || (path.starts_with("/api/books/sources/")
-                && !path.ends_with("/search")
-                && !path.ends_with("/preview"))
+                && !public_source_operation(req.method(), path))
+            || matches!(path, "/api/books/catalog" | "/api/books/catalog/status")
             || matches!(
                 path,
                 "/api/downloads/storage"
@@ -230,7 +358,7 @@ pub(crate) async fn require_token(
             || path == "/api/vision"
             || path.starts_with("/api/vision/")
             || (path == "/api/settings" && req.method() == Method::PATCH));
-    if local_only {
+    if local_only && auth.share_devices.is_none() {
         return forbidden();
     }
     let default_name = if local { "本机" } else { "其他设备" };
@@ -264,7 +392,8 @@ pub(crate) async fn require_token(
     let query_allowed = req.method() == Method::GET
         && (matches!(path, "/api/files/raw" | "/api/files/thumb" | "/api/events")
             || is_video_thumb
-            || (cfg!(feature = "videos") && path.starts_with("/api/live/logo/")));
+            || (cfg!(feature = "videos") && path.starts_with("/api/live/logo/"))
+            || (cfg!(feature = "music") && path == "/api/music/media"));
     let query_token = if query_allowed {
         req.uri().query().and_then(|query| {
             url::form_urlencoded::parse(query.as_bytes())
@@ -280,23 +409,65 @@ pub(crate) async fn require_token(
         if let Some(store) = &auth.share_devices {
             delegation = crate::groups::resolve(store, token).await;
         }
-        delegation.as_ref().map(|d| {
-            (
-                Some(d.user.id.clone()),
-                d.user.name.clone(),
-                Some(d.user.permissions),
-            )
+        delegation.as_ref().map(|d| Principal {
+            id: Some(d.user.id.clone()),
+            name: d.user.name.clone(),
+            permissions: Some(d.user.permissions),
+            access: DeviceAccess::Shared,
         })
     } else {
         auth.resolve(token)
     };
-    if let Some((device_id, device_name, permissions)) = identity {
-        if permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
+    let delegation = delegation.map(|session| (session, crate::groups::Watch(token.to_owned())));
+    if let Some(Principal {
+        id: device_id,
+        name: device_name,
+        mut permissions,
+        access,
+    }) = identity
+    {
+        let host =
+            matches!(access, DeviceAccess::Host) && delegation.is_none() && device_id.is_some();
+        if local_only && !host {
             return forbidden();
         }
-        if let Some(session) = delegation {
-            let grant = token.to_owned();
-            req.extensions_mut().insert(crate::groups::Watch(grant));
+        if host {
+            permissions = Some(DevicePermissions::all());
+            // Host file access does not turn a paired browser into the physical
+            // desktop for personal reading feeds. Keep private lists local.
+            if path == "/api/books/sources"
+                || public_source_operation(req.method(), path)
+                || path == "/api/books/catalog/search"
+            {
+                req.extensions_mut().insert(AccessScope::Remote);
+            } else {
+                req.extensions_mut().insert(AccessScope::Local);
+            }
+        } else {
+            if permissions.is_some_and(|p| !device_allows(p, req.method(), path)) {
+                return forbidden();
+            }
+            if let DeviceAccess::Directories { groups } = access {
+                if !directory_endpoint(path) {
+                    return forbidden();
+                }
+                let Some(store) = &auth.share_devices else {
+                    return forbidden();
+                };
+                let Ok(roots) = store.authorized_directories(&groups) else {
+                    return forbidden();
+                };
+                if let Some(p) = &mut permissions {
+                    p.downloads = false;
+                    p.clipboard = false;
+                }
+                req.extensions_mut().insert(AccessScope::Remote);
+                req.extensions_mut()
+                    .insert(crate::http::DirectoryView(Arc::new(roots)));
+            }
+        }
+        if let Some((session, watch)) = delegation {
+            req.extensions_mut().insert(watch);
             req.extensions_mut().insert(session);
         }
         if let Some(p) = permissions {
@@ -316,9 +487,25 @@ pub(crate) async fn require_token(
         req.extensions_mut().insert(ClientIdentity {
             device_id,
             name,
-            local,
+            local: local || host,
         });
-        next.run(req).await
+        let mut response = next.run(req).await;
+        // Respect explicit no-store endpoints (including capabilities). Other
+        // authenticated device responses must not be reused after revocation.
+        if permissions.is_some()
+            && !response
+                .headers()
+                .get(axum::http::header::CACHE_CONTROL)
+                .is_some_and(|value| value == "no-store")
+        {
+            response.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+        }
+        response
+    } else if local_only {
+        forbidden()
     } else {
         (
             StatusCode::UNAUTHORIZED,

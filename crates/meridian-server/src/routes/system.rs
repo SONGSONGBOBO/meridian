@@ -1,7 +1,7 @@
 //! Health, system, settings, overview, SSE and directory browsing endpoints.
 
 use crate::error::{ApiError, ApiJson, ApiQuery, ApiResult, ApiScope};
-use crate::http::AppState;
+use crate::http::{AppState, DirectoryView, FileState};
 use axum::extract::{Extension, State};
 use axum::http::header::CACHE_CONTROL;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -33,14 +33,17 @@ pub(crate) async fn health() -> Json<Value> {
 
 pub(crate) async fn capabilities(
     State(state): State<AppState>,
+    view: Option<Extension<DirectoryView>>,
 ) -> Result<impl IntoResponse, ApiError> {
     let identity = crate::identity::load(&state.service).await?;
     let body = Json(json!({
         "serverId": identity.server_id.simple().to_string(),
         "rootId": identity.root_id,
-        "library": cfg!(feature = "library"),
-        "liveTv": cfg!(feature = "videos"),
-        "groups": state.auth.share_devices.is_some(),
+        "library": view.is_none() && cfg!(feature = "library"),
+        "liveTv": view.is_none() && cfg!(feature = "videos"),
+        "vod": view.is_none() && cfg!(feature = "videos"),
+        "music": view.is_none() && cfg!(feature = "music"),
+        "groups": view.is_none() && state.auth.share_devices.is_some(),
         "protocol": 1,
     }));
     // A root switch can reuse both the listener address and its credentials.
@@ -49,6 +52,7 @@ pub(crate) async fn capabilities(
 
 pub(crate) async fn system(
     State(state): State<AppState>,
+    view: Option<Extension<DirectoryView>>,
     ApiScope(scope): ApiScope,
     permissions: Option<Extension<DevicePermissions>>,
 ) -> ApiResult<SystemInfo> {
@@ -56,6 +60,12 @@ pub(crate) async fn system(
     info.server = Some(state.meta.clone());
     info.local_access = scope == AccessScope::Local;
     info.permissions = permissions.map(|p| p.0);
+    if let Some(Extension(view)) = view {
+        info.directory_only = true;
+        info.share_root_name = "已授权目录".into();
+        info.default_download_dir.clear();
+        info.remote_roots = meridian_core::modules::files::access::shared_root_infos(&view.0);
+    }
     if !info.local_access {
         info.share_root.clear();
         info.data_dir.clear();
@@ -80,7 +90,7 @@ pub(crate) async fn system(
 
 /// Directories only, for the directory picker. Reuses the same root boundary rules.
 pub(crate) async fn list_dirs(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<DirsQuery>,
 ) -> ApiResult<DirListing> {
@@ -99,9 +109,14 @@ pub(crate) async fn overview(State(state): State<AppState>) -> ApiResult<Overvie
 
 pub(crate) async fn get_settings(
     State(state): State<AppState>,
+    view: Option<Extension<DirectoryView>>,
     ApiScope(scope): ApiScope,
 ) -> ApiResult<Settings> {
     let mut settings = state.service.settings().await?;
+    if let Some(Extension(view)) = view {
+        settings.default_download_dir.clear();
+        settings.remote_roots = meridian_core::modules::files::access::shared_root_infos(&view.0);
+    }
     if scope == AccessScope::Remote {
         for root in &mut settings.remote_roots {
             root.path.clear();
@@ -148,8 +163,10 @@ pub(crate) async fn events(
     initial: Option<Extension<DevicePermissions>>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     let receiver = state.service.subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(|message| async move {
+    let lan = state.auth.share_devices.is_some();
+    let stream = BroadcastStream::new(receiver).filter_map(move |message| async move {
         let event = match message {
+            Ok(event) if lan && event.kind == "pair-request" => return None,
             Ok(event) => Event::default()
                 .event("change")
                 .json_data(&event)

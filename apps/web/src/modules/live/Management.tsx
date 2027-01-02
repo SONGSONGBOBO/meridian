@@ -3,6 +3,7 @@ import { Download, ListChecks, Pencil, Play, Plus, RefreshCw, Trash2 } from 'luc
 import { Button } from '../../components/ui/button';
 import { IconButton } from '../../components/ui/icon-button';
 import { Input } from '../../components/ui/input';
+import { SyncLink } from '../groups/SyncLink';
 import { liveApi } from './api';
 import { ChannelDialog } from './ChannelDialog';
 import { useAdminAction, useLive } from './context';
@@ -100,6 +101,7 @@ function Sources({ open }: Open) {
               {!!source.updatedAt && <small>{shortDate(source.updatedAt)} {time(source.updatedAt)}</small>}
             </div>
             <div className="live-actions">
+              <SyncLink kind={source.kind === 'guide' ? 'guide' : 'live'} localId={source.id} name={source.name} />
               {!!source.url && <IconButton label={'更新来源 ' + source.name} onClick={() => ask(source, false)}><RefreshCw size={15} /></IconButton>}
               <Button size="sm" onClick={() => open({ kind: 'source', source })}><Pencil size={14} />编辑</Button>
               <IconButton label={'删除来源 ' + source.name} onClick={() => ask(source, true)}><Trash2 size={15} /></IconButton>

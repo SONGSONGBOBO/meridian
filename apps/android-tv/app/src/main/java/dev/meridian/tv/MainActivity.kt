@@ -70,9 +70,15 @@ class MainActivity : ComponentActivity() {
 fun Meridian(vm: TvModel) {
     val input = LocalInputModeManager.current
     LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
-    val session = vm.session
+    val visit = vm.visit
+    val session = visit?.session ?: vm.session
     if (session == null) {
         if (vm.liveOpen) LiveScreen(vm, null) else WithBackdrop { Connections(vm) }
+        return
+    }
+    if (vm.personal.enabled && !vm.personal.active &&
+        (visit != null || vm.location.tab != Tab.SERVERS || vm.liveOpen)) {
+        PersonalPending(vm)
         return
     }
     val context = LocalContext.current.applicationContext
@@ -114,8 +120,32 @@ fun Meridian(vm: TvModel) {
     var details by remember(session) { mutableStateOf<Media?>(null) }
     val playing = vm.playing
     val photo = vm.photo
+    var online by remember(session) { mutableStateOf(false) }
+    val music = key(visit) {
+        rememberMusicDeck(
+            session, playing != null || vm.liveOpen || online || visit is SharedVisit.Vod,
+            vm.personal.forServer(session.server),
+        )
+    }
     if (vm.liveOpen) {
         key(session) { LiveScreen(vm, loader) }
+        return
+    }
+    if ((online || visit is SharedVisit.Vod) && session.info.vod && playing == null && photo == null) {
+        key(session) {
+            VodScreen(session, loader, visit as? SharedVisit.Vod, vm.personal) {
+                online = false
+                vm.closeVisit()
+            }
+        }
+        return
+    }
+    if (visit is SharedVisit.Music && music != null) {
+        MusicScreen(music, loader, visit) { vm.closeVisit() }
+        return
+    }
+    if (music?.visible == true && playing == null && photo == null) {
+        MusicScreen(music, loader) { music.visible = false }
         return
     }
     Box(Modifier.fillMaxSize().background(Ink)) {
@@ -133,10 +163,14 @@ fun Meridian(vm: TvModel) {
                             .background(Brush.verticalGradient(listOf(Color(0xff1c1d22), Ink)))
                     ) {
                         key(session, route) {
-                            if (route.tab == Tab.SERVERS) Connections(vm)
-                            else Content(vm, session, loader) { details = it }
+                            when (route.tab) {
+                                Tab.SERVERS -> Connections(vm)
+                                Tab.SHARED -> SharedScreen(vm)
+                                else -> Content(vm, session, loader) { details = it }
+                            }
                         }
-                        Navigation(vm)
+                        if (!vm.personal.enabled || vm.personal.active)
+                            Navigation(vm, openVod = { online = true }) { music?.visible = true }
                     }
             }
         } else if (playing != null) {
@@ -215,9 +249,11 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
                     if (vm.hasPrevious()) Action("返回上页") { vm.previous() }
                     if (tab == Tab.FILES && route.path != "@locations")
                         Action("共享位置") { vm.folder("@locations") }
+                    if (tab in setOf(Tab.HISTORY, Tab.FAVORITES) && vm.canMatchMore)
+                        Action("继续匹配") { vm.matchMore() }
                     if (tab == Tab.HISTORY && items.isNotEmpty()) {
                         var confirm by remember { mutableStateOf(false) }
-                        Action(if (confirm) "确认清除" else "清除记录") {
+                        Action(if (confirm) "确认清除" else if (vm.personal.active) "清除已匹配影片" else "清除记录") {
                             if (confirm) vm.clearHistory() else confirm = true
                         }
                     }
@@ -253,6 +289,9 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
                         val message =
                             when {
                                 page.scanning -> "正在建立索引，首批影片会自动出现"
+                                tab in setOf(Tab.HISTORY, Tab.FAVORITES) && vm.personal.active ->
+                                    if (vm.canMatchMore) "已浏览的影片中没有匹配记录，可继续匹配下一页"
+                                    else "已浏览的影片中没有匹配记录，可从文件中查找影片"
                                 tab == Tab.HISTORY -> "播放过的影片会保留在这里"
                                 tab == Tab.FAVORITES -> "打开影片详情，选择「加入收藏」"
                                 tab == Tab.SEARCH && route.query.isEmpty() -> "使用遥控器输入搜索内容"

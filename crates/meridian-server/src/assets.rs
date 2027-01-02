@@ -53,6 +53,17 @@ pub(crate) async fn static_handler(method: Method, uri: Uri) -> Response {
         )
             .into_response();
     }
+    #[cfg(feature = "books")]
+    if matches!(
+        path,
+        "books/offline/" | "books/offline" | "books/offline/index.html"
+    ) {
+        return asset_response("books/offline/index.html", true);
+    }
+    #[cfg(feature = "books")]
+    if path == "books/offline/sw.js" {
+        return asset_response(path, true);
+    }
     if path.is_empty() || path == "index.html" {
         return asset_response("index.html", true);
     }

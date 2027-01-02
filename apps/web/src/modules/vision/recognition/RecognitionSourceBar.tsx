@@ -7,11 +7,14 @@ import {
   Square,
   Upload,
   Video,
+  Usb,
 } from 'lucide-react';
 import type { Sample } from '../types';
 import type { CaptureSupport, RecognitionSource } from './logic';
 
 interface RecognitionSourceBarProps {
+  localPico?: ReactNode;
+  selectLocal?: () => void;
   factory?: boolean;
   source: RecognitionSource;
   onSourceChange: (source: RecognitionSource) => void;
@@ -45,6 +48,8 @@ interface RecognitionSourceBarProps {
 }
 
 export function RecognitionSourceBar({
+  localPico,
+  selectLocal,
   factory,
   source,
   onSourceChange,
@@ -100,14 +105,20 @@ export function RecognitionSourceBar({
             <button
               key={value}
               type="button"
-              className={source === value ? 'is-active' : undefined}
-              aria-pressed={source === value}
+              className={!localPico && source === value ? 'is-active' : undefined}
+              aria-pressed={!localPico && source === value}
               onClick={() => onSourceChange(value)}
             >
               {icon}
               {label}
             </button>
           ))}
+          {selectLocal && (
+            <button type="button" className={localPico ? 'is-active' : undefined}
+              aria-pressed={!!localPico} onClick={selectLocal}>
+              <Usb size={14} aria-hidden="true" /> 本机 Pico
+            </button>
+          )}
         </div>
       </header>
 
@@ -213,6 +224,7 @@ export function RecognitionSourceBar({
 
         {source === 'display' && (
           <>
+            {localPico}
             <div className="vr-display-controls">
               <label className="vr-consent">
                 <input
@@ -251,7 +263,7 @@ export function RecognitionSourceBar({
               )}
             </div>
             <p className="vr-compat" role="status">
-              {captureSupport.message}
+              {localPico ? '仅采集选中的窗口，不录制视频。请将窗口与 Meridian 并排显示。' : captureSupport.message}
             </p>
             <p className="vr-inline-hint">
               仅明确点击并成功捕获后才联动；停止、隐藏或遇到验证挑战会立即解除。

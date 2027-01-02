@@ -12,7 +12,7 @@ import {
   visionRuntimeManifest,
 } from './vision-profiles.mjs';
 
-export const optionalFeatures = ['downloads', 'library', 'clipboard', 'books', 'videos', 'mail'];
+export const optionalFeatures = ['downloads', 'library', 'clipboard', 'books', 'videos', 'mail', 'music'];
 export const optInUiFeatures = ['vision'];
 export const backendFeatures = ['everything'];
 const uiFeatureOrder = [...optionalFeatures, ...optInUiFeatures];
@@ -30,7 +30,7 @@ export function releasePresets(platform = process.platform) {
     { id: 'all', label: '全功能集成版', features: availableFeatures(platform).join(','), profile: 'full' },
     { id: 'standard', label: '标准工作台', features: 'full' },
     { id: 'lite', label: '轻量文件版', features: 'files' },
-    { id: 'media', label: '影音工作台', features: 'files,downloads,library,videos' },
+    { id: 'media', label: '影音工作台', features: 'files,downloads,library,videos,music' },
     { id: 'vision-full', label: '独立视觉训练版', features: 'vision', profile: 'full' },
     { id: 'vision-runtime', label: '独立视觉识别版', features: 'vision', profile: 'runtime' },
   ];

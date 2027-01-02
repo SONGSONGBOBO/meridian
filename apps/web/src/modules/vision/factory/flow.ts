@@ -1,11 +1,12 @@
 import { actionSignature, validateSafeGameAction, type SafeGameAction } from '../actions/protocol.ts';
+import { v2Limits, v3Limits, type DeviceLimits } from '../pico/capabilities.ts';
 import { isSafetyClassName } from '../safety.ts';
 import { skillList } from './skills.ts';
 import { respond, wait, type Adapter, type Decision, type Settings, type View } from './workflow.ts';
 
 export const MAX_NODES = 12;
-export const MAX_STEPS = 5;
-export const RUN_MS = 30_000;
+export const MAX_STEPS = v2Limits.maxActions;
+export const RUN_MS = v2Limits.maxRunMs;
 export const NEXT = 'next';
 export const END = 'finish';
 export const STOP = 'stop';
@@ -71,10 +72,10 @@ function validText(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-function validNode(node: FlowNode) {
+function validNode(node: FlowNode, limits: DeviceLimits) {
   if (!node || !validText(node.id, 12) || !/^n[1-9]\d*$/.test(node.id) ||
       !validText(node.title, 32) || !Number.isInteger(node.seconds) || node.seconds < 1 ||
-      node.seconds * 1000 > RUN_MS || !validText(node.next, 12)) return false;
+      node.seconds * 1000 > limits.maxRunMs || !validText(node.next, 12)) return false;
   switch (node.kind) {
     case 'wait': return validText(node.category, 64);
     case 'branch': return validText(node.yes, 64) && validText(node.no, 64) && validText(node.otherwise, 12);
@@ -103,9 +104,10 @@ export function loadDraft(projectId: string, adapter: Adapter, storage?: Pick<St
   return null;
 }
 
-function validShape(flow: Flow) {
+function validShape(flow: Flow, limits: DeviceLimits = v3Limits) {
   return Array.isArray(flow?.nodes) && flow.nodes.length > 0 && flow.nodes.length <= MAX_NODES &&
-    flow.nodes.every(validNode) && new Set(flow.nodes.map((node) => node.id)).size === flow.nodes.length;
+    flow.nodes.every((node) => validNode(node, limits)) &&
+    new Set(flow.nodes.map((node) => node.id)).size === flow.nodes.length;
 }
 
 function copyNode(node: FlowNode): FlowNode {
@@ -126,8 +128,9 @@ export interface Plan extends Flow {
 }
 
 /** Forward edges allow a single pass for both reachability and action cost. */
-export function compileFlow(flow: Flow, adapter: Adapter, settings: Settings, classes: readonly string[]): Plan | string {
-  if (!validShape(flow)) return '流程格式无效，请重建流程';
+export function compileFlow(flow: Flow, adapter: Adapter, settings: Settings, classes: readonly string[],
+  limits: DeviceLimits = v2Limits): Plan | string {
+  if (!validShape(flow, limits)) return '流程格式无效，请重建流程';
   const nodes = flow.nodes.map(copyNode);
   const dnf = adapter.id === 'dnf';
   const skills = dnf ? skillList(settings).filter((s) => s.enabled) : [];
@@ -164,7 +167,7 @@ export function compileFlow(flow: Flow, adapter: Adapter, settings: Settings, cl
     }
     const total = costs[index] + Number(node.kind === 'cast' || node.kind === 'respond');
     longest = Math.max(longest, total);
-    if (total > MAX_STEPS) return error('所在路径超过 ' + MAX_STEPS + ' 次动作上限');
+    if (total > limits.maxActions) return error('所在路径超过 ' + limits.maxActions + ' 次动作上限');
     const destinations = exits.map((exit) => resolveExit(nodes, index, exit));
     if (new Set(destinations).size !== exits.length) return error('的两条分支需要不同的去向');
     for (const dest of destinations) {

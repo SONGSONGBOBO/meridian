@@ -40,6 +40,15 @@ pub struct DevicePermissions {
 }
 
 impl DevicePermissions {
+    pub fn all() -> Self {
+        Self {
+            write: true,
+            delete: true,
+            downloads: true,
+            clipboard: true,
+        }
+    }
+
     pub fn legacy() -> Self {
         Self {
             write: true,
@@ -207,11 +216,18 @@ fn persist_device(conn: &Connection, device: &ShareDevice) -> Result<(), String>
     Ok(())
 }
 
-#[derive(Debug)]
 pub struct ShareDeviceStore {
+    data_dir: std::path::PathBuf,
+    sync_secrets: Arc<dyn super::group_sync::SyncSecrets>,
     conn: Mutex<Option<Connection>>,
     devices: RwLock<Vec<ShareDevice>>,
     groups: Mutex<groups::Vault>,
+}
+
+impl std::fmt::Debug for ShareDeviceStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShareDeviceStore").finish_non_exhaustive()
+    }
 }
 
 impl ShareDeviceStore {
@@ -219,6 +235,20 @@ impl ShareDeviceStore {
     /// legacy JSON device list or global share token is migrated into the
     /// `share_devices` table so already-unlocked phones keep working.
     pub fn open(data_dir: &Path) -> Arc<Self> {
+        Self::open_with_secrets(
+            data_dir,
+            Arc::new(super::group_sync::SessionSecrets::default()),
+        )
+    }
+
+    pub fn sync_secrets(&self) -> Arc<dyn super::group_sync::SyncSecrets> {
+        self.sync_secrets.clone()
+    }
+
+    pub fn open_with_secrets(
+        data_dir: &Path,
+        sync_secrets: Arc<dyn super::group_sync::SyncSecrets>,
+    ) -> Arc<Self> {
         let mut devices: Vec<ShareDevice> = Vec::new();
         let mut connection: Option<Connection> = None;
         match local_db::open(data_dir) {
@@ -303,6 +333,8 @@ impl ShareDeviceStore {
             Err(error) => eprintln!("[meridian] warning: {error}"),
         }
         Arc::new(Self {
+            data_dir: data_dir.to_path_buf(),
+            sync_secrets,
             groups: Mutex::new(groups::Vault::open(connection.as_ref())),
             conn: Mutex::new(connection),
             devices: RwLock::new(devices),
@@ -328,28 +360,29 @@ impl ShareDeviceStore {
     }
 
     pub fn create(&self, name: Option<&str>) -> Result<ShareDevice, String> {
-        let mut guard = self
-            .devices
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
+        self.create_with_access(name, DevicePermissions::default(), None)
+    }
+
+    fn new_device(
+        devices: &[ShareDevice],
+        name: Option<&str>,
+        permissions: DevicePermissions,
+    ) -> ShareDevice {
         let display_name = clean_name(name.unwrap_or(""));
         let display_name = if display_name.is_empty() {
-            default_name(&guard)
+            default_name(devices)
         } else {
             display_name
         };
-        let device = ShareDevice {
+        ShareDevice {
             id: uuid::Uuid::new_v4().simple().to_string(),
             name: display_name,
             token: new_token(),
             access: DeviceAccess::Shared,
-            permissions: DevicePermissions::default(),
+            permissions,
             created_at: now_ms(),
             last_used_at: None,
-        };
-        self.with_connection(|conn| persist_device(conn, &device))?;
-        guard.push(device.clone());
-        Ok(device)
+        }
     }
 
     pub fn set_permissions(
@@ -515,6 +548,70 @@ impl ShareDeviceStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_devices_keep_basic_permissions_and_invalid_policies_fail_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let conn = local_db::open(temp.path()).unwrap();
+        conn.execute_batch(SHARE_DEVICES_DDL).unwrap();
+        conn.execute_batch(
+            "INSERT INTO share_devices (id,name,token,created_at,updated_at)
+             VALUES ('old','old','legacy-test-token',0,0)",
+        )
+        .unwrap();
+        drop(conn);
+        let store = ShareDeviceStore::open(temp.path());
+        let old = &store.list()[0];
+        assert_eq!(old.access, DeviceAccess::Shared);
+        assert_eq!(old.permissions, DevicePermissions::legacy());
+        store
+            .set_device_access(&old.id, DeviceAccess::Host)
+            .unwrap();
+        let rotated = store.rotate_token(&old.id).unwrap();
+        let reopened = ShareDeviceStore::open(temp.path());
+        assert!(reopened.validate_and_touch_device(&old.token).is_none());
+        assert_eq!(
+            reopened
+                .validate_and_touch_device(&rotated.token)
+                .unwrap()
+                .access,
+            DeviceAccess::Host
+        );
+        reopened
+            .with_connection(|conn| {
+                conn.execute_batch("UPDATE share_devices SET access_policy='invalid'")
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert_eq!(
+            ShareDeviceStore::open(temp.path()).list()[0].access,
+            DeviceAccess::Directories { groups: vec![] }
+        );
+    }
+
+    #[test]
+    fn failed_group_write_leaves_no_authorized_device() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ShareDeviceStore::open(temp.path());
+        let group = store.save_group(None, "客厅", "主机", vec![]).unwrap();
+        store
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER deny_group BEFORE UPDATE ON share_group_state
+             BEGIN SELECT RAISE(ABORT, 'cannot update group'); END;",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert!(store
+            .create_with_access(Some("TV"), DevicePermissions::default(), Some(&group))
+            .is_err());
+        assert!(store.list().is_empty());
+        assert!(store.group_panel(None).unwrap().groups[0]
+            .members
+            .is_empty());
+        assert!(ShareDeviceStore::open(temp.path()).list().is_empty());
+    }
 
     #[test]
     fn creates_one_token_per_device_and_persists_management_actions_in_sqlite() {

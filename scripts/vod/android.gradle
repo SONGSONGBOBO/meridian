@@ -1,0 +1,19 @@
+// Optional isolated Android TV verification build. No effect on the normal
+// app ID, build folders, installed TV package, or release key.
+gradle.beforeProject { project ->
+    def out = System.getenv('VOD_ANDROID_OUT')
+    if (!out) throw new GradleException('Set VOD_ANDROID_OUT to a dedicated build folder.')
+    project.layout.buildDirectory.set(new File(out, project.name))
+    project.pluginManager.withPlugin('com.android.application') {
+        project.android.buildTypes.debug.applicationIdSuffix = '.vodpreview'
+        project.android.buildTypes.debug.versionNameSuffix = '-online'
+        project.android.sourceSets.debug.manifest.srcFile(project.rootProject.file('../../scripts/vod/AndroidManifest.xml'))
+        project.tasks.withType(Test).configureEach {
+            if (System.getenv('MERIDIAN_VOD_FIXTURE')) {
+                outputs.upToDateWhen { false }
+                outputs.cacheIf { false }
+            }
+            environment 'VOD_CAPTURE', new File(out, 'screens').absolutePath
+        }
+    }
+}

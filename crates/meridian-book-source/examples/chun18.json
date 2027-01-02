@@ -1,0 +1,184 @@
+{
+  "bookSourceName": "红袖招",
+  "bookSourceGroup": "仅本机 · 18+",
+  "bookSourceUrl": "https://chun18.com",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://chun18\\.com/book/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/?$",
+  "concurrentRate": "1/1200",
+  "ruleBookInfo": {
+    "name": "h1.book-title@text",
+    "author": ".book-author a@text",
+    "intro": "meta[name=description]@content",
+    "coverUrl": ".book-hero-card img@src",
+    "tocUrl": ".book-actions .btn-list@href"
+  },
+  "ruleToc": {
+    "chapterList": "#catalog-content a.chapter-item",
+    "chapterName": "title||text",
+    "chapterUrl": "href",
+    "nextTocUrl": ".page-link[aria-label=下一页]@href"
+  },
+  "ruleExplore": {
+    "bookList": ".book-list-card",
+    "name": ".book-list-title a@text",
+    "author": ".book-author-badge@text",
+    "bookUrl": ".book-list-title a@href",
+    "coverUrl": ".book-list-cover img@src",
+    "kind": ".book-list-badge@text"
+  },
+  "meridian": {
+    "mode": "site",
+    "private": true,
+    "searchPage": "/search",
+    "channels": [
+      {
+        "title": "主编强推",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": ".hero-card",
+          "name": ".hero-title a@text",
+          "bookUrl": ".hero-title a@href",
+          "author": ".hero-meta a.0@text",
+          "coverUrl": ".hero-book-cover@src"
+        }
+      },
+      {
+        "title": "热门好文",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": "class.main-container@class.row.0@a.book-card-home",
+          "name": "title",
+          "author": ".card-author@text",
+          "coverUrl": "img@src",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "经典力荐",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": "class.main-container@class.row.1@a.book-card-home",
+          "name": "title",
+          "author": ".card-author@text",
+          "coverUrl": "img@src",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "完本精选",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": "class.main-container@class.row.2@a.book-card-home",
+          "name": "title",
+          "author": ".card-author@text",
+          "coverUrl": "img@src",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "日点击榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-card.0@a.rank-book-link",
+          "name": "text",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "总点击榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-card.1@a.rank-book-link",
+          "name": "text",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "收藏榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-card.2@a.rank-book-link",
+          "name": "text",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "最近更新",
+        "url": "/",
+        "kind": "update",
+        "rule": {
+          "bookList": ".update-row",
+          "name": ".book-link@text",
+          "bookUrl": ".book-link@href",
+          "author": "a[href^=\"/author/\"]@text",
+          "lastChapter": ".chapter-link@text",
+          "kind": ".cat-tag a@text"
+        }
+      },
+      {
+        "title": "新书入库",
+        "url": "/",
+        "kind": "new",
+        "rule": {
+          "bookList": ".ranking-side-item",
+          "name": ".rank-book-name@text",
+          "bookUrl": ".rank-book-name@href",
+          "wordCount": ".rank-book-heat@text"
+        }
+      },
+      {
+        "title": "全部作品",
+        "url": "/category",
+        "kind": "category"
+      },
+      {
+        "title": "完本精品",
+        "url": "/category/0/2",
+        "kind": "category"
+      },
+      {
+        "title": "都市情感",
+        "url": "/category/1",
+        "kind": "category"
+      },
+      {
+        "title": "武侠仙侠",
+        "url": "/category/2",
+        "kind": "category"
+      },
+      {
+        "title": "玄幻奇幻",
+        "url": "/category/9",
+        "kind": "category"
+      },
+      {
+        "title": "历史年代",
+        "url": "/category/85",
+        "kind": "category"
+      },
+      {
+        "title": "同人衍生",
+        "url": "/category/188",
+        "kind": "category"
+      },
+      {
+        "title": "悬疑灵异",
+        "url": "/category/289",
+        "kind": "category"
+      },
+      {
+        "title": "标签库",
+        "url": "/tags",
+        "kind": "category",
+        "web": true
+      }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
-import { request } from '../../lib/api';
+import { getPinnedWorkspace, request, workspaceChanged } from '../../lib/http';
 import { isDesktop, rememberGroupHome } from '../../lib/runtime';
+import { launchUrl, type Target } from './sync/routes';
 import type { DevicePermissions, NetworkShareState, ShareDevice } from '../../lib/types';
 export interface Peer {
   id: string;
@@ -48,18 +49,17 @@ export async function loadPanel(): Promise<Panel> {
   ]);
   return { ...list, devices, share };
 }
-export async function launch(peer: string) {
+export async function launch(peer: string, source?: {
+  target: Target; expectedOrigin: string; workspace: string; signal: AbortSignal;
+}) {
+  if (source && source.workspace !== getPinnedWorkspace()) workspaceChanged();
   const { origin, token } = await request<{ origin: string; token: string }>(
     '/api/share-groups/launch',
-    { method: 'POST', body: { peer } },
+    { method: 'POST', body: { peer }, signal: source?.signal },
   );
-  if (
-    !/^http:\/\/\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$/.test(origin) ||
-    !/^mg1\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(token)
-  ) {
-    throw Error('服务器地址或授权信息无效');
-  }
-  location.assign(origin + '/#meridian-access=' + token);
+  if (source?.signal.aborted) return;
+  if (source && source.workspace !== getPinnedWorkspace()) workspaceChanged();
+  location.assign(launchUrl(origin, token, source?.target, source?.expectedOrigin));
 }
 export const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const rules = {

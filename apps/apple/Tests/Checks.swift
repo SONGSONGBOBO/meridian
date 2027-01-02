@@ -31,6 +31,7 @@ struct Checks {
                 try await checkDirectoryLifecycle()
                 try await liveViewer()
                 try await watchLink()
+                try await SyncChecks.run()
             }
         } catch {
             print("FAILED", error.localizedDescription)

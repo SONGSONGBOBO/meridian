@@ -1,0 +1,80 @@
+{
+  "bookSourceName": "七猫中文网",
+  "bookSourceGroup": "原站阅读",
+  "bookSourceUrl": "https://www.qimao.com",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://www\\.qimao\\.com/shuku/[0-9]+/?$",
+  "concurrentRate": "1/1200",
+  "loginUrl": "/",
+  "ruleBookInfo": {
+    "name": ".book-information .title .txt@text",
+    "author": ".book-information .sub-title a[href*=\"/zuozhe/\"]@text||.author-information .name@text",
+    "intro": "meta[name=description]@content",
+    "kind": ".book-information .tags-wrap a.0@text",
+    "score": ".book-information .score@text",
+    "coverUrl": ".book-information img.0@src"
+  },
+  "ruleExplore": {
+    "name": ".s-tit a@text",
+    "author": ".s-des a@text",
+    "coverUrl": "img@src",
+    "bookUrl": ".s-tit a@href"
+  },
+  "meridian": {
+    "mode": "site",
+    "searchPage": "/",
+    "channels": [
+      {
+        "title": "女生大热榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-list-box-list.0@li.rank-list-box-list-item"
+        }
+      },
+      {
+        "title": "男生大热榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-list-box-list.1@li.rank-list-box-list-item"
+        }
+      },
+      {
+        "title": "女生新书榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-list-box-list.2@li.rank-list-box-list-item"
+        }
+      },
+      {
+        "title": "男生新书榜",
+        "url": "/",
+        "kind": "rank",
+        "rule": {
+          "bookList": "class.rank-list-box-list.3@li.rank-list-box-list-item"
+        }
+      },
+      {
+        "title": "作品热榜",
+        "url": "/paihang/",
+        "kind": "rank",
+        "rule": {
+          "bookList": ".rank-list-item",
+          "name": ".s-book-title@text",
+          "author": ".s-book-info a.0@text",
+          "intro": ".s-book-intro@text",
+          "lastChapter": ".s-book-update .mr20@text",
+          "bookUrl": ".s-book-title@href"
+        }
+      },
+      {
+        "title": "分类书库",
+        "url": "/shuku/a-a-a-a-a-a-a-click-1/",
+        "kind": "category",
+        "web": true
+      }
+    ]
+  }
+}

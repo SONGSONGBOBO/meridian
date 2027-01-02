@@ -1,6 +1,7 @@
 import {
   Activity,
   Mail,
+  Music2,
   Network,
   BookOpen,
   CirclePlay,
@@ -86,6 +87,15 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       to: '/live',
       icon: Tv,
       description: '观看直播、查看节目单、管理频道源和录像',
+      groupId: 'media-vault',
+    }] : []),
+    ...(typeof __MUSIC__ !== 'undefined' && __MUSIC__ ? [{
+      id: 'music',
+      label: '音乐',
+      shortLabel: '音乐',
+      to: '/music',
+      icon: Music2,
+      description: '播放本机和在线音乐，搜索多个来源、管理歌单及离线副本',
       groupId: 'media-vault',
     }] : []),
     ...(__DOWNLOADS__ ? [{

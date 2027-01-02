@@ -3,6 +3,7 @@ export interface RuntimeBoot {
   token: string;
   desktop: boolean;
   mailEnabled?: boolean;
+  openedServerInvitation?: boolean;
   platform?: string;
 }
 
@@ -127,6 +128,7 @@ export async function initRuntime(): Promise<RuntimeBoot> {
   let platform: string | undefined;
   let apiBase = '';
   let token = '';
+  let openedServerInvitation = false;
   if (typeof window !== 'undefined' && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -144,6 +146,12 @@ export async function initRuntime(): Promise<RuntimeBoot> {
     }
   }
   if (!desktop) {
+    if (location.hash.startsWith('#meridian-join=')) {
+      // Only a second desktop can redeem this invitation. Never persist it as
+      // a device credential or forward it with a browser access request.
+      openedServerInvitation = true;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
     apiBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
     const pair = /^#meridian-pair=([a-f0-9]{64})$/.exec(location.hash);
     let fromQuery = consumeQueryToken();
@@ -171,6 +179,7 @@ export async function initRuntime(): Promise<RuntimeBoot> {
     token,
     desktop,
     mailEnabled,
+    openedServerInvitation,
     platform,
   };
   return runtime;

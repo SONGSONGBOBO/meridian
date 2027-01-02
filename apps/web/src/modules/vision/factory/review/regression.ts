@@ -1,7 +1,8 @@
 import { needsTakeover } from '../../safety.ts';
 import type { Detection, Observation } from '../../types';
+import { v2Limits } from '../../pico/capabilities.ts';
 import { adapters, compile } from '../program.ts';
-import { FactoryRun, finished } from '../run.ts';
+import { FactoryRun, finished, RUN_MS } from '../run.ts';
 import type { Program } from '../workflow.ts';
 import { RunJournal, type RecordedFrame, type Recording } from './journal.ts';
 
@@ -28,7 +29,8 @@ export interface Comparison {
 export function originalProgram(record: Recording): Program {
   const adapter = adapters.find((item) => item.id === record.adapter);
   if (!adapter) throw new Error('记录的应用适配器不可用');
-  const result = compile(adapter, record.settings, record.classes, record.flow, record.calibration);
+  const result = compile(adapter, record.settings, record.classes, record.flow, record.calibration,
+    undefined, record.limits ?? v2Limits);
   if (!result.program) throw new Error('记录的配置已不兼容');
   return result.program;
 }
@@ -100,7 +102,8 @@ export async function replay(
   const origin = clock;
   const result: Recording[] = [];
   const journal = new RunJournal(program, { ...record, keepImages: false }, (value) => result.push(value));
-  const run = new FactoryRun(program, 'mock', () => {}, () => clock, journal);
+  const limits = record.limits ?? program.limits ?? v2Limits;
+  const run = new FactoryRun(program, 'mock', () => {}, () => clock, journal, limits);
   const base = { live: false, running: true, checkingText: false, dimensions: record.dimensions };
   let previous = record.startFrame;
   try {
@@ -108,7 +111,7 @@ export async function replay(
       observation: { capturedAt: origin + record.startCapture,
         detections: program.settings.requireIdentity ? alignedClasses(record, program, record.frames[0].boxes) : [],
         selfIndex: record.frames[0].selfIndex, texts: [], blocked: false, latencyMs: 0 } });
-    run.arm(record.limit);
+    run.arm(record.limit, record.durationMs ?? RUN_MS);
     for (const frame of record.frames) {
       signal.throwIfAborted();
       if (finished(run.report)) break;

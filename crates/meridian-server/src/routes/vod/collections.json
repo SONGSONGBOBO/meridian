@@ -1,0 +1,72 @@
+[
+  {"id":"shanghai","name":"中国早期电影","description":"《雪中孤雏》和两份不同版本的《劳工之爱情》。","category":"电影","url":"https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=videoinfo&viurlwidth=480&viprop=url%7Csize%7Cmime%7Cmetadata%7Cderivatives&pageids=33151090%7C151749669%7C187043787","provider":"commons","items":[
+    {"key":"187043787","title":"雪中孤雏","year":"1929","category":"电影","edition":"上海默片 · 384p","area":"中国","original":"An Orphan"},
+    {"key":"33151090","title":"劳工之爱情","year":"1922","category":"短剧","edition":"720p 拷贝","area":"中国","original":"Laborer's Love"},
+    {"key":"151749669","title":"劳工之爱情","year":"1922","category":"短剧","edition":"288p 拷贝","area":"中国","original":"Laborer's Love"}
+  ]},
+  {"id":"serial","name":"法国连续片","description":"《吸血鬼》十集，1915–1916 年在法国上映的犯罪悬疑连续片。","category":"电视剧","url":"https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=videoinfo&viurlwidth=480&viprop=url%7Csize%7Cmime%7Cmetadata%7Cderivatives&pageids=33222997%7C33223102%7C33223260%7C33223383%7C33223556%7C33223770%7C33224293%7C33224959%7C33225187%7C33225352","provider":"commons","items":[
+    {"key":"33222997","title":"断头","episode":1},
+    {"key":"33223102","title":"致命戒指","episode":2},
+    {"key":"33223260","title":"红色密码","episode":3},
+    {"key":"33223383","title":"幽灵","episode":4},
+    {"key":"33223556","title":"死者越狱","episode":5},
+    {"key":"33223770","title":"摄魂之眼","episode":6},
+    {"key":"33224293","title":"撒旦","episode":7},
+    {"key":"33224959","title":"雷电之王","episode":8},
+    {"key":"33225187","title":"毒药师","episode":9},
+    {"key":"33225352","title":"血色婚礼","episode":10}
+  ]},
+  {"id":"animation","name":"动画的起源","description":"美国国会图书馆的早期手绘、定格与剪纸动画。","category":"动漫","url":"https://www.loc.gov/collections/origins-of-american-animation/?fo=json&c=50","provider":"loc","items":[
+    {"key":"00694006","title":"滑稽脸的幽默相"},
+    {"key":"00694012","title":"疯狂猫求爱记"},
+    {"key":"00694013","title":"疯狂猫捉虫记"},
+    {"key":"00694014","title":"疯狂猫和老鼠看马戏"},
+    {"key":"00694019","title":"玛丽与格蕾特"},
+    {"key":"00694020","title":"恐龙与失落的环节"},
+    {"key":"00694010","title":"杜德离家"},
+    {"key":"00694007","title":"琼斯一家 · 女装"},
+    {"key":"00694008","title":"琼斯一家 · 男装"},
+    {"key":"00694009","title":"杜德决定戒烟"},
+    {"key":"00694011","title":"鲍比组建俱乐部"},
+    {"key":"00694005","title":"面包店的趣事"},
+    {"key":"00694015","title":"破碎的爱情"},
+    {"key":"00694018","title":"霍姆买车记"},
+    {"key":"00694017","title":"超速警官的故事"},
+    {"key":"00694023","title":"保险和馅饼"},
+    {"key":"00694016","title":"胖太太的故事"}
+  ]},
+  {"id":"train","name":"早期西部片","description":"《火车大劫案》与儿童演员演绎的《小火车大劫案》。","category":"电影","url":"https://www.loc.gov/film-and-videos/?q=the+great+train+robbery&fo=json&c=5","provider":"loc","items":[
+    {"key":"00694220","title":"火车大劫案"},
+    {"key":"00694236","title":"小火车大劫案"}
+  ]},
+  {"id":"comedies","name":"喜剧短片选","description":"美国国会图书馆收录的早期剧情短片和舞台表演。","category":"短剧","url":"https://www.loc.gov/film-and-videos/?q=comedy&dates=1890-1912&fo=json&c=25","provider":"loc","items":[
+    {"key":"2015600214","title":"新婚夫妇"},
+    {"key":"2015600180","title":"马格西当英雄"},
+    {"key":"2015600160","title":"一条金项链"},
+    {"key":"2006640758","title":"牙医诊所"},
+    {"key":"2015600223","title":"年少时光"},
+    {"key":"00694126","title":"被打断的约会"},
+    {"key":"00694238","title":"吊床上的爱情"},
+    {"key":"00694129","title":"孤独的渔夫"},
+    {"key":"00694244","title":"催眠师与乡下夫妇"},
+    {"key":"00694323","title":"不受欢迎的玩笑"},
+    {"key":"00694207","title":"渔夫的运气"},
+    {"key":"96521796","title":"杰克先生在更衣室"},
+    {"key":"96519489","title":"加演一场","category":"综艺"},
+    {"key":"96519192","title":"劳拉与拳击小狗","category":"综艺"},
+    {"key":"96520379","title":"滑稽步舞","category":"综艺"}
+  ]},
+  {"id":"documentary","name":"百年前的镜头","description":"爱迪生公司的早期实景记录，包含 19 世纪末的城市与人物。","category":"纪录片","url":"https://www.loc.gov/collections/edison-company-motion-pictures-and-sound-recordings/?fo=json&fa=original-format:film,+video&c=25","provider":"loc","items":[
+    {"key":"00694187","title":"爱迪生的一天"},
+    {"key":"00694407","title":"纽约港引航船"},
+    {"key":"00694119","title":"沿波托马克河而下"},
+    {"key":"98501077","title":"圣地亚哥路上的驮队"},
+    {"key":"00694217","title":"南非的金矿与钻石矿"},
+    {"key":"00694248","title":"清晨的警报"},
+    {"key":"00694122","title":"赶赴火场"},
+    {"key":"00694206","title":"初次雪橇之旅"},
+    {"key":"00694410","title":"旧金山华人出殡实录"},
+    {"key":"00694125","title":"日本舞蹈","category":"综艺"},
+    {"key":"00694112","title":"拳击猫表演","category":"综艺"}
+  ]}
+]

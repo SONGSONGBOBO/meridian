@@ -31,6 +31,21 @@ class TransportTest {
     }
 
     @Test
+    fun serverInvitationNeverBecomesATvCredential() {
+        val host = "http://192.168.1.25:9100"
+        val fragment = "a".repeat(32) + "." + "b".repeat(64)
+        val invite = "$host/#meridian-join=$fragment"
+        assertEquals(host to "", pairingTarget("", invite))
+        assertEquals(host to "", pairingTarget(invite, "previous-token"))
+        assertEquals(host to "", pairingTarget("192.168.1.26:9001", invite))
+        assertEquals(host to "device", pairingTarget(host, " device "))
+        assertTrue(runCatching { pairingTarget(host, fragment) }.isFailure)
+        assertTrue(runCatching { pairingTarget(host, invite.replace("192.168.1.25", "8.8.8.8")) }.isFailure)
+        assertTrue(runCatching { pairingTarget(host, invite + "oops") }.isFailure)
+        assertTrue(runCatching { pairingTarget(host, "$host/#meridian-pair=" + "c".repeat(64)) }.isFailure)
+    }
+
+    @Test
     fun televisionPairAndPlayablePagination() = runBlocking {
         val origin = address(hub)
         hub.enqueue(body("""{"code":"035003","secret":"opaque","expiresIn":300}"""))

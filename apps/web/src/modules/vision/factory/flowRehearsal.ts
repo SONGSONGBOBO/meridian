@@ -1,6 +1,6 @@
 import type { Detection } from '../types';
 import { type FlowNode } from './flow.ts';
-import { FactoryRun, MAX_STEPS, finished, type Report } from './run.ts';
+import { FactoryRun, finished, programBudget, type Report } from './run.ts';
 import { skillList } from './skills.ts';
 import type { Program, Settings } from './workflow.ts';
 import type { Recorder } from './review/journal.ts';
@@ -17,6 +17,7 @@ export async function rehearseFlow(
   let clock = 1_000;
   let frameId = 0;
   const run = new FactoryRun(program, 'mock', () => {}, () => clock, record?.(program));
+  const budget = programBudget(program);
 
   function evidence(node: FlowNode, verifying: boolean) {
     const boxes: Detection[] = [];
@@ -66,7 +67,7 @@ export async function rehearseFlow(
 
   try {
     await run.connect(evidence(plan.nodes[0], false));
-    run.arm(MAX_STEPS);
+    run.arm(budget.limit, budget.durationMs);
     while (!finished(run.report)) {
       clock += 100;
       await run.observe(evidence(plan.nodes[run.report.index], run.report.phase === 'verify'));

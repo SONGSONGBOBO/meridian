@@ -1,6 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Check, ChevronRight, FlaskConical, Play, ShieldAlert, Square, Usb } from 'lucide-react';
-import { describeSafeAction, webSerialSupport } from '../actions/serial.ts';
+import { actionSignature, describeSafeAction, webSerialSupport } from '../actions/serial.ts';
+import { GestureEditor } from '../pico/GestureEditor';
+import { displayed, problem, loadBindings, settingsKey, type Bindings } from '../pico/gestures.ts';
+import { stateActionFor } from '../pico/driver.ts';
+import { v2Limits, v3Limits, type DeviceLimits } from '../pico/capabilities.ts';
 import { needsTakeover } from '../safety.ts';
 import type { Project } from '../types';
 import { dnf } from './dnf.ts';
@@ -8,7 +12,7 @@ import { rehearseDnf, rehearseTracking, type DemoFrame } from './demo.ts';
 import type { CombatFrame } from './combat.ts';
 import { CombatReadout, TrackingReplay } from './CombatReadout';
 import { CalibrationPanel } from './CalibrationPanel';
-import { calibrationError, calibrationKey, matchesSize, readCalibration, type Aim, type Calibration } from './calibration.ts';
+import { calibrationError, calibrationKey, fullCalibration, matchesSize, readCalibration, type Aim, type Calibration } from './calibration.ts';
 import { capabilityLabels } from './driver.ts';
 import { adapters, compile, defaultSettings, readSettings, storageKey, validOptions } from './program.ts';
 import { RecipeEditor } from './RecipeEditor';
@@ -21,6 +25,10 @@ import { useIdentity } from '../identity/useIdentity';
 import { skillList } from './skills.ts';
 import { useRunHistory } from './review/useRunHistory';
 import { ReviewPanel } from './review/ReviewPanel';
+import {
+  HOLD_MIN_DETECTION_HZ, HOLD_RECOMMENDED_DETECTION_HZ, HoldCadencePolicy,
+  holdCadenceBlocked, holdCadenceRequired as requiresHoldCadence,
+} from './holdCadence.ts';
 import type { RecognitionSettings } from '../recognition/logic';
 import type { Adapter, Settings } from './workflow.ts';
 import './factory.css';
@@ -39,21 +47,62 @@ interface Props {
   previewRef: RefObject<HTMLCanvasElement | null>;
   sampleUrl: string | null;
   onStop: () => void;
+  detectionHz: number;
+  setDetectionHz: (hz: number) => void;
 }
 
 export default function FactoryPanel(props: Props) {
   const [adapter, choose] = useState(dnf);
-  return <Workbench key={adapter.id} {...props} adapter={adapter} choose={choose} />;
+  const cadencePolicy = useRef<HoldCadencePolicy | null>(null);
+  if (!cadencePolicy.current && props.modelId) {
+    cadencePolicy.current = new HoldCadencePolicy(props.detectionHz);
+  }
+  return <Workbench key={props.project.id + ':' + adapter.id} {...props} adapter={adapter} choose={choose}
+    cadencePolicy={cadencePolicy.current} />;
 }
 
-function Workbench({ project, input: source, modelId, inference, group, onCommit, onAnnotate, context, onStop, onCombat, onAim, previewRef, sampleUrl, adapter, choose }: Props & {
+function Workbench({ project, input: source, modelId, inference, group, onCommit, onAnnotate, context, onStop,
+  onCombat, onAim, previewRef, sampleUrl, adapter, choose, detectionHz, setDetectionHz, cadencePolicy }: Props & {
   adapter: Adapter;
   choose: (adapter: Adapter) => void;
+  cadencePolicy: HoldCadencePolicy | null;
 }) {
   const { classes, id } = project;
   const [base, setSettings] = useState(() => readSettings(id, adapter, classes));
   const identity = useIdentity(adapter === dnf, id, classes, base, source, previewRef, context);
-  const { input, settings } = identity;
+  const { settings } = identity;
+  const key = settingsKey(id, adapter.id);
+  const localInput = identity.input.local;
+  const usingLocal = !!source.local;
+  const compileLimits = usingLocal ? (localInput?.limits ?? v2Limits) : v2Limits;
+  const [bindings, setBindings] = useState<Bindings | null>(() => {
+    try {
+      const loaded = loadBindings(window.localStorage, key, compileLimits);
+      if (loaded !== null || compileLimits.stateLeaseMs > 0) return loaded;
+      return loadBindings(window.localStorage, key, v3Limits);
+    } catch { return null; }
+  });
+  const [bindingWarning, setBindingWarning] = useState(false);
+  useEffect(() => {
+    if (!usingLocal || bindings !== null) return;
+    try {
+      const loaded = loadBindings(window.localStorage, key, compileLimits);
+      if (loaded !== null) {
+        setBindings(loaded);
+        return;
+      }
+      if (compileLimits.stateLeaseMs <= 0) {
+        const recovered = loadBindings(window.localStorage, key, v3Limits);
+        if (recovered !== null) setBindings(recovered);
+      }
+    } catch {}
+  }, [usingLocal, key, compileLimits.stateLeaseMs, bindings]);
+  const local = localInput && {
+    ...localInput, bindings: bindings ?? {}, size: identity.input.dimensions,
+  };
+  const input = { ...identity.input, local };
+  const localWidth = local?.size?.width;
+  const localHeight = local?.size?.height;
   const [draft, setDraft] = useState(() => loadDraft(id, adapter));
   const [selected, setSelected] = useState(0);
   const [draftError, setDraftError] = useState(false);
@@ -65,14 +114,47 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
   const [demo, setDemo] = useState<{ report: Report; frames?: DemoFrame[]; custom?: boolean } | null>(null);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoError, setDemoError] = useState(false);
-  const { program, error } = useMemo(() => compile(adapter, settings, classes, flow, mapping), [adapter, classes, settings, flow, mapping]);
+  const { program, error } = useMemo(() => {
+    if (!usingLocal) return compile(adapter, settings, classes, flow, mapping);
+    const plain = compile(adapter, settings, classes, flow, undefined, undefined, compileLimits);
+    if (!plain.program || !localWidth || !localHeight || !bindings) return plain;
+    const targets = new Set(plain.program.actions.filter(a => a.kind === 'mouseClick' &&
+      bindings[actionSignature(a)]?.pointer?.kind === 'recognition').map(actionSignature));
+    return targets.size ? compile(adapter, settings, classes, flow,
+      fullCalibration({ width: localWidth, height: localHeight }), targets, compileLimits) : plain;
+  }, [adapter, classes, settings, flow, mapping, bindings, usingLocal, localWidth, localHeight, compileLimits]);
   const [editing, setEditing] = useState(!!error);
   useEffect(() => { setDemo(null); }, [context]);
   const [reviewBusy, setReviewBusy] = useState(false);
+  const localActions = program?.actions ?? [settings.action];
+  const bindingProblem = useCallback((g: Bindings[string]) => {
+    const basic = problem(g, compileLimits);
+    if (basic || !g.untilChanged) return basic;
+    try {
+      stateActionFor(g);
+      return '';
+    } catch (reason) {
+      return reason instanceof Error ? reason.message : '保持至条件变化配置无效';
+    }
+  }, [compileLimits]);
+  const usesHold = localActions.some(a => {
+    const g = bindings?.[actionSignature(a)];
+    return !!g?.untilChanged && bindingProblem(g) === '';
+  });
+  const verifiedV3 = usingLocal && !!localInput?.limits?.stateLeaseMs && compileLimits.stateLeaseMs > 0;
+  const needsHoldCadence = requiresHoldCadence({
+    local: usingLocal, verifiedV3, usesHold, modelSelected: !!modelId,
+  });
+  const blockedHoldCadence = holdCadenceBlocked(needsHoldCadence, detectionHz);
+  const cadenceProblem = blockedHoldCadence
+    ? '持续保持需至少 ' + HOLD_MIN_DETECTION_HZ + ' Hz 检测频率（当前 ' + detectionHz +
+      ' Hz），低于要求不能开始真实授权；请先调为 ' + HOLD_RECOMMENDED_DETECTION_HZ + ' Hz。'
+    : '';
+  const runInput = { ...input, holdCadenceBlocked: blockedHoldCadence };
   const history = useRunHistory(id, adapter.id, {
     revision: project.revision, inference, group, source: input.live ? 'display' : 'video',
   });
-  const run = useFactoryRun(program, context, input, onStop, flow ? selected : 0, history.record);
+  const run = useFactoryRun(program, context, runInput, onStop, flow ? selected : 0, history.record);
   const report = demo?.report ?? run.report;
   const blocked = needsTakeover(input.observation, classes);
   const current = run.frame?.decision;
@@ -85,6 +167,14 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
   useLayoutEffect(() => () => onCombat(null), [onCombat]);
   const support = webSerialSupport();
   const disabled = run.active || demoBusy || reviewBusy;
+  const readyNotApproving = run.report?.phase === 'ready' && !run.report.approving;
+  const showHoldCadence = needsHoldCadence && (!run.active || readyNotApproving);
+  const cadenceButtonDisabled = disabled && !readyNotApproving;
+  useEffect(() => {
+    if (!cadencePolicy) return;
+    const next = cadencePolicy.next({ required: needsHoldCadence, busy: disabled, detectionHz });
+    if (next !== null) setDetectionHz(next);
+  }, [cadencePolicy, needsHoldCadence, disabled, detectionHz, setDetectionHz]);
   useLayoutEffect(() => { identity.follow(disabled); });
   const reason = blocked ? '需要人工接管，请先处理验证或登录。'
     : mismatch ? '采集尺寸与标定不一致，请重新标定。'
@@ -94,15 +184,47 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
       : !input.observation ? '等待第一帧完整识别结果。'
       : settings.requireIdentity && input.observation.selfIndex === undefined ? '等待本帧确认角色身份。'
       : current?.kind === 'stop' ? current.reason : '');
-  const describe = (action: Settings['action']) => describeSafeAction(action)
-    .replace('当前指针位置', mapping ? '识别框中心' : '当前指针位置');
+  const describe = (action: Settings['action']) => local ?
+    (bindings?.[actionSignature(action)]?.untilChanged ? '保持至条件变化 · ' : '') +
+      displayed(local.bindings, action, compileLimits) : describeSafeAction(action)
+      .replace('当前指针位置', mapping ? '识别框中心' : '当前指针位置');
   const preview = mismatch ? '' : input.checkingText ? '正在核对同帧文字' :
     current?.kind === 'action' ? [current.step.label, current.reason, describe(current.step.action)].filter(Boolean).join(' · ') : current?.reason;
-  const canUseDevice = !disabled && !reason && input.live && support.supported;
+  const reusesTemplates = compileLimits.stateLeaseMs > 0 && localActions.some(a => {
+    const g = bindings?.[actionSignature(a)];
+    if (!g || g.untilChanged) return false;
+    return ((g.holdMaxMs ?? g.holdMs) - g.holdMs + 1) *
+      ((g.afterMaxMs ?? g.afterMs ?? 0) - (g.afterMs ?? 0) + 1) > 1;
+  });
+  const bindingError = local && (!bindings ? '保存的键鼠配置无效，请在下方重置' :
+    localActions.map(a => {
+      const g = bindings[actionSignature(a)];
+      return g ? bindingProblem(g) || (g.pointer.kind === 'recognition' && a.kind !== 'mouseClick' ? '定位需要鼠标触发动作' : '') : '';
+    }).find(Boolean));
+  const localProblem = !local ? '' : !local.serial ? '先选择 Meridian Pico。' :
+    bindingError ? bindingError :
+    cadenceProblem ? cadenceProblem :
+    !local.captureId || !input.image?.nativeFrame ? '等待已授权的本机窗口画面。' : '';
+  const canUseDevice = !disabled && !reason && input.live && !blockedHoldCadence &&
+    (local ? !localProblem : support.supported);
   const isDnf = adapter === dnf;
   const enabled = isDnf ? skillList(settings).filter((s) => s.enabled) : [];
   const mouse = !isDnf && (flow ? flow.nodes.some((n) => n.kind === 'respond' && n.action.kind === 'mouseClick')
     : settings.action.kind === 'mouseClick');
+
+  const saveBindings = useCallback((next: Bindings) => {
+    if (disabled) return;
+    setBindings(next);
+    setDemo(null);
+    if (Object.values(next).some(g => bindingProblem(g))) {
+      setBindingWarning(true);
+      return;
+    }
+    try {
+      window.localStorage.setItem(key, JSON.stringify(next));
+      setBindingWarning(false);
+    } catch { setBindingWarning(true); }
+  }, [disabled, key, compileLimits, bindingProblem]);
 
   function changeMapping(value: Calibration | null) {
     if (disabled) return;
@@ -212,8 +334,9 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
         {identity.message && <span>{identity.message}</span>}
       </div>}
       {draftError && <p role="alert">工作流未能写入本机存储，本次修改仅在当前页面有效。</p>}
-      {flow ? <FlowEditor flow={flow} plan={program?.plan} error={error} dnf={isDnf} settings={settings} pointing={!!mapping}
+      {flow ? <FlowEditor flow={flow} plan={program?.plan} error={error} dnf={isDnf} settings={settings} pointing={!!program?.calibration}
         classes={classes} selected={selected} disabled={disabled} report={report} select={setSelected}
+        limits={run.report?.limits ?? compileLimits}
         alternate={alternate} blocked={blocked} rehearse={() => void example('flow')}
         toggle={(nodeId) => {
           const next = new Set(alternate);
@@ -251,7 +374,9 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
         {saveError && <p role="alert">无法写入本机存储，设置仅在当前页面有效。</p>}
       </details>
 
-      {mouse && <CalibrationPanel value={mapping} update={changeMapping} disabled={disabled}
+      {local && <GestureEditor actions={localActions} bindings={bindings} change={saveBindings}
+        disabled={disabled} warning={bindingWarning} limits={compileLimits} />}
+      {!local && mouse && <CalibrationPanel value={mapping} update={changeMapping} disabled={disabled}
         input={input} previewRef={previewRef} sampleUrl={sampleUrl} aim={aim} />}
       {mappingError && <p role="alert">标定设置仅本次有效，未能保存到本机。</p>}
       {report?.device && <DeviceFeedback report={report} />}
@@ -267,7 +392,7 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
           {flow && <strong>步骤 {(run.active ? run.report!.index : selected) + 1} / {flow.nodes.length}</strong>}
           <span role="status">{run.active ? run.report?.detail : preview || reason}</span>
           {run.active && !!run.report?.limit &&
-            <span>已发 {run.report.sent}/{run.report.limit} 次，已复核 {run.report.verified} 次</span>}
+            <span>已发 {run.report.sent}/{run.report.limit} 次 · 最长 {run.report.durationMs / 1000} 秒 · 已复核 {run.report.verified} 次</span>}
         </div>
         <div className="vf-controls">
           {run.active ? (
@@ -286,25 +411,36 @@ function Workbench({ project, input: source, modelId, inference, group, onCommit
                 <Play size={14} /> 模拟运行
               </button>
               <button type="button" className="vr-button" disabled={!canUseDevice}
-                onClick={() => { setDemo(null); void run.connect('pico'); }}>
-                <Usb size={14} /> 连接 Pico 2
+                onClick={() => { if (!canUseDevice) return; setDemo(null); void run.connect('pico'); }}>
+                <Usb size={14} /> {local ? '核对本机 Pico' : '连接 Pico 2'}
               </button>
             </>
           )}
         </div>
       </div>
+      {showHoldCadence && <p className="vf-hint" role={blockedHoldCadence ? 'alert' : 'status'}>
+        持续保持需每个新画面续期：主机 300 ms 保护、帧龄 ≤250 ms，检测频率至少 {HOLD_MIN_DETECTION_HZ} Hz。
+        当前 {detectionHz} Hz。{blockedHoldCadence && '低于 ' + HOLD_MIN_DETECTION_HZ + ' Hz，真实授权已禁用。'}
+        {detectionHz !== HOLD_RECOMMENDED_DETECTION_HZ && <button type="button" className="vr-button"
+          disabled={cadenceButtonDisabled} onClick={() => setDetectionHz(HOLD_RECOMMENDED_DETECTION_HZ)}>
+          调为 {HOLD_RECOMMENDED_DETECTION_HZ} Hz
+        </button>}
+      </p>}
       {!run.active && <p className="vf-hint">
         {preview && reason ? reason + ' ' : ''}
-        {input.live ? (support.supported ? '连接后仍需授权。本轮结束即断开。' : support.reason) :
+        {local ? localProblem || '本机只允许前台目标窗口。切换窗口即结束，Ctrl + Alt + F10 全局急停。' :
+        input.live ? (support.supported ? '连接后仍需授权。本轮结束即断开。' : support.reason) :
           '模拟只走内存串口。真实设备仅在授权窗口共享时可连接。'}
       </p>}
-      {run.report?.phase === 'ready' && run.report.mode === 'pico' && program &&
-        <Authorization actions={program.actions.map((action) => {
+      {run.active && local && <p className="vp-stop">全局急停 Ctrl + Alt + F10 · 操作期间须保持目标在前台</p>}
+      {readyNotApproving && run.report?.mode === 'pico' && program && !blockedHoldCadence &&
+        <Authorization local={!!local} actions={program.actions.map((action) => {
           const match = enabled.find((s) => action.kind === 'keyTap' && s.action.key === action.key);
           const label = match ? match.name : isDnf ? (action.holdMs === 60 ? '转身' : '移动') : '';
           return (label ? label + ' · ' : '') + describe(action);
         })} allowMotion={(program.plan?.longest ?? 1) > 1 || (isDnf && (settings.move || !!settings.turn))}
-          calibration={program.calibration} planned={program.plan?.longest ?? 1} arm={run.arm} />}
+          calibration={local ? undefined : program.calibration} planned={program.plan?.longest ?? 1}
+          limits={run.report?.limits ?? compileLimits} hold={usesHold} reuseTemplates={reusesTemplates} arm={run.arm} />}
       {demoError && <p role="alert">模拟协议未完成，请检查当前环境。</p>}
       {report && !run.active && <RunLog key={demo ? 'demo' : 'run'} report={report} composed={!!flow}
         demo={demo ? (demo.custom ? '当前流程' : demo.frames ? 'D / E' : 'S / D / Q') : ''} />}
@@ -320,7 +456,8 @@ function DeviceFeedback({ report }: { report: Report }) {
   if (!device) return null;
   return (
     <div className="vf-device" aria-label="设备状态">
-      <strong>{report.mode === 'mock' ? '模拟设备' : 'Pico 2'} · {device.connected ? '已连接' : '已断开'}</strong>
+      <strong>{report.mode === 'mock' ? '模拟设备' : 'Pico 2'} · {device.connected ? '已连接' :
+        report.phase === 'ready' ? '等待授权' : '已断开'}</strong>
       <span>{device.device} / {device.firmware}</span>
       <span>{device.capabilities.map((key) => capabilityLabels[key]).join('、')}</span>
       {device.connected && <span>{device.capabilities.includes('status')
@@ -333,34 +470,54 @@ function DeviceFeedback({ report }: { report: Report }) {
   );
 }
 
-function Authorization({ actions, allowMotion, planned, arm, calibration }: {
-  actions: string[]; allowMotion: boolean; planned: number; arm: (limit: number) => void; calibration?: Calibration;
+function Authorization({ actions, allowMotion, planned, arm, calibration, local, limits, hold, reuseTemplates }: {
+  local: boolean;
+  actions: string[]; allowMotion: boolean; planned: number;
+  arm: (limit: number, durationMs?: number) => void; calibration?: Calibration;
+  limits: DeviceLimits; hold: boolean; reuseTemplates: boolean;
 }) {
   const [consent, setConsent] = useState(false);
   const [limit, setLimit] = useState(1);
+  const maxSeconds = Math.floor(limits.maxRunMs / 1_000);
+  const [seconds, setSeconds] = useState(Math.min(30, maxSeconds));
+  const durationMs = seconds * 1_000;
+  const durationOk = Number.isInteger(seconds) && durationMs >= 1_000 && durationMs <= limits.maxRunMs;
+  const showLimit = allowMotion || limits.maxActions > MAX_STEPS;
+  const showDuration = limits.maxRunMs > RUN_MS;
   return (
     <div className="vf-authorization">
       <strong>本轮允许的动作</strong>
       <p>{actions.join('、')}</p>
+      {hold && <p>持续保持动作每次启动计 1 次，必须用同一目标、同一动作意图的新鲜完整画面续期；条件结束即停止本轮，不自动重跑。</p>}
+      {reuseTemplates && <p>随机时序会在授权前预抽样，共用最多 {limits.maxPatterns} 个已批准模板；同一原动作的后续执行复用池内条目，不会再次抽取。</p>}
       {calibration && <p>定位范围为 {calibration.screen.width} × {calibration.screen.height} 屏幕上的
         ({calibration.region.x}, {calibration.region.y}) 起始区域，宽 {calibration.region.width}、高 {calibration.region.height} 像素。
         请核对屏幕映射、窗口和预览落点。每次点击以届时的检测框中心为准。</p>}
       {limit < planned && <p>最长路径有 {planned} 个主要动作。当前授权只允许 {limit} 次，次数耗尽时会停止。</p>}
       <label className="vf-check">
         <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-        已核对独立目标机、前台窗口、键位{calibration && '与定位范围'}，同意条件命中时自动发送。不要将 Pico 2 接到当前操作电脑。
+        {local ? '我已核对目标窗口与动作，仅同意在该窗口处于前台时执行本轮。确认系统提示后，请在 10 秒内切回目标窗口。' :
+          <>已核对独立目标机、前台窗口、键位{calibration && '与定位范围'}，同意条件命中时自动发送。不要将 Pico 2 接到当前操作电脑。</>}
       </label>
       <div className="vf-controls">
-        {allowMotion && (
+        {showLimit && (
           <label>本轮上限 <select value={limit} onChange={(event) => {
             setLimit(Number(event.target.value));
             setConsent(false);
           }}>
-            {Array.from({ length: MAX_STEPS }, (_, i) => <option key={i} value={i + 1}>{i + 1} 次</option>)}
+            {Array.from({ length: limits.maxActions }, (_, i) => <option key={i} value={i + 1}>{i + 1} 次</option>)}
           </select></label>
         )}
-        <button type="button" className="vr-button is-primary" disabled={!consent} onClick={() => arm(limit)}>
-          确认自动执行 · 最多 {limit} 次 / {RUN_MS / 1000} 秒
+        {showDuration && (
+          <label>本轮最长 <input type="number" min={1} max={maxSeconds} step={1}
+            value={Number.isInteger(seconds) ? seconds : ''} onChange={(event) => {
+              setSeconds(event.currentTarget.valueAsNumber);
+              setConsent(false);
+            }} /> 秒</label>
+        )}
+        <button type="button" className="vr-button is-primary" disabled={!consent || !durationOk}
+          onClick={() => arm(limit, durationMs)}>
+          确认自动执行 · 最多 {limit} 次 / {durationOk ? durationMs / 1_000 : '?'} 秒
         </button>
       </div>
     </div>
@@ -374,7 +531,7 @@ function RunLog({ report, demo, composed }: { report: Report; demo: string; comp
       <summary>
         <span>{demo ? '合成演练 · ' + demo : report.mode === 'mock' ? '模拟运行' : 'Pico 2'}</span>
         <strong>{success && <Check size={14} />}{report.detail}</strong>
-        <span>已发 {report.sent} 次 · 复核 {report.verified} 次</span>
+        <span>已发 {report.sent} 次 · 复核 {report.verified} 次 · 上限 {report.limit} 次 / {report.durationMs / 1_000} 秒</span>
       </summary>
       <ol>
         {report.history.map(({ frame, detail, index }, i) => (

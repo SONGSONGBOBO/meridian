@@ -1,0 +1,30 @@
+{
+  "passed": true,
+  "when": "2027-01-02T09:14:39.270Z",
+  "launcher": true,
+  "videos": [
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.382423,
+      "frames": 14,
+      "audioBytes": 1350,
+      "transport": "native"
+    },
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.361695,
+      "frames": 13,
+      "audioBytes": 1563,
+      "transport": "native"
+    }
+  ],
+  "serial": {
+    "width": 640,
+    "height": 360,
+    "duration": 3272.536,
+    "at": 3250.9581,
+    "frames": 102
+  }
+}

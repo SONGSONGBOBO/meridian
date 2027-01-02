@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 use tokio::sync::RwLock;
@@ -70,6 +70,10 @@ pub(super) struct Source {
     pub lan: bool,
     pub count: usize,
     pub version: String,
+    // Only host edits, including removed stations. Never sync the unedited
+    // subscription cache, which may contain temporary provider credentials.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub edited_stations: BTreeSet<String>,
 }
 pub(super) fn owner(who: &ClientIdentity) -> bool {
     who.local && who.device_id.is_none()
@@ -83,6 +87,20 @@ pub(super) fn admin(who: &ClientIdentity) -> Result<()> {
 }
 impl Source {
     pub fn allowed(&self, who: &ClientIdentity) -> bool {
+        self.ordinary_access(who) || (self.enabled && self.group_proxy(who))
+    }
+    pub(super) fn group_proxy(&self, who: &ClientIdentity) -> bool {
+        crate::sync::access::permits(
+            if self.kind == "guide" {
+                "guide"
+            } else {
+                "live"
+            },
+            &self.id,
+            Some(who),
+        )
+    }
+    fn ordinary_access(&self, who: &ClientIdentity) -> bool {
         self.enabled
             && (owner(who)
                 || self.share == "all"
@@ -142,7 +160,9 @@ impl Recording {
     pub(super) fn visible(&self, book: &Book, who: &ClientIdentity) -> bool {
         owner(who)
             || (self.status == "ready"
-                && book.source(&self.source_id).is_ok_and(|s| s.allowed(who))
+                && book
+                    .source(&self.source_id)
+                    .is_ok_and(|s| s.ordinary_access(who))
                 && book.channel(&self.channel_id).is_ok_and(|c| {
                     c.lines
                         .iter()
@@ -165,7 +185,7 @@ pub(super) struct Book {
 fn norm(v: &str) -> String {
     v.to_lowercase().split_whitespace().collect()
 }
-fn station_key(e: &Entry) -> String {
+pub(super) fn station_key(e: &Entry) -> String {
     if !e.tvg_id.is_empty() {
         format!("tvg/{}", norm(&e.tvg_id))
     } else {
@@ -247,11 +267,16 @@ impl Book {
     pub fn replace_lines(&mut self, sid: &str, entries: Vec<(Entry, String)>) -> Result<()> {
         let mut old = HashMap::new();
         let mut previous = HashMap::new();
+        let mut slots = HashMap::new();
         for c in &self.channels {
-            for l in &c.lines {
+            let mixed = c.lines.iter().any(|l| l.source_id != sid);
+            for (i, l) in c.lines.iter().enumerate() {
                 if l.source_id == sid {
                     old.insert((station_key(&l.entry), l.entry.url.clone()), l.id.clone());
                     previous.insert(station_key(&l.entry), (c.id.clone(), l.entry.number));
+                    if mixed {
+                        slots.entry(c.id.clone()).or_insert_with(Vec::new).push(i);
+                    }
                 }
             }
         }
@@ -315,6 +340,17 @@ impl Book {
                 entry,
             });
         }
+        // Restoring one source must not promote another source to first
+        // choice in a merged station. Keep the other sources in local order.
+        for c in &mut self.channels {
+            if let Some(positions) = slots.get(&c.id) {
+                let first = c.lines.partition_point(|line| line.source_id != sid);
+                for (i, line) in c.lines.split_off(first).into_iter().enumerate() {
+                    let slot = positions.get(i).copied().unwrap_or(c.lines.len());
+                    c.lines.insert(slot.min(c.lines.len()), line);
+                }
+            }
+        }
         self.recount();
         Ok(())
     }
@@ -349,6 +385,7 @@ impl Book {
                     }
                 }
                 if source.direct
+                    && !source.group_proxy(who)
                     && source.kind != "xtream"
                     && source.enabled
                     && matches!(l.protocol.as_str(), "hls" | "http" | "ts" | "dash" | "flv")
@@ -401,8 +438,6 @@ async fn read_db(pool: &SqlitePool) -> Result<Book> {
 impl Store {
     pub async fn load(svc: &AppService) -> Result<Self> {
         let pool = svc.pool();
-        sqlx::query("CREATE TABLE IF NOT EXISTS live_tv (root_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, body TEXT NOT NULL)").execute(pool).await?;
-        sqlx::query("CREATE TABLE IF NOT EXISTS live_guide (root_id TEXT NOT NULL, source TEXT NOT NULL, tvg TEXT NOT NULL, programs TEXT NOT NULL, PRIMARY KEY(root_id,source,tvg))").execute(pool).await?;
         let root_id: String = sqlx::query_scalar("SELECT id FROM active_root")
             .fetch_one(pool)
             .await?;
@@ -433,8 +468,14 @@ impl Live {
         let db = self.store().await?;
         let _write = self.writer.lock().await;
         let pool = self.svc.pool();
-        let mut book = self.book().await?.as_ref().clone();
+        let before = self.book().await?;
+        let mut book = before.as_ref().clone();
         let value = edit(&mut book)?;
+        let sources_changed = !before
+            .sources
+            .iter()
+            .map(|s| (&s.id, &s.version, &s.error))
+            .eq(book.sources.iter().map(|s| (&s.id, &s.version, &s.error)));
         if book.channels.len() > MAX_CHANNELS
             || book.channels.iter().map(|c| c.lines.len()).sum::<usize>() > MAX_LINES
         {
@@ -479,6 +520,10 @@ impl Live {
         tx.commit().await?;
         self.sessions.revoke_stale(&book);
         *published = Arc::new(book);
+        drop(published);
+        if sources_changed {
+            self.svc.publish("sync-sources");
+        }
         Ok(value)
     }
 

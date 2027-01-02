@@ -1,0 +1,30 @@
+{
+  "passed": true,
+  "when": "2027-01-02T07:52:07.820Z",
+  "launcher": true,
+  "videos": [
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.36748,
+      "frames": 14,
+      "audioBytes": 1350,
+      "transport": "native"
+    },
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.372513,
+      "frames": 13,
+      "audioBytes": 1563,
+      "transport": "native"
+    }
+  ],
+  "online": {
+    "width": 1920,
+    "height": 1080,
+    "duration": 120,
+    "time": 72.27,
+    "frames": 45
+  }
+}

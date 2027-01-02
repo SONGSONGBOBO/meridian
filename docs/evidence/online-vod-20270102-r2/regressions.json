@@ -1,0 +1,224 @@
+{
+  "native": {
+    "when": "2027-01-02T09:12:54.970Z",
+    "label": "native",
+    "passed": true,
+    "observed": [
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 0.263058,
+        "frames": 11,
+        "audio": 1330,
+        "transport": "native"
+      },
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 4.220626,
+        "frames": 21,
+        "audio": 3292,
+        "transport": "native"
+      },
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 4.382713,
+        "frames": 9,
+        "audio": 2233,
+        "transport": "native"
+      },
+      {
+        "n": 4,
+        "width": 640,
+        "height": 360,
+        "time": 0.26838,
+        "frames": 11,
+        "audio": 1508,
+        "transport": "native"
+      }
+    ],
+    "persisted": 4,
+    "merged": true,
+    "refreshFailureRetained": true,
+    "expiredRetry": 1,
+    "autoNext": true,
+    "mismatchedEditionBlocked": true,
+    "partialRetry": true,
+    "checkedPage": true
+  },
+  "mse": {
+    "when": "2027-01-02T09:13:06.727Z",
+    "label": "mse",
+    "passed": true,
+    "observed": [
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 0.266991,
+        "frames": 11,
+        "audio": 1330,
+        "transport": "native"
+      },
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 4.208457,
+        "frames": 21,
+        "audio": 3292,
+        "transport": "native"
+      },
+      {
+        "n": 3,
+        "width": 640,
+        "height": 360,
+        "time": 4.37461,
+        "frames": 9,
+        "audio": 2229,
+        "transport": "native"
+      },
+      {
+        "n": 4,
+        "width": 640,
+        "height": 360,
+        "time": 0.257347,
+        "frames": 10,
+        "audio": 1508,
+        "transport": "mse"
+      }
+    ],
+    "persisted": 4,
+    "merged": true,
+    "refreshFailureRetained": true,
+    "expiredRetry": 1,
+    "autoNext": true,
+    "mismatchedEditionBlocked": true,
+    "partialRetry": true,
+    "checkedPage": true
+  },
+  "management": {
+    "passed": true,
+    "when": "2027-01-02T09:13:25.050Z",
+    "added": 2,
+    "blocked": 3,
+    "remoteUnselected": 1,
+    "noInheritedGrants": true,
+    "export": true,
+    "updated": true,
+    "disabled": true,
+    "removed": true,
+    "abortedStaleSearch": true
+  },
+  "home": {
+    "when": "2027-01-02T09:12:42.118Z",
+    "passed": true,
+    "viewports": [
+      360,
+      320,
+      390
+    ],
+    "reloadDuringPlayback": true,
+    "gaps": true,
+    "watched": true,
+    "acknowledged": true,
+    "quality": true,
+    "resume": true,
+    "restart": true,
+    "forget": true
+  },
+  "desktop": {
+    "passed": true,
+    "when": "2027-01-02T09:14:22.093Z",
+    "launcher": false,
+    "videos": [
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.372374,
+        "frames": 14,
+        "audioBytes": 1350,
+        "transport": "native"
+      },
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.371697,
+        "frames": 13,
+        "audioBytes": 1563,
+        "transport": "native"
+      }
+    ]
+  },
+  "launcher": {
+    "passed": true,
+    "when": "2027-01-02T09:14:31.256Z",
+    "launcher": true,
+    "videos": [
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.364029,
+        "frames": 13,
+        "audioBytes": 1350,
+        "transport": "native"
+      },
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.358762,
+        "frames": 13,
+        "audioBytes": 1563,
+        "transport": "native"
+      }
+    ]
+  },
+  "desktop-online": {
+    "passed": true,
+    "when": "2027-01-02T09:15:00.537Z",
+    "launcher": true,
+    "videos": [
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.36931,
+        "frames": 14,
+        "audioBytes": 1350,
+        "transport": "native"
+      },
+      {
+        "w": 640,
+        "h": 360,
+        "t": 0.364052,
+        "frames": 13,
+        "audioBytes": 1563,
+        "transport": "native"
+      }
+    ],
+    "online": {
+      "width": 1920,
+      "height": 1080,
+      "duration": 120,
+      "time": 72.2626,
+      "frames": 47
+    }
+  },
+  "public": {
+    "when": "2027-01-02T09:13:26.449Z",
+    "label": "public",
+    "passed": true,
+    "observed": [
+      {
+        "width": 960,
+        "height": 540,
+        "duration": 5.055,
+        "frames": 150,
+        "audio": 161792
+      }
+    ]
+  }
+}

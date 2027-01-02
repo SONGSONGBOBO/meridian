@@ -1,0 +1,439 @@
+/* Original-site reading controls use the shelf palette and stay within the dialog. */
+.origin-reader {
+  container-type: inline-size;
+  min-width: 0;
+}
+.site-result-import {
+  margin-block: 10px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--accent);
+  background: var(--muted);
+  border-radius: 0 8px 8px 0;
+}
+.site-result-import .source-note,
+.origin-note,
+.origin-saves p,
+.origin-download-list > p,
+.book-local-search span {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.site-result-import .source-note {
+  margin-top: 5px;
+}
+.origin-note {
+  display: block;
+  margin: 8px 0 4px;
+}
+.origin-actions,
+.book-local-search,
+.origin-progress,
+.site-current-name,
+.origin-tabs,
+.origin-controls,
+.chapter-jump,
+.origin-saves h4,
+.origin-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.origin-actions,
+.book-local-search,
+.origin-progress {
+  flex-wrap: wrap;
+}
+.origin-actions a,
+.origin-actions button:not([class]),
+.origin-find > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 13px;
+  min-height: 34px;
+  white-space: nowrap;
+}
+.origin-reader button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.book-local-search {
+  margin: 12px 0 18px;
+}
+.origin-tabs {
+  border-bottom: 1px solid var(--border);
+  gap: 18px;
+}
+.origin-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 0 10px;
+  min-height: 42px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.origin-tabs button[aria-pressed='true'] {
+  border-color: currentColor;
+  color: var(--accent);
+}
+.origin-tabs span {
+  margin-left: auto;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.origin-controls {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-block: 12px 8px;
+}
+.origin-controls .mini-select {
+  flex: 1;
+  min-height: 36px;
+  min-width: 112px;
+  max-width: none;
+}
+.chapter-jump {
+  margin-left: auto;
+  gap: 6px;
+}
+.chapter-jump input {
+  width: 110px;
+  height: 36px;
+  font-variant-numeric: tabular-nums;
+}
+.chapter-jump button {
+  min-height: 36px;
+}
+.origin-find {
+  position: relative;
+  margin-block: 9px;
+}
+.origin-find svg {
+  position: absolute;
+  left: 10px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+.origin-find input {
+  padding-left: 32px;
+  min-width: 0;
+  flex: 1;
+}
+.origin-find button {
+  padding-inline: 4px;
+}
+.origin-reader .origin-list button {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.origin-reader .origin-note a,
+.origin-reader .origin-note button {
+  display: inline-flex;
+  margin-right: 0.75em;
+  min-height: 34px;
+  align-items: center;
+}
+.origin-reader .origin-list {
+  max-height: clamp(150px, 32dvh, 330px);
+  padding-right: 6px;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.origin-reader .origin-list :is(a, button) {
+  padding: 8px 6px;
+  gap: 10px;
+  line-height: 1.5;
+}
+.origin-reader .origin-list :is(a, button) svg {
+  color: var(--muted-foreground);
+}
+.origin-reader .origin-list .is-current {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.origin-pager {
+  margin: 10px 0 6px;
+}
+.site-current {
+  border-radius: 7px;
+  padding: 10px 12px 6px;
+  background: var(--accent-soft);
+  margin-top: 12px;
+}
+.site-current-name small,
+.access-badge {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.site-current-name strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.site-current .origin-actions {
+  gap: 12px;
+}
+.origin-saves h4 {
+  font-weight: 600;
+  font-size: 15px;
+  margin-top: 18px;
+}
+.origin-saves h4 svg {
+  color: var(--accent);
+}
+.origin-saves p {
+  margin: 6px 0 10px;
+}
+.origin-saves label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.origin-progress {
+  margin-top: 10px;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.origin-progress[role='alert'] {
+  color: var(--danger);
+}
+.origin-download-list {
+  margin-block: 16px;
+}
+.origin-download-list h3 {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.origin-download-list > p {
+  max-width: 68ch;
+  margin-bottom: 14px;
+}
+@container (max-width:410px) {
+  .origin-tabs {
+    gap: 12px;
+    font-size: 14px;
+  }
+  .origin-tabs button {
+    gap: 4px;
+  }
+  .origin-controls .mini-select {
+    max-width: 100%;
+    width: auto;
+    padding: 3px;
+    font-size: 12px;
+  }
+  .chapter-jump input {
+    width: 90px;
+    font-size: 13px;
+  }
+  .chapter-jump button {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  .site-current .origin-actions {
+    gap: 9px;
+  }
+  .origin-reader .origin-list :is(a, button) {
+    min-height: 43px;
+    padding: 8px 1px;
+  }
+  .origin-saves .origin-actions {
+    gap: 6px;
+  }
+}
+@container (max-width:292px) {
+  .origin-tabs svg {
+    display: none;
+  }
+  .chapter-jump input {
+    width: 80px;
+  }
+}
+@media (max-width: 560px) {
+  .book-local-search {
+    align-items: flex-start;
+  }
+  .book-local-search span {
+    flex: 1;
+    font-size: 12px;
+    min-width: 150px;
+  }
+  .site-result-import {
+    padding: 10px;
+  }
+  .site-result-import .origin-actions {
+    gap: 4px 8px;
+  }
+  .transfer-head > div:last-child {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
+.origin-reader .origin-list .is-target {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  padding-left: 10px;
+}
+
+.book-original {
+  padding: 0 0 14px;
+  outline: none;
+}
+.book-original h4 small {
+  font-weight: 400;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.book-original small,
+.original-transfer footer {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.book-original .origin-actions small {
+  flex: 1;
+  min-width: 10em;
+}
+.book-original .original-warning {
+  color: var(--danger);
+  margin-block: 9px;
+}
+.origin-other {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.origin-other summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.original-options {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--muted);
+  border-radius: 9px;
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+.original-options button {
+  flex: 1 1 auto;
+  min-height: 34px;
+  font-size: 13px;
+  border-radius: 6px;
+  padding: 5px 8px;
+  cursor: pointer;
+}
+.original-options button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.original-options button[aria-pressed='true'] {
+  background: var(--background);
+  color: var(--accent);
+  box-shadow: 0 1px 4px #0001;
+  font-weight: 600;
+}
+.original-range,
+.origin-copy-result,
+.origin-copy-result > span,
+.origin-copy-result a,
+.original-transfer header,
+.original-transfer footer,
+.original-transfer footer p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.original-range {
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.original-range input {
+  min-width: 0;
+  width: 6em;
+  max-width: 30%;
+  height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+}
+.origin-copy-result {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--background));
+  border-radius: 8px;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.origin-copy-result > span svg,
+.origin-copy-result a {
+  color: var(--accent);
+}
+.origin-copy-result a {
+  min-height: 36px;
+  gap: 4px;
+}
+.original-transfer {
+  padding: 20px;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.original-transfer header {
+  justify-content: space-between;
+}
+.original-transfer header h2 {
+  flex: 1;
+  min-width: 0;
+}
+.original-transfer footer p {
+  flex-basis: 100%;
+}
+.original-transfer progress,
+.book-native-panel progress {
+  height: 6px;
+  accent-color: var(--accent);
+  min-width: 52px;
+  flex: 1;
+}
+.book-native-panel footer span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 560px) {
+  .original-options button {
+    padding: 5px 4px;
+    min-height: 39px;
+  }
+  .book-original .origin-actions small {
+    flex-basis: 100%;
+  }
+  .book-original label {
+    line-height: 1.55;
+  }
+  .book-original .origin-actions button {
+    min-height: 40px;
+  }
+}

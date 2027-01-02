@@ -256,17 +256,17 @@ python tools/vision/benchmark_session.py --server $server --run $run --ep direct
 
 切换到「流程编排」可按画面或技能状态分支，安排多次响应。用「演练当前流程」先检查合成路径，再用实际模型和本机视频进行模拟。详见[流程编辑与双技能示例](VISION_ACTIONS.md#流程编排)。
 
-「通用应用 · 目标响应」选择鼠标动作后默认点击当前指针。选择「识别框中心」时，可以在左右两图拖框标定采集有效区与目标窗口，检查十字标记和像素落点。需要固件支持 `pointClick`。固件不支持时不会改点当前指针。详见[鼠标坐标标定](VISION_ACTIONS.md#鼠标坐标标定)和[设备协议扩展](VISION_ACTIONS.md#定位点击与设备状态扩展)。
+「通用应用 · 目标响应」选择鼠标动作后默认点击当前指针。Windows 单电脑用「本机 Pico → 键鼠映射与时序」选择「识别框中心」，按当前采集窗口自动定位，开始时指针应在目标客户区。独立目标机连接 Web Serial 时，可以在左右两图拖框标定采集有效区与目标窗口，检查十字标记和像素落点。需要固件支持 `pointClick`。固件不支持时不会改点当前指针。详见[鼠标坐标标定](VISION_ACTIONS.md#鼠标坐标标定)和[设备协议扩展](VISION_ACTIONS.md#定位点击与设备状态扩展)。
 
-对授权窗口连接 Pico 2 后，单独确认本轮能发送的动作与上限。默认最多 1 次，多动作流程或开启 DNF 移动、转身后最多 5 次，整个流程最多 30 秒。请核对目标电脑、前台窗口、键位和技能槽。停止、超时、完成或退出后都需要重新授权。见[配置、复核与实机边界](VISION_ACTIONS.md#6-自动化工厂)。
+网页授权窗口连接 Pico 2 后，仍按基础动作和旧版 V2 上限单独确认，不提供 V3 保持状态。Windows 本机只有固件标识、`heldState` 和全部上限完整握手后才可按 V3 配置：旧版 V2 固定最长 30 秒、最多 5 次；V3 最多 64 次、1–120 秒（默认 30 秒），持续状态另有 450 毫秒续期和连续 30 秒上限。请核对目标电脑、前台窗口、键位和技能槽；停止、超时、完成或退出后都需要重新授权，不永久有效。见[配置、复核与实机边界](VISION_ACTIONS.md#6-自动化工厂)。
 
 本轮结束后展开「运行记录与回归」，可逐帧查看证据、从设备回执定位触发帧，或用当前流程批量重算。默认只在页面内存中记录结构化信息。需要更换模型重识别或把原帧加入待审时，请在运行前勾选「本轮暂存同帧图片」。跨刷新保留需要手动保存，本机归档可能含原图。详见[回放、回归与数据保留](VISION_ACTIONS.md#运行记录与回归)。
 
 ## 识别与联动页的 Pico 2 软件协议与逐次确认
 
-仓库只实现上位机协议、浏览器 Web Serial 通道和模拟通道，**不含 Pico 2 固件或验证/绕过逻辑**；真实键鼠输出由符合协议的独立设备固件执行，主机不直接注入 HID。动作规则和协议细节见 `docs/VISION_ACTIONS.md`；在未验证真实固件前，请只使用模拟通道。
+此页的 Web Serial 要求独立目标机，维持基础动作和旧版 V2 上限，不提供 V3 保持。Windows 单电脑使用「自动化工厂 → 本机 Pico」，需要版本匹配的 [Pico 2 W Rust 固件](../tools/vision/pico/README.md)和原生窗口授权。旧版 V2 按 5 次、30 秒、单次按住或整组键序 3 秒执行；核验完整的 V3 才可使用 `heldState`、64 次、默认 30 秒且最长 120 秒的任务，普通定时按住最长 30 秒。V2、旧固件或核验不完整的设备不能启用 V3。两个入口的设备授权不共享。本机可在「键鼠实测」打开测试专窗，或明确选择前台进程窗口，核对按下、释放和急停。「键鼠映射与时序」配置 95 个键位、最多 6 键组合、分段按住、键鼠联动、双击、滚轮、移动和左键拖动；条件保持采用完整集合 `state(keys,button)`，空集合全部松开。配置按项目与适配器保存在本机。主机不直接注入 HID，验证、登录和安全挑战仍交给人工。
 
-上位机协议（`actions/protocol.ts`、`session.ts`，兼容入口 `serial.ts`）采用 115200 波特、协议版本 1、二进制帧：
+网页上位机协议（`actions/protocol.ts`、`session.ts`，兼容入口 `serial.ts`）采用 115200 波特、协议版本 1、二进制帧：
 
 ```text
 magic "MRV1" (4 B) | version (1 B) | type (1 B) | seq (uint16 BE) | len (uint16 BE) | JSON payload | CRC32 (uint32 BE)
@@ -274,9 +274,9 @@ magic "MRV1" (4 B) | version (1 B) | type (1 B) | seq (uint16 BE) | len (uint16 
 
 CRC32 覆盖 version 到 payload 末尾（不含 magic 与 CRC）；payload 是 UTF-8 JSON，最大 1024 字节，主机应容忍串口分片并重新同步到 `MRV1`。帧类型为 `hello=0x01`、`welcome=0x02`、`action=0x10`、`ack=0x11`、`nack=0x12`。握手由主机发 `hello`（`seq=0`，包含 `protocol/session/nonce/capabilities`），设备回 `welcome`（回显 `session/nonce` 并给出 `device/firmware/capabilities`）；握手和动作 ACK 分别有 1500 ms、1200 ms 超时。
 
-允许的动作只有 `keyTap`（`KeyW/A/S/D/Q/E/R/F/1..6/Space` 之一）与当前指针位置的 `mouseClick`（`left/right/middle`），按住时间 `holdMs` 为 30–200 ms；不支持任意键、鼠标移动、宏或超过 200 ms 的长按。`action` 载荷携带递增 `seq`（1–65535）、32 位十六进制一次性 `token`、`issuedAt`/`notAfter`（毫秒，有效期上限 2000 ms，主机默认 1000 ms）和 `action`；`ack`/`nack` 必须回显 `session/seq/token`，NACK 带受限 `reason`。序号错误、重放令牌、过期、非白名单或未声明能力会被拒绝。
+Web Serial 的基础动作包含 `keyTap`（字母、主键区数字、方向键、F1–F12 和空格）与当前指针位置的 `mouseClick`（`left/right/middle`），按住时间 `holdMs` 为 30–200 ms。设备只支持其声明的能力，旧固件可能拒绝新增键位。Windows 本机沿用 MRV1 外层，但另有 `ARM/ARMED/KEEPALIVE/STOP/NUDGE/MOVED/KEEP_STATE` 扩展，动作模板、次数、时长与保持续期见[本机协议与上限](../tools/vision/pico/README.md#本机协议与上限)和[授权、续期与复核](../tools/vision/pico/README.md#授权续期与复核)。网页路径的 `action` 载荷携带递增 `seq`（1–65535）、32 位十六进制一次性 `token`、`issuedAt`/`notAfter`（毫秒，有效期上限 2000 ms，主机默认 1000 ms）和 `action`；`ack`/`nack` 必须回显 `session/seq/token`，NACK 带受限 `reason`。序号错误、重放令牌、过期、非白名单或未声明能力会被拒绝。
 
-载荷与字段示例（依次为 `hello`、`welcome`、`action`、`ack`、`nack`；`session` 为 1–64 个受限 ASCII 字符，`token`/`nonce` 为 32 位小写十六进制，`issuedAt`/`notAfter` 为毫秒时间戳）：
+以下只展示网页基础协议的载荷与字段示例（依次为 `hello`、`welcome`、`action`、`ack`、`nack`；`session` 为 1–64 个受限 ASCII 字符，`token`/`nonce` 为 32 位小写十六进制，`issuedAt`/`notAfter` 为毫秒时间戳）：
 
 ```json
 {"protocol":1,"session":"a1b2c3d4e5f60708","nonce":"0123456789abcdef0123456789abcdef","capabilities":["keyTap","mouseClick"]}
@@ -286,7 +286,7 @@ CRC32 覆盖 version 到 payload 末尾（不含 magic 与 CRC）；payload 是 
 {"protocol":1,"session":"a1b2c3d4e5f60708","seq":1,"token":"00112233445566778899aabbccddeeff","ok":false,"reason":"expired"}
 ```
 
-发送前还必须同时满足：页面可见、处于用户明确开始的 `live` 捕获、观测自采帧开始未超过 2 秒、未暂停/急停、`blocked=false`、Pico 2 已完成握手，且该次动作刚被用户单次确认；确认在 6 秒后过期，建议或观测变化后必须重新确认。页面隐藏、切换识别源/模型、停止、卸载、ACK 超时、NACK 或断开都会立即解除武装；不会后台发送、排队或自动重试。验证/登录/挑战状态永远禁止发送。
+Web Serial 发送前还必须同时满足：页面可见、处于用户明确开始的 `live` 捕获、观测自采帧开始未超过 2 秒、未暂停/急停、`blocked=false`、Pico 2 已完成握手，且该次动作刚被用户单次确认；确认在 6 秒后过期，建议或观测变化后必须重新确认。页面隐藏、切换识别源/模型、停止、卸载、ACK 超时、NACK 或断开都会立即解除武装；不会后台发送、排队或自动重试。验证/登录/挑战状态永远禁止发送。Windows 本机按自己的完整握手、任务期限和双租约执行，不套用这组网页确认时限。
 
 只把 Pico 2 接到你已获授权的独立目标电脑；不要在正在操作本页面的同一台电脑上确认发送，以免键鼠动作误触当前窗口。
 
@@ -303,7 +303,7 @@ Jev 默认关闭，未配置 `MERIDIAN_OPENCODE_API_KEY` 或 `OPENCODE_API_KEY` 
 - **`pretrained` 不可用**：未配置有效本地 `.pt`；可改选 `scratch`，或把可信权重放到本机并设置绝对路径 `MERIDIAN_VISION_WEIGHTS`。不存在“自动下载权重”。
 - **待审框不参与训练**：只有人工确认的样本进入导出与训练；辅助标注和预测结果都必须复核。
 - **Jev 不可用**：检查密钥和限频；不要在未读预览或验证/挑战状态点击发送。
-- **Web Serial 不可用**：当前普通浏览器不支持串口；仍可使用模拟协议，或使用用户显式授权串口的 Chromium 环境。仓库不保证真实 Pico 固件或 HID 输出。
+- **Web Serial 不可用或不接受 V3 固件**：当前普通浏览器不支持串口；仍可使用网页基础模拟，或使用用户显式授权串口的 Chromium 环境。Web Serial 与网页模拟维持原来基础动作和 V2 上限，不提供 V3 `heldState`。Windows 本机的 V3、预编排测试和恢复需要版本匹配的固件与原生程序，并先按[协议与操作说明](../tools/vision/pico/README.md)在隔离板完成握手、续期、丢帧、失焦、断线和释放验收；模拟、协议单测或回执不能替代实机验收。
 
 ## 上游资料与许可
 

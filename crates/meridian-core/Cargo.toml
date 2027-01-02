@@ -6,7 +6,8 @@ license.workspace = true
 description = "Meridian domain core: files, media metadata, queues, downloads and persistence."
 
 [features]
-default = ["downloads", "library", "clipboard", "books", "videos"]
+default = ["downloads", "library", "clipboard", "books", "videos", "music"]
+music = ["dep:lofty", "dep:image", "dep:notify"]
 downloads = ["dep:psl", "dep:reqwest", "dep:zip"]
 library = ["dep:reqwest", "dep:notify"]
 clipboard = []
@@ -19,6 +20,8 @@ everything = []
 cc = "1"
 
 [dependencies]
+lofty = { version = "0.26", default-features = false, optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 meridian-book-source = { path = "../meridian-book-source", optional = true }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,5 +1,5 @@
 use crate::error::{ApiQuery, ApiResult, ApiScope};
-use crate::http::AppState;
+use crate::http::{AppState, FileState};
 use axum::extract::State;
 use axum::Json;
 use meridian_core::models::*;
@@ -50,7 +50,7 @@ pub(crate) async fn list_videos(
 }
 
 pub(crate) async fn list_folder(
-    State(state): State<AppState>,
+    FileState(state): FileState,
     ApiScope(scope): ApiScope,
     ApiQuery(query): ApiQuery<FolderQuery>,
 ) -> ApiResult<FileListing> {

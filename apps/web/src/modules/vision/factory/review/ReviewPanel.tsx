@@ -10,6 +10,7 @@ import { collectRecorded } from './sample.ts';
 import { TracePlayer } from './TracePlayer';
 import type { Recording } from './journal.ts';
 import type { RunHistory } from './useRunHistory';
+import { RUN_MS } from '../run.ts';
 import './review.css';
 
 interface Props {
@@ -29,7 +30,8 @@ const sourceName = { video: '视频', display: '共享', demo: '合成演练' };
 function label(item: Recording) {
   return new Date(item.created).toLocaleString('zh-CN', { hour12: false }) + ' · ' +
     sourceName[item.source] + (item.source === 'demo' ? '' : item.mode === 'mock' ? '模拟' : '设备') +
-    ' · ' + (item.outcome === 'complete' ? '完成' : '停止') + ' · ' + item.frames.length + ' 帧';
+    ' · ' + (item.outcome === 'complete' ? '完成' : '停止') + ' · ' + item.frames.length + ' 帧' +
+    ' · 上限 ' + item.limit + ' 次 / ' + ((item.durationMs ?? RUN_MS) / 1_000) + ' 秒';
 }
 
 type Job = 'batch' | 'current' | 'original' | 'model' | 'sample';

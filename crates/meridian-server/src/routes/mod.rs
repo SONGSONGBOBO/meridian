@@ -15,8 +15,14 @@ pub(crate) mod library;
 pub(crate) mod live;
 #[cfg(feature = "videos")]
 pub(crate) mod media;
+#[cfg(feature = "music")]
+pub(crate) mod music;
 #[cfg(feature = "downloads")]
 pub(crate) mod parse;
 #[cfg(any(feature = "library", feature = "videos"))]
 pub(crate) mod sources;
+#[cfg(any(feature = "music", feature = "videos"))]
+mod sync_public;
 pub(crate) mod system;
+#[cfg(feature = "videos")]
+pub(crate) mod vod;

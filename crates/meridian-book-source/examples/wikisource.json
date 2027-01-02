@@ -5,6 +5,12 @@
   "bookSourceType": 0,
   "searchUrl": "/w/api.php?action=query&format=json&list=search&srnamespace=0&srsearch=intitle%3A{{key}}&srlimit=20&sroffset={{(page-1)*20}}&srprop=",
   "concurrentRate": "1/800",
+  "exploreUrl": "经典选读::/wiki/Wikisource:首页",
+  "ruleExplore": {
+    "bookList": "@css:.main_page p a[title='紅樓夢'], .main_page p a[title='三國演義'], .main_page p a[title='西遊記'], .main_page p a[title='水滸傳'], .main_page p a[title='儒林外史'], .main_page p a[title='封神演義']",
+    "name": "text",
+    "bookUrl": "href"
+  },
   "ruleSearch": {
     "bookList": "$.query.search[*]",
     "name": "$.title",
@@ -16,11 +22,81 @@
     "intro": "@css:#headerContainer@text"
   },
   "ruleToc": {
-    "chapterList": "@css:#mw-content-text .mw-parser-output li > a[title*='/第']",
+    "chapterList": "@css:#mw-content-text .mw-parser-output li > a:is([title*='/第'],[title*='/0'],[title*='/1'],[title*='/2'],[title*='/3'],[title*='/4'],[title*='/5'],[title*='/6'],[title*='/7'],[title*='/8'],[title*='/9'])",
     "chapterName": "text",
+    "locked": "href##^[^?]+$",
     "chapterUrl": "href"
   },
   "ruleContent": {
     "content": "@css:#mw-content-text .mw-parser-output > p, #mw-content-text .mw-parser-output > .poem@text"
+  },
+  "meridian": {
+    "channels": [
+      {
+        "title": "经典选读",
+        "url": "/wiki/Wikisource:首页",
+        "kind": "pick"
+      },
+      {
+        "title": "神魔小说",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"神魔小說\") + .wst-div-col.columns, .mw-heading2:has-text(\"神魔小說\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "历史演义",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"歷史演義\") + .wst-div-col.columns, .mw-heading2:has-text(\"歷史演義\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "公案小说",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"公案小說\") + .wst-div-col.columns, .mw-heading2:has-text(\"公案小說\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "世情小说",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"世情小說\") + .wst-div-col.columns, .mw-heading2:has-text(\"世情小說\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "讽刺小说",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"諷刺小說\") + .wst-div-col.columns, .mw-heading2:has-text(\"諷刺小說\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      },
+      {
+        "title": "谴责小说",
+        "url": "/wiki/Portal:%E5%B0%8F%E8%AF%B4",
+        "kind": "category",
+        "rule": {
+          "bookList": "@css::is(.mw-heading2:has-text(\"譴責小說\") + .wst-div-col.columns, .mw-heading2:has-text(\"譴責小說\") + link + .wst-div-col.columns) > ul li > a[href^='/wiki/'][title]:not([href*=':']):not([href*='?']):not([href*='#']):not(.new)",
+          "name": "title",
+          "bookUrl": "href"
+        }
+      }
+    ]
   }
 }

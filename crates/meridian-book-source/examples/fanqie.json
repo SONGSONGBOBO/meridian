@@ -1,0 +1,84 @@
+{
+  "bookSourceName": "番茄小说",
+  "bookSourceGroup": "原站阅读",
+  "bookSourceUrl": "https://fanqienovel.com",
+  "bookSourceType": 0,
+  "bookUrlPattern": "^https://fanqienovel\\.com/page/[0-9]+/?(?:\\?.*)?$",
+  "concurrentRate": "1/1200",
+  "loginUrl": "/",
+  "ruleBookInfo": {
+    "name": ".info-name h1@text",
+    "author": ".author-name-text@text",
+    "intro": ".page-abstract-content@text",
+    "lastChapter": ".info-last-title@text##^最近更新："
+  },
+  "ruleToc": {
+    "chapterList": ".page-directory-content .chapter-item",
+    "chapterName": "a@text",
+    "chapterUrl": "a@href",
+    "locked": ".chapter-item-lock@class"
+  },
+  "ruleExplore": {
+    "name": "h3.title@text",
+    "author": ".author@text",
+    "bookUrl": "href"
+  },
+  "meridian": {
+    "mode": "site",
+    "searchPage": "/",
+    "channels": [
+      {
+        "title": "男频精选",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": ".muye-bottom-choiceness-main.male a.muye-bottom-choiceness-item"
+        }
+      },
+      {
+        "title": "女频精选",
+        "url": "/",
+        "kind": "pick",
+        "rule": {
+          "bookList": ".muye-bottom-choiceness-main.female a.muye-bottom-choiceness-item"
+        }
+      },
+      {
+        "title": "编辑推荐",
+        "url": "/",
+        "publicList": "editorList",
+        "kind": "pick"
+      },
+      {
+        "title": "本周推荐",
+        "url": "/",
+        "publicList": "weekList",
+        "kind": "rank"
+      },
+      {
+        "title": "最近更新",
+        "url": "/",
+        "kind": "update",
+        "publicList": "updateList"
+      },
+      {
+        "title": "男频排行榜",
+        "url": "/rank/1",
+        "kind": "rank",
+        "web": true
+      },
+      {
+        "title": "女频排行榜",
+        "url": "/rank/0",
+        "kind": "rank",
+        "web": true
+      },
+      {
+        "title": "番茄书库",
+        "url": "/library",
+        "kind": "category",
+        "web": true
+      }
+    ]
+  }
+}

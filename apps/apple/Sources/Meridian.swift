@@ -64,6 +64,7 @@ struct RootView: View {
                 }
             } else if let connection = session.active {
                 Workspace(session: session, connection: connection)
+                    .modifier(PersonalLifecycle(sync: connection.personal))
                     .id(connection.id)
                     .onChange(of: phase) { _, next in
                         if next == .active { Task { await session.revalidate(connection) } }
@@ -130,6 +131,14 @@ struct Workspace: View {
     }
 
     var body: some View {
+        content
+            .onAppear { shelf.attach(connection.personal) }
+            .onChange(of: connection.personal.active?.bindingId) { _, binding in
+                if binding == nil { shelf.resetMatches() }
+            }
+    }
+
+    private var content: some View {
         Group {
             #if os(macOS)
             split
@@ -224,6 +233,18 @@ struct Workspace: View {
 }
 
 struct HostView: View {
+    let session: Session
+    let connection: Connection
+
+    var body: some View {
+        HostSettings(session: session, connection: connection)
+            .safeAreaInset(edge: .top) {
+                SyncEntry(connection: connection).disabled(session.busy).padding(.vertical, 8)
+            }
+    }
+}
+
+private struct HostSettings: View {
     let session: Session
     let connection: Connection
     @State private var confirming = false

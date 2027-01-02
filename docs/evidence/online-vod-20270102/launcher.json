@@ -1,0 +1,23 @@
+{
+  "passed": true,
+  "when": "2027-01-02T07:51:23.123Z",
+  "launcher": true,
+  "videos": [
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.376812,
+      "frames": 14,
+      "audioBytes": 1350,
+      "transport": "native"
+    },
+    {
+      "w": 640,
+      "h": 360,
+      "t": 0.367447,
+      "frames": 13,
+      "audioBytes": 1563,
+      "transport": "native"
+    }
+  ]
+}

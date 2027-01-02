@@ -1,4 +1,5 @@
-import { validateSafeGameAction } from '../actions/protocol.ts';
+import { actionSignature, validateSafeGameAction } from '../actions/protocol.ts';
+import { v2Limits, type DeviceLimits } from '../pico/capabilities.ts';
 import { isSafetyClassName } from '../safety.ts';
 import { genericBody } from '../identity/matching.ts';
 import { dnf } from './dnf.ts';
@@ -37,6 +38,7 @@ export function validOptions(options: Settings): boolean {
     Number.isInteger(stableFrames) && stableFrames >= 2 && stableFrames <= 5 &&
     Number.isInteger(reach) && reach >= 5 && reach <= 50 &&
     Number.isInteger(lane) && lane >= 1 && lane <= 15 &&
+    (options.arrowKeys === undefined || typeof options.arrowKeys === 'boolean') &&
     typeof move === 'boolean' && (turn === undefined || typeof turn === 'boolean') &&
     !!validateSafeGameAction(action) && validSlot(slot) &&
     (skills === undefined || (Array.isArray(skills) && skills.length > 0 &&
@@ -67,6 +69,7 @@ export function readSettings(
       return {
         bindings, confidence, stableFrames, reach, lane, move: adapter === dnf && move,
         turn: adapter === dnf && !legacy && saved.turn === true,
+        ...(adapter === dnf && saved.arrowKeys ? { arrowKeys: true } : {}),
         ...(!legacy && adapter === dnf && saved.skills ? { skills: saved.skills.map(copySkill) } : {}),
         slot: slot && { x: slot.x, y: slot.y }, action: validateSafeGameAction(saved.action)!,
       };
@@ -80,6 +83,8 @@ type Compiled = { program: Program; error: '' } | { program: null; error: string
 export function compile(
   adapter: Adapter, options: Settings, classes: readonly string[], flow?: Flow,
   mapping?: Calibration | null,
+  nativeTargets?: ReadonlySet<string>,
+  limits: DeviceLimits = v2Limits,
 ): Compiled {
   const fail = (error: string): Compiled => ({ program: null, error });
   if (!validOptions(options)) return fail('设置超出允许范围，请恢复默认值');
@@ -112,7 +117,7 @@ export function compile(
     skills: adapter === dnf ? skillList(options).map(copySkill) : undefined,
   };
   const labels = [...classes];
-  const plan = flow === undefined ? undefined : compileFlow(flow, adapter, snapshot, labels);
+  const plan = flow === undefined ? undefined : compileFlow(flow, adapter, snapshot, labels, limits);
   if (typeof plan === 'string') return fail(plan);
   const actions = plan?.actions ?? adapter.actions(snapshot).map((action) => ({ ...action }));
   const usesMouse = adapter === target && actions.some((a) => a.kind === 'mouseClick');
@@ -123,7 +128,8 @@ export function compile(
     if (plan && !node) return stop('流程位置无效');
     const base = adapter.decide(view, snapshot, node?.kind === 'cast' ? node.key : undefined);
     const decision = node ? decideNode(node, view, base) : base;
-    if (calibration && decision.kind === 'action' && decision.step.action.kind === 'mouseClick') {
+    if (calibration && decision.kind === 'action' && decision.step.action.kind === 'mouseClick' &&
+        (!nativeTargets || nativeTargets.has(actionSignature(decision.step.action)))) {
       const aim = aimAt(calibration, decision.step.anchors[0]);
       if (!aim) return stop('目标框超出标定区域，禁止点击');
       decision.step.aim = aim;
@@ -135,6 +141,7 @@ export function compile(
     program: {
       classes: labels, adapterId: adapter.id, settings: structuredClone(snapshot),
       stableFrames: snapshot.stableFrames, actions, openStream, plan, calibration,
+      limits: { ...limits },
       inspect: (observation, index) => openStream()(observation, index),
     },
     error: '',

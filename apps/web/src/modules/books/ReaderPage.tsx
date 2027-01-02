@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Bookmark,
   BookmarkCheck,
   ChevronLeft,
@@ -18,17 +19,51 @@ import { ErrorState } from '../../components/ui/error-state';
 import { errorMessage } from '../../lib/api';
 import type { SystemInfo } from '../../lib/types';
 import { books, type Book, type Chapter, type Mark } from './api';
+import type { PrintSheet } from './siteEdition';
 import { localProgress, percent, readStorage, scrollFraction, writeStorage } from './reading';
 import { ReaderPanels, defaults, themes, type Panel, type Settings } from './ReaderPanels';
 import { useProgress } from './useProgress';
+import { usePersonal } from '../groups/personal/usePersonal';
+import { readingView, personalMarks, editMark } from '../groups/personal/books';
+import { prefKey } from '../groups/personal/protocol';
+import type { Replica } from '../groups/personal/replica';
+import { isDevice, deviceStore } from './deviceStore';
+import { SaveBookDialog, localShelf } from './DeviceLibrary';
+import { exportLocalBook } from './deviceTransfer';
 import './reader.css';
 
 const PdfPage = lazy(() => import('./PdfPage'));
+function Paper({ sheet, index }: { sheet: PrintSheet; index: number }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    const u = URL.createObjectURL(sheet.data);
+    setSrc(u);
+    return () => URL.revokeObjectURL(u);
+  }, [sheet]);
+  return (
+    <img
+      className="edition-paper"
+      alt={'正文第 ' + (index + 1) + ' 页'}
+      width={sheet.width}
+      height={sheet.height}
+      style={{ aspectRatio: sheet.width + '/' + sheet.height }}
+      loading="lazy"
+      decoding="async"
+      src={src || undefined}
+    />
+  );
+}
 const Text = memo(function Text({ chapter }: { chapter: Chapter }) {
   return (
     <article>
       <h1>{chapter.title}</h1>
-      {chapter.text.split('\n', 385).length > 384 ? (
+      {chapter.sheets?.length ? (
+        <div className="edition-paper-roll" aria-label="图文正文">
+          {chapter.sheets.map((sheet, index) => (
+            <Paper sheet={sheet} index={index} key={chapter.section + '-' + index} />
+          ))}
+        </div>
+      ) : chapter.text.split('\n', 385).length > 384 ? (
         <div className="whitespace-pre-wrap">{chapter.text}</div>
       ) : (
         chapter.text
@@ -105,17 +140,30 @@ function ReaderProgress({
   );
 }
 
-export default function ReaderPage({ system }: { system: SystemInfo }) {
+const EditionDialog = lazy(() => import('./EditionDialog'));
+export default function ReaderPage({ system, offline = false }: { system?: SystemInfo; offline?: boolean }) {
   const { id = '' } = useParams();
   const { state } = useLocation();
-  const back = '/books' + (state?.shelf ?? '');
-  const writable = system.permissions?.write ?? true;
+  const device = isDevice(id);
+  const sync = usePersonal();
+  const personal = device || offline ? undefined : sync.data;
+  const back = offline ? '/' : '/books' + (state?.shelf ?? (device ? localShelf : ''));
+  const writable = device || (system?.permissions?.write ?? true);
   const info = useQuery({
     queryKey: ['book-detail', id],
+    enabled: !offline || device,
     queryFn: ({ signal }) => books.get(id, signal),
     gcTime: 0,
     staleTime: Infinity,
   });
+  if (offline && !device) return <Link to="/">返回本机书架</Link>;
+  if (!device && sync.waiting) return (
+    <main className="space-y-3 p-5 text-sm">
+      <Link to={back} replace>返回书架</Link>
+      <p role="status">{sync.message || '正在核对个人同步身份…'}</p>
+      <Link className="text-accent" to="/groups/sync?view=personal">查看个人同步</Link>
+    </main>
+  );
   if (!info.data)
     return (
       <main className="p-5">
@@ -131,49 +179,87 @@ export default function ReaderPage({ system }: { system: SystemInfo }) {
         )}
       </main>
     );
+  const initial = personal ? readingView(info.data, personal) : writable ? info.data : localProgress(info.data);
   return (
     <Reader
-      key={id}
-      book={writable ? info.data : localProgress(info.data)}
+      key={id + (personal ? sync.me?.bindingId : '')}
+      personal={personal}
+      book={
+        Number.isInteger(state?.chapter) && state.chapter >= 0 && state.chapter < info.data.sections
+          ? { ...initial, section: state.chapter, fraction: 0 }
+          : initial
+      }
       back={back}
       writable={writable}
-      deletable={writable && (system.permissions?.delete ?? true)}
+      deletable={!!personal || device || (writable && (system?.permissions?.delete ?? true))}
     />
   );
 }
 
 interface Props {
+  personal?: Replica;
   book: Book;
   back: string;
   writable: boolean;
   deletable: boolean;
 }
-function Reader({ book, back, writable, deletable }: Props) {
+function Reader({ book, back, writable, deletable, personal }: Props) {
   const { id } = book;
   const pdf = book.format === 'pdf';
+  const isEdition = isDevice(id) && 'edition' in book && !!book.edition;
+  const canDownload =
+    !isDevice(id) ||
+    ('complete' in book &&
+      book.complete === true &&
+      (isEdition || ('allowTextExport' in book && book.allowTextExport === true)));
+  const saveLabel = isEdition ? '导出 EPUB' : isDevice(id) ? '导出 TXT' : '下载与导出';
   const navigate = useNavigate();
   const client = useQueryClient();
   const [section, setSection] = useState(book.section);
   const [sections, setSections] = useState(book.sections);
   const [fraction, setFraction] = useState(book.fraction);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const [edition, setEdition] = useState(false);
+  const [showSave, setShowSave] = useState(false);
   const [focus, setFocus] = useState(false);
   const [settings, setSettings] = useState<Settings>(() => {
     const initial = {
       ...defaults,
       theme: document.documentElement.dataset.theme === 'dark' ? ('night' as const) : defaults.theme,
     };
+    if (personal) {
+      const prefs = personal.get('preference', prefKey('reader'))?.value;
+      return prefs && 'theme' in prefs ? prefs : initial;
+    }
     return { ...initial, ...readStorage('settings', initial) };
   });
   const [rendered, setRendered] = useState(-1);
   const scrollBox = useRef<HTMLDivElement>(null);
   const pendingFraction = useRef(book.fraction);
   const touch = useRef<[number, number] | null>(null);
-  const save = useProgress(id, writable);
+  const save = useProgress(id, writable, personal);
   const chapter = useQuery({ ...chapterQuery(id, section), enabled: !pdf });
-  const marks = useQuery({ queryKey: ['book-marks', id], queryFn: () => books.marks(id), gcTime: 0 });
-  const here = marks.data?.find((m) => m.section === section && Math.abs(m.fraction - fraction) < 0.001);
+  const fallback = useQuery({
+    queryKey: ['book-original-link', id, section],
+    queryFn: ({ signal }) =>
+      books.contents(id, section, '', signal).then((items) => {
+        const value = items[0];
+        if (value?.section !== section || !value.url || !book.online) return '';
+        const dest = new URL(value.url);
+        return /^https?:$/.test(dest.protocol) && dest.origin === new URL(book.online.url).origin
+          ? dest.href
+          : '';
+      }),
+    enabled: !!book.online && chapter.isError,
+    retry: false,
+    gcTime: 0,
+  });
+  const marks = useQuery({ queryKey: ['book-marks', id], queryFn: () => books.marks(id), gcTime: 0, enabled: !personal });
+  const unit = pdf ? '页' : isEdition ? '章' : '节';
+  const visibleMarks = personal ? personalMarks(personal, id, sections, unit) : marks.data ?? [];
+  const here = visibleMarks.find((m) => m.section === section && Math.abs(m.fraction - fraction) < 0.001);
   const ready = pdf ? rendered === section : !!chapter.data;
+  const paper = !!chapter.data?.sheets?.length;
   const title = pdf ? '第 ' + (section + 1) + ' 页' : (chapter.data?.title ?? '');
   const [, background, color] = themes[settings.theme] || themes.paper;
   const current = { sections, section, fraction };
@@ -205,12 +291,23 @@ function Reader({ book, back, writable, deletable }: Props) {
   }, [section, ready, sections, settings, focus]);
 
   useEffect(() => {
-    if (pdf || !ready || section + 1 >= sections) return;
+    if (pdf || !ready) return;
+    if (isEdition) {
+      // Large sheets are lazy decoded. Keep a single adjacent chapter instead
+      // of retaining many chapters during rapid navigation.
+      client.removeQueries({
+        queryKey: ['book-chapter', id],
+        type: 'inactive',
+        predicate: (q) => Math.abs(Number(q.queryKey[2]) - section) > 1,
+      });
+      if (paper || ('edition' in book && (book.edition as import('./siteEdition').Edition)?.sheets)) return;
+    }
+    if (section + 1 >= sections) return;
     const timer = setTimeout(() => {
       void client.prefetchQuery(chapterQuery(id, section + 1));
     }, 450);
     return () => clearTimeout(timer);
-  }, [pdf, ready, section, sections, id, client]);
+  }, [pdf, ready, section, sections, id, client, isEdition, paper]);
 
   function jump(target: number, offset = 0) {
     if (target < 0 || target >= sections) return;
@@ -241,6 +338,8 @@ function Reader({ book, back, writable, deletable }: Props) {
       if (
         e.defaultPrevented ||
         panel ||
+        edition ||
+        showSave ||
         e.altKey ||
         e.ctrlKey ||
         e.metaKey ||
@@ -263,17 +362,22 @@ function Reader({ book, back, writable, deletable }: Props) {
   });
 
   async function toggleMark(remove?: Mark) {
-    const label = Array.from(title.replace(/\s+/g, ' ').trim()).slice(0, 150).join('') || '正文';
     try {
-      await books.mark(id, remove ? { ...remove, sections } : { ...current, label }, !!remove);
-      await marks.refetch();
+      if (personal) {
+        if (!editMark(personal, id, remove ? { ...remove, sections } : current, !!remove)) {
+          throw new Error('个人记录不可用，请重新确认身份');
+        }
+      } else {
+        const label = Array.from(title.replace(/\s+/g, ' ').trim()).slice(0, 150).join('') || '正文';
+        await books.mark(id, remove ? { ...remove, sections } : { ...current, label }, !!remove);
+        await marks.refetch();
+      }
       toast.success(remove ? '已删除书签' : '已添加书签', { duration: 1200 });
     } catch (e) {
       toast.error(errorMessage(e));
     }
   }
   const bookmarkLabel = here ? (deletable ? '删除当前位置书签' : '查看书签') : '添加书签';
-  const unit = pdf ? '页' : '节';
 
   return (
     <main className={'reader' + (focus ? ' reader-focus' : '')} style={{ background, color }}>
@@ -286,16 +390,38 @@ function Reader({ book, back, writable, deletable }: Props) {
           <strong>{book.title}</strong>
           <small>{title}</small>
         </div>
-        {(!book.online || book.online.cached === book.sections) && (
+        {writable && book.online && (
           <button
-            aria-label={book.online ? '导出 TXT' : '下载原文件'}
-            title={book.online ? '导出 TXT' : '下载原文件'}
-            onClick={() => void books.download(book).catch((e) => toast.error(errorMessage(e)))}
+            title="切换书源"
+            aria-label="切换书源"
+            onClick={async () => {
+              if (await save.flush()) setEdition(true);
+            }}
+          >
+            <ArrowLeftRight size={18} />
+          </button>
+        )}
+        {canDownload && (
+          <button
+            aria-label={saveLabel}
+            title={saveLabel}
+            onClick={() => {
+              if (isDevice(id))
+                void deviceStore
+                  .get(id)
+                  .then(exportLocalBook)
+                  .catch((e) => toast.error(errorMessage(e)));
+              else if (pdf) void books.download(book).catch((e) => toast.error(errorMessage(e)));
+              else
+                void save.flush().then((ok) => {
+                  if (ok) setShowSave(true);
+                });
+            }}
           >
             <Download size={18} />
           </button>
         )}
-        {writable && (
+        {(writable || personal) && (
           <button
             disabled={!ready}
             aria-label={bookmarkLabel}
@@ -309,6 +435,14 @@ function Reader({ book, back, writable, deletable }: Props) {
           <Maximize2 size={17} />
         </button>
       </header>
+      {showSave && (
+        <SaveBookDialog book={{ ...book, ...current }} write={writable} close={() => setShowSave(false)} />
+      )}
+      {edition && (
+        <Suspense fallback={null}>
+          <EditionDialog book={book} close={() => setEdition(false)} />
+        </Suspense>
+      )}
       {focus && (
         <button className="reader-exit" aria-label="退出专注阅读" onClick={() => setFocus(false)}>
           <Minimize2 size={17} />
@@ -341,7 +475,8 @@ function Reader({ book, back, writable, deletable }: Props) {
             !touch.current ||
             (window.visualViewport?.scale ?? 1) > 1.01 ||
             window.getSelection()?.toString() ||
-            (pdf && settings.zoom > 1)
+            (pdf && settings.zoom > 1) ||
+            (paper && settings.paperZoom > 1)
           )
             return;
           const dx = e.changedTouches[0].clientX - touch.current[0],
@@ -359,13 +494,32 @@ function Reader({ book, back, writable, deletable }: Props) {
             <PdfPage id={id} section={section} zoom={settings.zoom} ready={onPdf} />
           </Suspense>
         ) : chapter.isError ? (
-          <ErrorState message={errorMessage(chapter.error)} onRetry={() => void chapter.refetch()} />
+          <div>
+            <ErrorState message={errorMessage(chapter.error)} onRetry={() => void chapter.refetch()} />
+            {fallback.data && (
+              <div className="pb-8 text-center">
+                <a
+                  href={fallback.data}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-accent underline"
+                >
+                  在原站打开本章
+                </a>
+              </div>
+            )}
+          </div>
         ) : (
           chapter.data && (
             <div
-              className={'reader-text' + (settings.indent ? ' indent-paragraphs' : '')}
+              className={
+                'reader-text' +
+                (settings.indent ? ' indent-paragraphs' : '') +
+                (settings.theme === 'night' ? ' edition-night' : '')
+              }
               style={{
-                maxWidth: settings.width,
+                width: paper ? 'calc((100% - 24px) * ' + settings.paperZoom + ')' : undefined,
+                maxWidth: paper ? Math.round(550 * settings.paperZoom) : settings.width,
                 fontSize: settings.size,
                 lineHeight: settings.line,
                 fontFamily: settings.serif
@@ -434,15 +588,17 @@ function Reader({ book, back, writable, deletable }: Props) {
           section={section}
           sections={sections}
           pdf={pdf}
+          imageChapter={paper}
           close={() => setPanel(null)}
           jump={jump}
-          marks={marks.data ?? []}
-          marksError={marks.error ? errorMessage(marks.error) : ''}
+          marks={visibleMarks}
+          marksError={!personal && marks.error ? errorMessage(marks.error) : ''}
           remove={deletable ? toggleMark : undefined}
           settings={settings}
           setSettings={(value) => {
             setSettings(value);
-            writeStorage('settings', value);
+            if (personal) personal.put('preference', prefKey('reader'), value);
+            else writeStorage('settings', value);
           }}
         />
       )}

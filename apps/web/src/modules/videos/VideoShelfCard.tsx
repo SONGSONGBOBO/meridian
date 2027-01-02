@@ -102,7 +102,7 @@ interface VideoShelfCardProps {
   tab: VideoShelfTab;
   onPlay: (item: VideoItem) => void;
   onPlayFromStart: (item: VideoItem) => void;
-  onToggleFavorite: (item: VideoItem) => void;
+  onToggleFavorite: (item: VideoItem) => boolean | void;
   onRemoveRecord: (item: VideoItem) => void;
 }
 
@@ -203,7 +203,7 @@ function VideoShelfCardImpl({
             aria-pressed={favorite}
             title={favorite ? '取消收藏' : '收藏'}
             onClick={() => {
-              onToggleFavorite(item);
+              if (onToggleFavorite(item) === false) return;
               toast.success(favorite ? '已取消收藏' : '已收藏');
             }}
           >
@@ -243,7 +243,7 @@ function VideoShelfCardImpl({
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => {
-                  onToggleFavorite(item);
+                  if (onToggleFavorite(item) === false) return;
                   toast.success(favorite ? '已取消收藏' : '已收藏');
                 }}
               >
