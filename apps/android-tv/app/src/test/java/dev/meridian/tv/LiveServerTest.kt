@@ -112,6 +112,16 @@ class LiveServerTest {
         val (checked, subs) = host.inspect(movie)
         assertEquals(file.version, checked.version)
         assertEquals(1, subs.size)
+        val parent = playbackParent(file.path)
+        val videoQueue =
+            host.mediaFolder(parent, PlaybackQueueKind.VIDEO, around = file.path)
+        assertEquals(1, videoQueue.total)
+        assertEquals(0, videoQueue.offset)
+        assertEquals(0, videoQueue.previewIndex)
+        assertEquals(listOf(file.path), videoQueue.items.map { it.path })
+        val audioQueue = host.mediaFolder(parent, PlaybackQueueKind.AUDIO)
+        assertTrue(audioQueue.items.isEmpty())
+        assertEquals(0, audioQueue.total)
         val item = playlistItem(Playback(checked, subs, 0, false), host)
         val source = OkHttpDataSource.Factory(host.client).createDataSource()
         for (offset in listOf(4L, checked.bytes - 32, 128L)) {

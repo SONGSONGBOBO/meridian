@@ -17,9 +17,12 @@ import kotlin.math.roundToInt
 
 internal class RemotePlayerView(context: Context) : PlayerView(context) {
     var skip: (Int) -> Unit = {}
+    var showQueue: (() -> Unit)? = null
+    var progressiveSeek: Boolean = false
     var showInfo: () -> Unit = {}
     var feedback: (String) -> Unit = {}
     private val handled = mutableSetOf<Int>()
+    private val seek = SeekHoldController()
     private var lastSeekTime = 0L
 
     init {
@@ -80,6 +83,7 @@ internal class RemotePlayerView(context: Context) : PlayerView(context) {
 
     fun setOverlayVisible(visible: Boolean) {
         if (visible == !useController) return
+        if (visible) seek.reset()
         useController = !visible
         descendantFocusability = if (visible) FOCUS_BLOCK_DESCENDANTS else FOCUS_AFTER_DESCENDANTS
         isFocusable = !visible
@@ -90,7 +94,11 @@ internal class RemotePlayerView(context: Context) : PlayerView(context) {
     // Leave navigation to the native time bar, track and subtitle menus when open.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
-        if (event.action == KeyEvent.ACTION_UP && handled.remove(code)) return true
+        if (event.action == KeyEvent.ACTION_UP && handled.remove(code)) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                seek.reset()
+            return true
+        }
         val current = player ?: return super.dispatchKeyEvent(event)
         if (event.action != KeyEvent.ACTION_DOWN || !useController)
             return super.dispatchKeyEvent(event)
@@ -107,11 +115,33 @@ internal class RemotePlayerView(context: Context) : PlayerView(context) {
                 if (first) skip(if (code == KeyEvent.KEYCODE_MEDIA_NEXT) 1 else -1)
             code == KeyEvent.KEYCODE_INFO || code == KeyEvent.KEYCODE_MENU -> if (first) showInfo()
             isControllerFullyVisible -> return super.dispatchKeyEvent(event)
-            code == KeyEvent.KEYCODE_DPAD_UP -> if (first) showInfo()
+            code == KeyEvent.KEYCODE_DPAD_UP ->
+                if (first) {
+                    val openQueue = showQueue
+                    if (openQueue != null) openQueue() else showInfo()
+                }
             code == KeyEvent.KEYCODE_DPAD_DOWN -> if (first) showController()
             code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                // Coalesce key repeats so the decoder can catch up between seeks.
-                if (first || event.eventTime - lastSeekTime >= 220) {
+                if (progressiveSeek) {
+                    val direction = if (code == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1
+                    if (!current.isCurrentMediaItemSeekable) {
+                        seek.reset()
+                        feedback("当前暂不可快进或快退")
+                    } else {
+                        val step =
+                            seek.onKey(
+                                direction,
+                                event.eventTime,
+                                event.repeatCount,
+                                current.currentPosition,
+                                current.duration,
+                            )
+                        if (step != null) {
+                            current.seekTo(step.targetMs)
+                            feedback(seekFeedback(step))
+                        }
+                    }
+                } else if (first || event.eventTime - lastSeekTime >= 220) {
                     lastSeekTime = event.eventTime
                     if (!current.isCurrentMediaItemSeekable) {
                         feedback("当前暂不可快进或快退")

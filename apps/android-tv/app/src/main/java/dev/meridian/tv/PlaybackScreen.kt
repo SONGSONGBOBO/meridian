@@ -117,12 +117,19 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
     var failure by remember { mutableStateOf("") }
     var intro by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
+    var queueOpen by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var ended by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(false) }
     var seekHint by remember { mutableStateOf("") }
+    var seekHintRefresh by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<Media?>(null) }
+    var autoAdvanceQueued by remember { mutableStateOf(false) }
+    var autoAdvanceSuppressed by remember { mutableStateOf(false) }
+    var resumed by remember {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     val probe = remember { PlaybackProbe(context) }
     val player = remember { buildPlayer(context, connection, audioOnly, probe) }
     val ledger by rememberUpdatedState(model.personal.forServer(connection.server))
@@ -164,10 +171,15 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                     if (playbackState == Player.STATE_READY) {
                         loaded = true
                         ended = false
+                        autoAdvanceQueued = false
+                        autoAdvanceSuppressed = false
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         info = false
+                        queueOpen = false
                         ended = true
+                        autoAdvanceQueued = false
+                        autoAdvanceSuppressed = false
                         save()
                     }
                 }
@@ -186,6 +198,7 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                 override fun onPlayerError(error: PlaybackException) {
                     save()
                     info = false
+                    queueOpen = false
                     failure =
                         when (error.errorCode) {
                             in 3000..4999 -> "电视无法解码此文件，请尝试其他版本"
@@ -200,11 +213,28 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                     if (!ended && failure.isEmpty() && model.error.isEmpty()) player.prepare()
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    resumed = true
+                    if (!ended) autoAdvanceSuppressed = false
                     session = MediaSession.Builder(context, player).build()
                     if (firstResume && model.error.isEmpty()) player.play()
                     firstResume = false
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    resumed = false
+                    if (
+                        ended ||
+                            pending != null ||
+                            autoAdvanceQueued ||
+                            model.playbackQueue.advancing ||
+                            model.queueTarget != null
+                    )
+                        autoAdvanceSuppressed = true
+                    autoAdvanceQueued = false
+                    model.cancelQueueAdvance()
+                    if (pending != null) {
+                        model.cancel()
+                        pending = null
+                    }
                     session?.release()
                     session = null
                     player.pause()
@@ -213,7 +243,10 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                 }
                 // stop() releases codecs and network loaders, retaining the item,
                 // track choices and playback position for the next prepare().
-                Lifecycle.Event.ON_STOP -> player.stop()
+                Lifecycle.Event.ON_STOP -> {
+                    model.cancelQueueAdvance()
+                    player.stop()
+                }
                 else -> Unit
             }
         }
@@ -245,7 +278,7 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
         delay(3_800)
         intro = false
     }
-    LaunchedEffect(seekHint) {
+    LaunchedEffect(seekHint, seekHintRefresh) {
         if (seekHint.isNotEmpty()) {
             delay(1_200)
             seekHint = ""
@@ -254,12 +287,56 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
     LaunchedEffect(model.error, changedRoot) {
         if (changedRoot) player.stop() else if (model.error.isNotEmpty()) player.pause()
     }
+    LaunchedEffect(
+        ended,
+        resumed,
+        autoAdvanceSuppressed,
+        failure,
+        changedRoot,
+        model.playbackQueue.loading,
+        model.playbackQueue.autoAdvance,
+        model.playbackQueue.items,
+        file.path,
+    ) {
+        if (
+            !ended ||
+                !resumed ||
+                autoAdvanceSuppressed ||
+                autoAdvanceQueued ||
+                changedRoot ||
+                failure.isNotEmpty() ||
+                !model.playbackQueue.autoAdvance ||
+                model.playbackQueue.loading
+        )
+            return@LaunchedEffect
+        if (!model.canQueueStep(file.path, 1)) return@LaunchedEffect
+        autoAdvanceQueued = true
+        if (!model.requestQueueStep(file.path, 1)) autoAdvanceQueued = false
+    }
 
     val error = model.error.ifBlank { failure }
     val switching = pending != null && model.busy
-    val finished = ended || error.isNotEmpty() || changedRoot
-    val covered = info || finished || switching
+    val autoAdvanceReady =
+        ended &&
+            error.isEmpty() &&
+            !changedRoot &&
+            model.playbackQueue.autoAdvance &&
+            !autoAdvanceSuppressed &&
+            model.canQueueStep(file.path, 1)
+    val advanceWaiting =
+        ended &&
+            error.isEmpty() &&
+            !changedRoot &&
+            model.playbackQueue.autoAdvance &&
+            !autoAdvanceSuppressed &&
+            (model.playbackQueue.loading ||
+                model.playbackQueue.advancing ||
+                model.queueTarget != null ||
+                (autoAdvanceReady && !autoAdvanceQueued))
+    val finished = (ended && !advanceWaiting) || error.isNotEmpty() || changedRoot
+    val covered = info || queueOpen || finished || switching
     fun leave() {
+        save()
         model.cancel()
         model.back()
     }
@@ -268,18 +345,57 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
         view?.setOverlayVisible(false)
         if (controls) view?.showController()
     }
+    fun openInfo() {
+        intro = false
+        queueOpen = false
+        info = true
+    }
+    fun openQueue() {
+        intro = false
+        info = false
+        view?.hideController()
+        queueOpen = true
+    }
+    fun closeQueue() {
+        queueOpen = false
+        view?.requestFocus()
+    }
     fun switchTo(item: Media) {
         if (model.busy) return
+        save()
         pending = item
         info = false
+        queueOpen = false
         model.open(item)
     }
-    fun skipItem(step: Int) {
-        val item = model.neighbor(step)
-        if (item != null) switchTo(item) else seekHint = if (step > 0) "本页已是最后一项" else "本页已是第一项"
+    fun stepQueue(step: Int) {
+        if (model.busy) return
+        if (model.playbackQueue.loading) {
+            seekHint = "正在读取同类列表…"
+            return
+        }
+        if (model.requestQueueStep(file.path, step)) {
+            if (model.playbackQueue.advancing || model.queueTarget != null)
+                seekHint = if (step > 0) "正在读取下一项…" else "正在读取上一项…"
+        } else {
+            seekHint = if (step > 0) "已是最后一项" else "已是第一项"
+        }
+    }
+    fun chooseQueueItem(item: Media) {
+        queueOpen = false
+        if (item.path == file.path) {
+            view?.requestFocus()
+            return
+        }
+        switchTo(item)
+    }
+    LaunchedEffect(model.queueTarget?.path, model.busy, file.path) {
+        val target = model.takeQueueTarget() ?: return@LaunchedEffect
+        if (target.path != file.path) switchTo(target)
     }
     BackHandler {
         when {
+            queueOpen -> closeQueue()
             switching -> {
                 model.cancel()
                 pending = null
@@ -306,12 +422,14 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                             controlsVisible = it == View.VISIBLE
                         }
                     )
-                    showInfo = {
-                        intro = false
-                        info = true
+                    showQueue = { openQueue() }
+                    progressiveSeek = true
+                    showInfo = { openInfo() }
+                    feedback = {
+                        seekHint = it
+                        seekHintRefresh++
                     }
-                    feedback = { seekHint = it }
-                    skip = { skipItem(it) }
+                    skip = { stepQueue(it) }
                     view = this
                     requestFocus()
                 }
@@ -353,7 +471,11 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(hint, color = Mint, fontSize = 16.sp)
-                    Label("上键查看播放性能   ·   下键打开控制栏", White)
+                    Label(
+                        "上键查看${if (audioOnly) "音乐" else "视频"}列表   ·   " +
+                            "信息键播放性能   ·   下键打开控制栏",
+                        White,
+                    )
                 }
             }
             if (!controlsVisible && seekHint.isNotEmpty()) {
@@ -367,6 +489,37 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                     fontSize = 19.sp,
                 )
             }
+            if (advanceWaiting && seekHint.isEmpty()) {
+                Text(
+                    "正在读取下一项…",
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(bottom = 72.dp)
+                        .background(Ink.copy(.94f), tileShape)
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    color = Mint,
+                    fontSize = 18.sp,
+                )
+            }
+        }
+        if (queueOpen && !finished && !switching) {
+            PlaybackQueuePanel(
+                server = connection.server,
+                state = model.playbackQueue,
+                current = file,
+                onSelect = { chooseQueueItem(it) },
+                onPreviousItem = { stepQueue(-1) },
+                onNextItem = { stepQueue(1) },
+                onToggleAuto = { model.toggleAutoAdvance() },
+                onRetry = { model.retryPlaybackQueue() },
+                onInfo = {
+                    queueOpen = false
+                    openInfo()
+                },
+                onClose = { closeQueue() },
+                modifier =
+                    Modifier.align(Alignment.CenterEnd)
+                        .padding(end = 22.dp, top = 18.dp, bottom = 18.dp),
+            )
         }
         if (info && !finished && !switching) {
             Column(
@@ -383,8 +536,8 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                             KeyEvent.KEYCODE_INFO,
                             KeyEvent.KEYCODE_MENU -> if (first) closeInfo()
                             KeyEvent.KEYCODE_DPAD_DOWN -> if (first) closeInfo(controls = true)
-                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (first) skipItem(-1)
-                            KeyEvent.KEYCODE_MEDIA_NEXT -> if (first) skipItem(1)
+                            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (first) stepQueue(-1)
+                            KeyEvent.KEYCODE_MEDIA_NEXT -> if (first) stepQueue(1)
                             else -> return@onPreviewKeyEvent false
                         }
                         true
@@ -422,8 +575,8 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
                         player.play()
                         closeInfo()
                     }
-                    model.neighbor(-1)?.let { previous -> Action("上一项") { switchTo(previous) } }
-                    model.neighbor(1)?.let { next -> Action("下一项") { switchTo(next) } }
+                    Action("上一项") { stepQueue(-1) }
+                    Action("下一项") { stepQueue(1) }
                     val favorite = model.records[file.path]?.favorite == true
                     Action(if (favorite) "取消收藏" else "收藏", selected = favorite) {
                         model.bookmark(file)
@@ -456,20 +609,36 @@ private fun PlaybackContent(model: TvModel, connection: Session, request: Playba
             ) {
                 Label(target?.title ?: file.title, if (error.isBlank()) Mint else Amber)
                 Text(
-                    error.ifBlank { if (changedRoot) "共享目录已切换，请重新选择" else "已播放完毕" },
+                    error.ifBlank {
+                        when {
+                            changedRoot -> "共享目录已切换，请重新选择"
+                            ended && model.playbackQueue.error.isNotEmpty() ->
+                                "下一项读取失败，已停在当前项"
+                            else -> "已播放完毕"
+                        }
+                    },
                     color = White,
                     fontSize = 21.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val next =
-                        if (ended && error.isBlank() && !changedRoot) model.neighbor(1) else null
-                    if (next != null) Action("下一项", initial = true) { switchTo(next) }
+                    val hasNext =
+                        ended &&
+                            error.isBlank() &&
+                            !changedRoot &&
+                            model.canQueueStep(file.path, 1)
+                    if (hasNext) Action("下一项", initial = true) { stepQueue(1) }
                     if (!changedRoot) {
-                        Action(if (error.isBlank()) "重新播放" else "重试", initial = next == null) {
+                        Action(
+                            if (error.isBlank()) "重新播放" else "重试",
+                            initial = !hasNext,
+                        ) {
                             if (target != null) switchTo(target)
                             else {
+                                model.cancelQueueAdvance()
                                 model.cancel()
+                                autoAdvanceQueued = false
+                                autoAdvanceSuppressed = true
                                 if (ended) player.seekTo(0)
                                 failure = ""
                                 ended = false

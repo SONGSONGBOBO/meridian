@@ -41,6 +41,7 @@ data class Browse(
     val path: String = "",
     val query: String = "",
     val offset: Int = 0,
+    val mediaKind: PlaybackQueueKind? = null,
 )
 
 data class Playback(
@@ -197,6 +198,16 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     var playing by mutableStateOf<Playback?>(null)
         private set
 
+    internal var playbackQueue by mutableStateOf(PlaybackQueueState())
+        private set
+
+    internal var queueTarget by mutableStateOf<Media?>(null)
+        private set
+
+    private var queueJob: Job? = null
+    private var queueSerial = 0L
+    private var playbackFocus: String? = null
+
     var photo by mutableStateOf<Media?>(null)
         private set
 
@@ -304,6 +315,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             sharedGroups = emptyList()
             sharedSelection = SharedSelection()
             closeVisit()
+            clearPlaybackQueue()
+            playbackFocus = null
             personal.attach(null)
             forgetMedia()
             localRecords = emptyMap()
@@ -330,6 +343,8 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         sharedGroups = emptyList()
         sharedSelection = SharedSelection()
         closeVisit()
+        clearPlaybackQueue()
+        playbackFocus = null
         trail.clear()
         returnTo = null
         load(Browse())
@@ -366,6 +381,16 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         task { load(Browse(Tab.FILES, path)) }
     }
 
+    internal fun fileKind(kind: PlaybackQueueKind?) {
+        if (
+            location.tab != Tab.FILES ||
+                location.path == "@locations" ||
+                location.mediaKind == kind
+        )
+            return
+        task { load(location.copy(offset = 0, mediaKind = kind)) }
+    }
+
     fun more() {
         val offset = page.next ?: return
         trail.add(location to page.entries.lastOrNull()?.path)
@@ -383,7 +408,12 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         when {
             liveOpen -> closeLive()
             visit != null || sharedList != null -> closeVisit()
-            playing != null -> playing = null
+            playing != null -> {
+                focusPath = playbackFocus ?: focusPath
+                playbackFocus = null
+                playing = null
+                clearPlaybackQueue()
+            }
             photo != null -> photo = null
             busy -> cancel()
             error.isNotEmpty() -> error = ""
@@ -443,7 +473,22 @@ class TvModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             Tab.FILES -> {
-                page = server.files(where.path, where.offset)
+                val kind = where.mediaKind
+                page =
+                    if (kind != null && where.path != "@locations") {
+                        val folder =
+                            server.mediaFolder(
+                                where.path,
+                                kind,
+                                offset = where.offset,
+                                limit = PLAYBACK_QUEUE_PAGE_SIZE,
+                            )
+                        Page(
+                            folder.items,
+                            folder.nextOffset,
+                            false,
+                        )
+                    } else server.files(where.path, where.offset)
                 rememberMedia(page.entries, where)
             }
             Tab.SHARED -> {
@@ -480,6 +525,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             error = "电视暂不支持打开此类文件"
             return
         }
+        invalidatePlaybackQueue()
         task {
             val (current, subs) =
                 if (conn.info.metadata) {
@@ -493,17 +539,271 @@ class TvModel(application: Application) : AndroidViewModel(application) {
             rememberMedia(listOf(current))
             val record = records[current.path]
             val changed = record != null && record.item.version != current.version
+            val switchedDuringPlayback = playing != null
+            if (!switchedDuringPlayback) playbackFocus = focusPath ?: current.path
             focusPath = current.path
             playing =
                 Playback(current, subs, if (restart) 0 else resumePoint(record, current), changed)
+            val existing = playbackQueue
+            val kind = PlaybackQueueKind.fromMediaKind(current.kind)
+            val parent = playbackParent(current.path)
+            if (
+                switchedDuringPlayback &&
+                    kind != null &&
+                    existing.kind == kind &&
+                    existing.parent == parent &&
+                    !existing.loading &&
+                    existing.items.any { it.path == current.path }
+            ) {
+                playbackQueue = existing.copy(error = "")
+            } else {
+                startPlaybackQueue(
+                    current,
+                    autoAdvance = if (switchedDuringPlayback) existing.autoAdvance else true,
+                )
+            }
         }
     }
 
-    fun neighbor(step: Int): Media? {
-        val now = playing?.media ?: return null
-        val all = page.entries.filter { it.playable }
-        val index = all.indexOfFirst { it.path == now.path }
-        return if (index < 0) null else all.getOrNull(index + step)
+    internal fun canQueueStep(currentPath: String, step: Int): Boolean {
+        if (
+            playing?.media?.path != currentPath ||
+                playbackQueue.loading ||
+                queueTarget != null
+        )
+            return false
+        return playbackQueue.move(currentPath, step) != PlaybackQueueMove.None
+    }
+
+    internal fun requestQueueStep(currentPath: String, step: Int): Boolean {
+        val server = session?.server ?: return false
+        val state = playbackQueue
+        if (
+            playing?.media?.path != currentPath ||
+                busy ||
+                queueTarget != null ||
+                state.loading
+        )
+            return false
+        return when (val move = state.move(currentPath, step)) {
+            is PlaybackQueueMove.Select -> {
+                queueTarget = move.item
+                true
+            }
+            is PlaybackQueueMove.Load -> {
+                loadQueuePage(server, currentPath, state, move)
+                true
+            }
+            PlaybackQueueMove.None -> false
+        }
+    }
+
+    internal fun takeQueueTarget(): Media? {
+        if (busy) return null
+        val target = queueTarget ?: return null
+        queueTarget = null
+        return target
+    }
+
+    internal fun toggleAutoAdvance() {
+        if (!playbackQueue.active) return
+        playbackQueue = playbackQueue.copy(autoAdvance = !playbackQueue.autoAdvance)
+    }
+
+    internal fun retryPlaybackQueue() {
+        val current = playing?.media ?: return
+        startPlaybackQueue(current, playbackQueue.autoAdvance)
+    }
+
+    internal fun cancelQueueAdvance() {
+        if (queueTarget == null && !playbackQueue.advancing) return
+        invalidatePlaybackQueue()
+    }
+
+    private fun queueFallback(
+        item: Media,
+        parent: String,
+        kind: PlaybackQueueKind,
+    ): List<Media> {
+        if (
+            location.tab != Tab.FILES ||
+                location.path != parent ||
+                location.path == "@locations" ||
+                (location.mediaKind != null && location.mediaKind != kind)
+        )
+            return if (item.bytes > 0) listOf(item) else emptyList()
+        val entries = page.entries
+        if (entries.none { it.path == item.path && it.kind == kind.wire })
+            return if (item.bytes > 0) listOf(item) else emptyList()
+        val safe =
+            entries
+                .filter {
+                    (it.bytes > 0 || (it.path == item.path && item.bytes > 0)) &&
+                        it.kind == kind.wire &&
+                        it.playable &&
+                        playbackParent(it.path) == parent
+                }
+                .distinctBy { it.path }
+                .map { if (it.path == item.path) item else it }
+        return safe
+    }
+
+    private fun startPlaybackQueue(item: Media, autoAdvance: Boolean) {
+        val kind = PlaybackQueueKind.fromMediaKind(item.kind)
+        val server = session?.server
+        if (kind == null || server == null) {
+            clearPlaybackQueue()
+            return
+        }
+        invalidatePlaybackQueue()
+        val parent = playbackParent(item.path)
+        val fallback = queueFallback(item, parent, kind)
+        val initial =
+            PlaybackQueueState(
+                kind = kind,
+                parent = parent,
+                items = fallback,
+                offset = 0,
+                total = fallback.size,
+                loading = true,
+                fallback = true,
+                autoAdvance = autoAdvance,
+            )
+        playbackQueue = initial
+        val serial = queueSerial
+        queueJob =
+            viewModelScope.launch {
+                try {
+                    val result =
+                        server.mediaFolder(
+                            parent,
+                            kind,
+                            around = item.path,
+                            offset = 0,
+                            limit = PLAYBACK_QUEUE_PAGE_SIZE,
+                        )
+                    if (
+                        serial != queueSerial ||
+                            session?.server !== server ||
+                            playing?.media?.path != item.path ||
+                            playbackQueue.kind != kind ||
+                            playbackQueue.parent != parent
+                    )
+                        return@launch
+                    val live = playbackQueue
+                    playbackQueue =
+                        live.copy(
+                            items = result.items,
+                            offset = result.offset,
+                            total = result.total,
+                            loading = false,
+                            advancing = false,
+                            fallback = false,
+                            error = "",
+                        )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (
+                        serial == queueSerial &&
+                            session?.server === server &&
+                            playing?.media?.path == item.path
+                    ) {
+                        val live = playbackQueue
+                        playbackQueue =
+                            live.copy(
+                                loading = false,
+                                advancing = false,
+                                error = queueFailureText(failure),
+                            )
+                    }
+                } finally {
+                    if (serial == queueSerial) queueJob = null
+                }
+            }
+    }
+
+    private fun loadQueuePage(
+        server: Server,
+        currentPath: String,
+        current: PlaybackQueueState,
+        move: PlaybackQueueMove.Load,
+    ) {
+        invalidatePlaybackQueue()
+        val loading = current.copy(loading = true, advancing = true, error = "")
+        playbackQueue = loading
+        val serial = queueSerial
+        queueJob =
+            viewModelScope.launch {
+                try {
+                    val result =
+                        server.mediaFolder(
+                            current.parent,
+                            current.kind ?: return@launch,
+                            around = null,
+                            offset = move.offset,
+                            limit = move.limit,
+                        )
+                    if (
+                        serial != queueSerial ||
+                            session?.server !== server ||
+                            playing?.media?.path != currentPath
+                    )
+                        return@launch
+                    val index = result.resolveAgainst(move.direction, current)
+                    if (index == null) {
+                        playbackQueue =
+                            current.copy(
+                                loading = false,
+                                advancing = false,
+                                error = "目录列表已变化，请重试",
+                            )
+                        return@launch
+                    }
+                    val live = playbackQueue
+                    playbackQueue =
+                        current.copy(
+                            loading = false,
+                            advancing = false,
+                            autoAdvance = live.autoAdvance,
+                            error = "",
+                        )
+                    queueTarget = result.items[index]
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (
+                        serial == queueSerial &&
+                            session?.server === server &&
+                            playing?.media?.path == currentPath
+                    ) {
+                        val live = playbackQueue
+                        playbackQueue =
+                            current.copy(
+                                loading = false,
+                                advancing = false,
+                                autoAdvance = live.autoAdvance,
+                                error = queueFailureText(failure),
+                            )
+                    }
+                } finally {
+                    if (serial == queueSerial) queueJob = null
+                }
+            }
+    }
+
+    private fun invalidatePlaybackQueue() {
+        queueSerial++
+        queueJob?.cancel()
+        queueJob = null
+        queueTarget = null
+        if (playbackQueue.loading || playbackQueue.advancing)
+            playbackQueue = playbackQueue.copy(loading = false, advancing = false)
+    }
+
+    private fun clearPlaybackQueue() {
+        invalidatePlaybackQueue()
+        playbackQueue = PlaybackQueueState()
     }
 
     fun bookmark(item: Media) {

@@ -120,15 +120,27 @@ class PlaybackMetricsTest {
                 assertTrue(view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)))
                 assertTrue(view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code)))
             }
-            var opens = 0
-            view.showInfo = { opens++ }
+            var queues = 0
+            var diagnostics = 0
+            view.showQueue = { queues++ }
+            view.showInfo = { diagnostics++ }
             press(KeyEvent.KEYCODE_DPAD_UP)
-            assertEquals(1, opens)
+            assertEquals(1, queues)
+            assertEquals(0, diagnostics)
             assertFalse(view.isControllerFullyVisible)
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             assertTrue(view.isControllerFullyVisible)
+            val beforeControllerKeys = queues
+            var controllerFeedback = ""
+            view.feedback = { controllerFeedback += it }
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP))
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT))
+            assertEquals(beforeControllerKeys, queues)
+            assertEquals("", controllerFeedback)
             press(KeyEvent.KEYCODE_INFO)
-            assertEquals(2, opens)
+            assertEquals(1, diagnostics)
             view.setOverlayVisible(true)
             assertFalse(view.isControllerFullyVisible)
             assertFalse(view.isFocusable)
@@ -139,6 +151,25 @@ class PlaybackMetricsTest {
             press(KeyEvent.KEYCODE_DPAD_CENTER)
             assertFalse(player.playWhenReady)
             assertFalse(view.isControllerFullyVisible)
+        } finally {
+            view.player = null
+            player.release()
+        }
+    }
+
+    @Test
+    fun vodKeepsUpperKeyDiagnosticsWhenQueueIsDisabled() {
+        val context = RuntimeEnvironment.getApplication()
+        val player = ExoPlayer.Builder(context).build()
+        val view = RemotePlayerView(context)
+        try {
+            view.player = player
+            var diagnostics = 0
+            view.showInfo = { diagnostics++ }
+            assertTrue(view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)))
+            assertTrue(view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP)))
+            assertEquals(1, diagnostics)
+            assertFalse(view.progressiveSeek)
         } finally {
             view.player = null
             player.release()

@@ -78,6 +78,7 @@ fun Throwable.forViewer() =
                 else -> "服务器暂时不可用（$status）"
             }
         is IllegalArgumentException -> message ?: "请检查服务器信息"
+        is QueueResponseException -> "服务器返回的文件类型不匹配，请选择「全部」或更新服务"
         is IOException -> "连接失败，请检查地址、Wi-Fi 和电脑的网络共享开关"
         else -> "无法读取数据，请检查服务器版本后重试"
     }

@@ -203,6 +203,7 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
     val page = vm.page
     val route = vm.location
     val tab = route.tab
+    val actualDirectory = tab == Tab.FILES && route.path != "@locations"
     val records = vm.records
     val ordered = remember(records) { records.values.sortedByDescending { it.seen } }
     val items =
@@ -239,7 +240,9 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (items.isNotEmpty())
+                    if (tab == Tab.FILES && route.mediaKind != null)
+                        Label(route.mediaKind.label + " · 按文件名", Mint)
+                    else if (items.isNotEmpty())
                         Label(
                             if (route.offset > 0) "从第 " + (route.offset + 1) + " 项开始"
                             else session.info.label.take(15),
@@ -259,6 +262,28 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
                     }
                     if (tab !in listOf(Tab.HISTORY, Tab.FAVORITES, Tab.SEARCH))
                         Action("刷新") { vm.refresh() }
+                }
+                if (actualDirectory) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 7.dp, start = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Label("查看", Mist)
+                        Action("全部", selected = route.mediaKind == null) {
+                            vm.fileKind(null)
+                        }
+                        PlaybackQueueKind.entries.forEach { kind ->
+                            Action(
+                                kind.label,
+                                selected = route.mediaKind == kind,
+                            ) {
+                                vm.fileKind(kind)
+                            }
+                        }
+                    }
                 }
                 if (tab == Tab.SEARCH) {
                     var term by remember(route.query) { mutableStateOf(route.query) }
@@ -296,7 +321,12 @@ private fun Content(vm: TvModel, session: Session, loader: ImageLoader, details:
                                 tab == Tab.FAVORITES -> "打开影片详情，选择「加入收藏」"
                                 tab == Tab.SEARCH && route.query.isEmpty() -> "使用遥控器输入搜索内容"
                                 tab == Tab.SEARCH -> "未找到匹配的内容"
-                                tab == Tab.FILES -> "此目录为空"
+                                tab == Tab.FILES ->
+                                    when (route.mediaKind) {
+                                        PlaybackQueueKind.VIDEO -> "此目录没有视频"
+                                        PlaybackQueueKind.AUDIO -> "此目录没有音乐"
+                                        null -> "此目录为空"
+                                    }
                                 else -> "资料库中还没有可播放的视频"
                             }
                         Label(message)
