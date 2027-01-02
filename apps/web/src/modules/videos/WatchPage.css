@@ -416,6 +416,10 @@
   color: var(--accent-foreground);
 }
 
+.watch-jump-button {
+  display: none;
+}
+
 .watch-auto-short {
   display: none;
 }
@@ -519,12 +523,41 @@
   flex: none;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 7px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--muted-foreground);
   font-size: 11px;
   line-height: 1.45;
+}
+
+.watch-queue-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.watch-queue-return {
+  flex: none;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.watch-queue-return:hover {
+  background: var(--accent-soft);
 }
 
 .watch-queue-error {
@@ -576,6 +609,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.watch-queue-list.has-pager {
+  padding-bottom: 8px;
 }
 
 .watch-queue-list > li {
@@ -660,6 +697,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.watch-queue-number {
+  font-variant-numeric: tabular-nums;
+}
+
 .watch-queue-row.is-active .watch-queue-meta {
   color: var(--accent);
 }
@@ -669,6 +710,45 @@
   color: var(--muted-foreground);
   font-size: 12px;
   text-align: center;
+}
+
+.watch-queue-pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px max(10px, env(safe-area-inset-right))
+    max(7px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.watch-queue-page-button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 6px;
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.watch-queue-page-button:not(:disabled):hover {
+  border-color: var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.watch-queue-page-status {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0 2px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .watch-message-wrap {
@@ -729,6 +809,7 @@
   .watch-control-button,
   .watch-select,
   .watch-queue-close,
+  .watch-queue-return,
   .watch-stage-button {
     min-height: 44px;
   }
@@ -929,6 +1010,25 @@
   .watch-queue-title {
     font-size: 12px;
   }
+
+  .watch-queue-pager {
+    gap: 4px;
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+  }
+
+  .watch-queue-page-button {
+    padding: 0 4px;
+    font-size: 11.5px;
+  }
+
+  .watch-queue-page-status {
+    font-size: 10.5px;
+  }
+
+  .watch-queue-return {
+    padding: 0 6px;
+  }
 }
 
 @media (max-width: 959px) and (orientation: landscape),
@@ -1047,5 +1147,11 @@
 @media (max-width: 540px) and (orientation: landscape) {
   .watch-subtitle-select > svg {
     display: none;
+  }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+  .watch-jump-button {
+    display: inline-flex;
   }
 }

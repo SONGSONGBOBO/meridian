@@ -2,6 +2,8 @@ import { baseName, extensionOf, kindFromName } from '../../lib/files.ts';
 import type { VideoItem } from './model';
 
 export const WATCH_QUEUE_PAGE_SIZE = 60;
+export const DEFAULT_ARROW_SEEK_SECONDS = 10;
+export const SHIFT_ARROW_SEEK_SECONDS = 60;
 export const MAX_SUBTITLE_BYTES = 4 * 1024 * 1024;
 export const MAX_SUBTITLE_CUES = 20_000;
 export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
@@ -23,6 +25,27 @@ export type AdjacentQueueMove =
   | { kind: 'in-window'; index: number }
   | { kind: 'load-page'; direction: -1 | 1; offset: number; limit: number }
   | { kind: 'none' };
+
+export type QueuePageMove =
+  | { kind: 'page'; offset: number; limit: number }
+  | { kind: 'none' };
+
+export interface QueuePageRange {
+  offset: number;
+  start: number;
+  end: number;
+  total: number;
+  page: number;
+  pages: number;
+  hasPrevPage: boolean;
+  hasNextPage: boolean;
+}
+
+export interface QueuePageRequest {
+  parent: string;
+  offset: number;
+  limit: number;
+}
 
 function hasUnsafeProtocol(value: string): boolean {
   if (value.startsWith('//') || value.startsWith('\\\\')) return true;
@@ -217,6 +240,89 @@ export function resolveAdjacentPage(
   }
   if (response.offset !== boundaryOffset) return null;
   return { index: 0, offset: response.offset };
+}
+
+function alignedPageOffset(offset: number, pageSize: number): number {
+  if (!Number.isFinite(offset) || offset <= 0) return 0;
+  return Math.floor(offset / pageSize) * pageSize;
+}
+
+export function queuePageMove(
+  offset: number,
+  total: number,
+  direction: -1 | 1,
+  pageSize: number = WATCH_QUEUE_PAGE_SIZE,
+): QueuePageMove {
+  const size = Math.max(1, Math.trunc(pageSize));
+  const count =
+    typeof total === 'number' && Number.isFinite(total) && total > 0
+      ? Math.floor(total)
+      : 0;
+  if (count <= 0) return { kind: 'none' };
+  const current = alignedPageOffset(offset, size);
+  if (direction < 0) {
+    if (current <= 0) return { kind: 'none' };
+    return { kind: 'page', offset: Math.max(0, current - size), limit: size };
+  }
+  const next = current + size;
+  if (next >= count) return { kind: 'none' };
+  return { kind: 'page', offset: next, limit: size };
+}
+
+export function queuePageRequest(
+  parent: string,
+  offset: number,
+  total: number,
+  direction: -1 | 1,
+  pageSize: number = WATCH_QUEUE_PAGE_SIZE,
+): QueuePageRequest | null {
+  const move = queuePageMove(offset, total, direction, pageSize);
+  if (move.kind !== 'page') return null;
+  return { parent, offset: move.offset, limit: move.limit };
+}
+
+export function queuePageRange(
+  offset: number,
+  count: number,
+  total: number,
+  pageSize: number = WATCH_QUEUE_PAGE_SIZE,
+): QueuePageRange | null {
+  const size = Math.max(1, Math.trunc(pageSize));
+  const safeTotal =
+    typeof total === 'number' && Number.isFinite(total) && total > 0
+      ? Math.floor(total)
+      : 0;
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count) && count > 0
+      ? Math.floor(count)
+      : 0;
+  if (safeTotal <= 0 || safeCount <= 0) return null;
+  const rawOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+  const safeOffset = Math.min(rawOffset, Math.max(0, safeTotal - 1));
+  const start = safeOffset + 1;
+  const end = Math.min(safeTotal, safeOffset + safeCount);
+  const page = Math.floor(safeOffset / size) + 1;
+  const pages = Math.max(1, Math.ceil(safeTotal / size));
+  return {
+    offset: safeOffset,
+    start,
+    end,
+    total: safeTotal,
+    page,
+    pages,
+    hasPrevPage: page > 1,
+    hasNextPage: end < safeTotal,
+  };
+}
+
+export function arrowSeekDelta(key: string, shiftKey: boolean): number | null {
+  if (key === 'ArrowLeft') {
+    return shiftKey ? -SHIFT_ARROW_SEEK_SECONDS : -DEFAULT_ARROW_SEEK_SECONDS;
+  }
+  if (key === 'ArrowRight') {
+    return shiftKey ? SHIFT_ARROW_SEEK_SECONDS : DEFAULT_ARROW_SEEK_SECONDS;
+  }
+  return null;
 }
 
 export function isAbortError(error: unknown): boolean {

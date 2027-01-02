@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { parentRel } from '../src/lib/files.ts';
 import {
   MAX_SUBTITLE_BYTES,
   adjacentQueueMove,
+  arrowSeekDelta,
   isAbortError,
   localFileError,
   localFilesToVideoItems,
@@ -11,6 +13,9 @@ import {
   mediaErrorMessage,
   parseLocalVideoIndex,
   parseWatchSearch,
+  queuePageMove,
+  queuePageRange,
+  queuePageRequest,
   resolveAdjacentPage,
   safeVideoItem,
   sanitizeSubtitlePaths,
@@ -291,6 +296,121 @@ test('adjacent page checks reject gaps and wrong offsets instead of skipping vid
     null,
   );
   assert.equal(resolveAdjacentPage(1, 60, { offset: 60, items: [] }), null);
+});
+
+test('browse queue pages move directly and clamp to the folder edges', () => {
+  assert.deepEqual(queuePageMove(0, 180, -1), { kind: 'none' });
+  assert.deepEqual(queuePageMove(0, 180, 1), {
+    kind: 'page',
+    offset: 60,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageMove(60, 180, -1), {
+    kind: 'page',
+    offset: 0,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageMove(60, 180, 1), {
+    kind: 'page',
+    offset: 120,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageMove(120, 180, -1), {
+    kind: 'page',
+    offset: 60,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageMove(120, 180, 1), { kind: 'none' });
+  assert.deepEqual(queuePageMove(60, 125, 1), {
+    kind: 'page',
+    offset: 120,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageMove(120, 125, 1), { kind: 'none' });
+  assert.deepEqual(queuePageMove(0, 60, 1), { kind: 'none' });
+  assert.deepEqual(queuePageMove(0, 0, 1), { kind: 'none' });
+  assert.deepEqual(queuePageMove(75, 200, 1), {
+    kind: 'page',
+    offset: 120,
+    limit: 60,
+  });
+});
+
+test('browse queue ranges report ordinals, spans and page counts', () => {
+  assert.deepEqual(queuePageRange(60, 60, 180), {
+    offset: 60,
+    start: 61,
+    end: 120,
+    total: 180,
+    page: 2,
+    pages: 3,
+    hasPrevPage: true,
+    hasNextPage: true,
+  });
+  assert.deepEqual(queuePageRange(120, 5, 125), {
+    offset: 120,
+    start: 121,
+    end: 125,
+    total: 125,
+    page: 3,
+    pages: 3,
+    hasPrevPage: true,
+    hasNextPage: false,
+  });
+  assert.deepEqual(queuePageRange(0, 60, 60), {
+    offset: 0,
+    start: 1,
+    end: 60,
+    total: 60,
+    page: 1,
+    pages: 1,
+    hasPrevPage: false,
+    hasNextPage: false,
+  });
+  assert.equal(queuePageRange(0, 0, 0), null);
+});
+
+test('browse page requests stay independent from playback adjacency', () => {
+  assert.deepEqual(queuePageRequest('folder', 60, 180, 1), {
+    parent: 'folder',
+    offset: 120,
+    limit: 60,
+  });
+  assert.deepEqual(adjacentQueueMove(0, 60, 60, 180, 1), {
+    kind: 'in-window',
+    index: 1,
+  });
+  assert.deepEqual(adjacentQueueMove(59, 60, 60, 180, 1), {
+    kind: 'load-page',
+    direction: 1,
+    offset: 120,
+    limit: 60,
+  });
+});
+
+test('browse paging keeps the shared root path instead of rejecting it', () => {
+  assert.equal(parentRel('root-clip.mp4'), '');
+  assert.deepEqual(queuePageRequest(parentRel('root-clip.mp4'), 0, 180, 1), {
+    parent: '',
+    offset: 60,
+    limit: 60,
+  });
+  assert.deepEqual(queuePageRequest('', 60, 180, -1), {
+    parent: '',
+    offset: 0,
+    limit: 60,
+  });
+  assert.equal(queuePageRequest('', 0, 60, 1), null);
+  assert.equal(queuePageRequest('', 180, 180, 1), null);
+});
+
+test('arrow seek shortcuts keep ±10s and add ±60s with Shift', () => {
+  assert.equal(arrowSeekDelta('ArrowLeft', false), -10);
+  assert.equal(arrowSeekDelta('ArrowRight', false), 10);
+  assert.equal(arrowSeekDelta('ArrowLeft', true), -60);
+  assert.equal(arrowSeekDelta('ArrowRight', true), 60);
+  assert.equal(arrowSeekDelta('j', true), null);
+  assert.equal(arrowSeekDelta('ArrowUp', true), null);
 });
 
 test('watch errors map permissions, missing files, networks and media failures', () => {

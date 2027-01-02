@@ -2,6 +2,8 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   FastForward,
   ListVideo,
   LoaderCircle,
@@ -84,6 +86,18 @@ export function PlayerControls({
         </button>
         <button
           type="button"
+          className="watch-control-button watch-jump-button"
+          onClick={() => onSeekBy(-60)}
+          disabled={!ready}
+          aria-label="后退 60 秒"
+          aria-keyshortcuts="Shift+ArrowLeft"
+          title="后退 60 秒（Shift+←）"
+        >
+          <ChevronsLeft size={16} aria-hidden="true" />
+          <span className="watch-control-label">-60秒</span>
+        </button>
+        <button
+          type="button"
           className="watch-control-button"
           onClick={() => onSeekBy(-10)}
           disabled={!ready}
@@ -121,6 +135,18 @@ export function PlayerControls({
         >
           <FastForward size={16} aria-hidden="true" />
           <span className="watch-control-label">+10秒</span>
+        </button>
+        <button
+          type="button"
+          className="watch-control-button watch-jump-button"
+          onClick={() => onSeekBy(60)}
+          disabled={!ready}
+          aria-label="前进 60 秒"
+          aria-keyshortcuts="Shift+ArrowRight"
+          title="前进 60 秒（Shift+→）"
+        >
+          <ChevronsRight size={16} aria-hidden="true" />
+          <span className="watch-control-label">+60秒</span>
         </button>
         <button
           type="button"

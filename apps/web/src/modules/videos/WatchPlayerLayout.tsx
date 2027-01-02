@@ -21,6 +21,7 @@ import type { PlayerSubtitlesController } from './usePlayerSubtitles';
 
 export interface WatchPlayerView {
   mode: 'server' | 'local';
+  workspaceId?: string;
   title: string;
   contextLabel: string;
   currentPath?: string;
@@ -210,9 +211,11 @@ export function WatchPlayerLayout(view: WatchPlayerView) {
         <WatchQueue
           open={queueOpen}
           mode={view.queue.mode}
+          workspaceId={view.workspaceId}
           items={view.queue.items}
           currentPath={view.currentPath}
           currentOrdinal={currentOrdinal}
+          offset={view.queue.offset}
           total={view.queue.total}
           loading={view.queue.loading}
           error={view.queue.error}

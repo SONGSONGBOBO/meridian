@@ -7,7 +7,7 @@ import {
   type SyntheticEvent,
 } from 'react';
 import { toast } from 'sonner';
-import { PLAYBACK_RATES, mediaErrorMessage } from './WatchUtils';
+import { PLAYBACK_RATES, arrowSeekDelta, mediaErrorMessage } from './WatchUtils';
 
 interface UsePlayerPlaybackOptions {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -570,7 +570,12 @@ export function usePlayerPlayback({
         return;
       }
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (target?.closest('input,textarea,select,[contenteditable="true"]')) return;
+      if (
+        target?.isContentEditable ||
+        target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')
+      ) {
+        return;
+      }
       const key = event.key;
       if (key === 'Escape') {
         if (document.fullscreenElement) return;
@@ -583,18 +588,24 @@ export function usePlayerPlayback({
         target?.closest('button,a,[role="button"],[role="menuitem"]'),
       );
       if ((key === ' ' || key === 'Enter' || lower === 'k') && interactive) return;
+      const arrowDelta = arrowSeekDelta(key, event.shiftKey);
+      if (arrowDelta !== null) {
+        event.preventDefault();
+        actionsRef.current.seekBy(arrowDelta);
+        return;
+      }
       if (key === ' ' || lower === 'k') {
         if (event.repeat) return;
         event.preventDefault();
         actionsRef.current.togglePlay();
         return;
       }
-      if (key === 'ArrowLeft' || lower === 'j') {
+      if (lower === 'j') {
         event.preventDefault();
         actionsRef.current.seekBy(-10);
         return;
       }
-      if (key === 'ArrowRight' || lower === 'l') {
+      if (lower === 'l') {
         event.preventDefault();
         actionsRef.current.seekBy(10);
         return;

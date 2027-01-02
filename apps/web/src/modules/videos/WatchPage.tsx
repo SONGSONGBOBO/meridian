@@ -424,6 +424,7 @@ function LocalPlayer({
 
   const view: WatchPlayerView = {
     mode: 'local',
+    workspaceId: system.workspaceId,
     title: item.title,
     contextLabel: '本机临时文件 · 不上传 · 刷新后失效',
     currentPath: item.path,
@@ -711,6 +712,7 @@ function ServerWatch({
 
   const view: WatchPlayerView = {
     mode: 'server',
+    workspaceId: system.workspaceId,
     title: baseItem.title,
     contextLabel: parentRel(serverPath) || '共享空间',
     currentPath: serverPath,
