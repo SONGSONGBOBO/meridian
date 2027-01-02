@@ -18,11 +18,15 @@ struct Checks {
             case "--ui-movie": try await movie(URL(fileURLWithPath: args[2]), seconds: 60)
             case "--playback":
                 try playbackProgress()
+                try await PlayerQueueChecks.run()
                 try await checkMP4Compatibility()
+            case "--folder-media": try folderMediaChecks()
             case "--live": try await live(address: args[2])
             case "--mac-ui": try await macUI(address: args[2])
             default:
                 try unit()
+                try folderMediaChecks()
+                try await PlayerQueueChecks.run()
                 try signingChecks()
                 try discoveryChecks()
                 try playbackProgress()
@@ -293,6 +297,37 @@ struct Checks {
         print("2,000 files, first 60", firstStart.duration(to: deepStart), "last 20", deepStart.duration(to: .now))
         try check(first.entries.count == 60 && first.next == 60 && last.entries.count == 20
                   && last.next == nil && last.entries.last?.name == "item1999.txt", "Deep page")
+        let rootVideos = try await client.folderMedia(path: "", kind: "video")
+        let rootAnchor = try await client.folderMedia(path: "", kind: "video",
+                                                      around: "星空 + 海 #1.mp4")
+        try check(rootVideos.offset == 0 && rootVideos.total == 1 &&
+                  rootVideos.entries.map(\.path) == ["星空 + 海 #1.mp4"] &&
+                  rootVideos.entries.first?.kind == "video" &&
+                  rootAnchor.offset == 0 && rootAnchor.total == 1 &&
+                  rootAnchor.entries.map(\.path) == ["星空 + 海 #1.mp4"],
+                  "Live root folder media special characters")
+        let mixed = "large/mixed"
+        let mixedVideos = try await client.folderMedia(path: mixed, kind: "video")
+        let expectedVideos = (1...60).map { "第\($0)集 + 海 #\($0).mp4" }
+        try check(mixedVideos.offset == 0 && mixedVideos.total == 61 &&
+                  mixedVideos.entries.map(\.name) == expectedVideos &&
+                  mixedVideos.entries.allSatisfy {
+                      $0.kind == "video" && $0.path == mixed + "/" + $0.name
+                  }, "Live mixed video natural order and filtering")
+        let mixedVideoTail = try await client.folderMedia(path: mixed, kind: "video", offset: 60)
+        let video61 = mixed + "/第61集 + 海 #61.mp4"
+        try check(mixedVideoTail.offset == 60 && mixedVideoTail.total == 61 &&
+                  mixedVideoTail.entries.map(\.path) == [video61],
+                  "Live mixed video page boundary")
+        let audio61 = "曲目 61 + 海 #61.mp3"
+        let mixedAudio = try await client.folderMedia(path: mixed, kind: "audio",
+                                                      around: mixed + "/" + audio61)
+        let expectedAudioTail = (61...65).map { mixed + "/曲目 \($0) + 海 #\($0).mp3" }
+        try check(mixedAudio.offset == 60 && mixedAudio.total == 65 &&
+                  mixedAudio.entries.map(\.path) == expectedAudioTail &&
+                  mixedAudio.entries.allSatisfy { $0.kind == "audio" },
+                  "Live mixed audio anchor and natural order")
+        print("Passed live folder media ordering, special characters, anchors and pagination")
         try check(try await client.text("identity.txt") == "Meridian", "Text")
         let search = try await client.page(.directory(""), query: "星空", offset: 0)
         let library = try await client.page(.library, query: "", offset: 0)

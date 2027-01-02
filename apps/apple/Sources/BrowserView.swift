@@ -11,6 +11,7 @@ struct BrowserView: View {
     private var searchPrompt: String { source == .library ? "搜索影片" : "搜索此目录" }
     private var cardWidth: CGFloat { television ? 360 : (typeSize.isAccessibilitySize ? 280 : 152) }
     @State private var featured: Entry?
+    @State private var playing: Entry?
     #if os(tvOS)
     @FocusState private var focused: Entry?
     #endif
@@ -34,7 +35,16 @@ struct BrowserView: View {
             }
             #endif
         }
-        .task(id: "\(catalog.revision):" + query) {
+        #if os(macOS)
+        .sheet(item: $playing) { entry in
+            PlayerScreen(connection: connection, entry: entry, resume: true)
+        }
+        #else
+        .fullScreenCover(item: $playing) { entry in
+            PlayerScreen(connection: connection, entry: entry, resume: true)
+        }
+        #endif
+        .task(id: "\(catalog.revision):\(catalog.filter.rawValue):" + query) {
             if catalog.loadedQuery != query { featured = nil }
             await catalog.show(client: connection.client)
         }
@@ -99,6 +109,7 @@ struct BrowserView: View {
                 #if os(tvOS)
                 tvHeader
                 #endif
+                folderControls
                 if !catalog.entries.isEmpty {
                     if source == .library {
                         #if !os(tvOS)
@@ -151,6 +162,91 @@ struct BrowserView: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private var showsFolderFilter: Bool {
+        source.supportsFolderFilter && query.isEmpty
+    }
+
+    @ViewBuilder private var folderControls: some View {
+        if showsFolderFilter {
+            #if os(tvOS)
+            HStack(spacing: 24) {
+                filterControls
+                Spacer(minLength: 16)
+                playAllButton
+            }
+            #else
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    filterControls.frame(width: 300)
+                    Spacer(minLength: 12)
+                    playAllButton
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    filterControls.frame(maxWidth: .infinity)
+                    playAllButton
+                }
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder private var filterControls: some View {
+        #if os(tvOS)
+        HStack(spacing: 18) {
+            ForEach(FolderFilter.allCases) { item in
+                Button {
+                    catalog.filter = item
+                } label: {
+                    Label(item.title, systemImage: catalog.filter == item ? "checkmark.circle.fill" : item.symbol)
+                        .font(.headline)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 52)
+                }
+                .buttonStyle(.card)
+                .accessibilityIdentifier("folder.filter.\(item.rawValue)")
+                .accessibilityAddTraits(catalog.filter == item ? .isSelected : [])
+            }
+        }
+        #else
+        Picker("目录筛选", selection: $catalog.filter) {
+            ForEach(FolderFilter.allCases) { item in
+                Text(item.title).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("目录筛选")
+        .accessibilityIdentifier("folder.filter")
+        #endif
+    }
+
+    @ViewBuilder private var playAllButton: some View {
+        if let entry = playAllEntry {
+            Button {
+                playing = entry
+            } label: {
+                Label(playAllTitle, systemImage: "play.fill")
+            }
+            .accessibilityIdentifier("folder.playAll")
+            #if os(tvOS)
+            .buttonStyle(.card)
+            #else
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            #endif
+        }
+    }
+
+    private var playAllEntry: Entry? {
+        guard let kind = catalog.filter.kind,
+              catalog.loadedFilter == catalog.filter,
+              catalog.loadedQuery == query else { return nil }
+        return catalog.entries.first { $0.kind == kind && $0.size > 0 }
+    }
+
+    private var playAllTitle: String {
+        catalog.filter == .audio ? "播放全部音乐" : "播放全部视频"
+    }
+
     private func more(_ offset: Int) async {
         await catalog.load(client: connection.client, query: query, offset: offset)
     }
@@ -167,7 +263,16 @@ struct BrowserView: View {
                 Button("浏览文件") { openFiles?() }
             }
         } else {
-            ContentUnavailableView("目录为空", systemImage: "folder")
+            switch catalog.filter {
+            case .all:
+                ContentUnavailableView("目录为空", systemImage: "folder")
+            case .video:
+                ContentUnavailableView("此目录没有视频", systemImage: "film",
+                                       description: Text("可切换到「全部」查看其他文件。"))
+            case .audio:
+                ContentUnavailableView("此目录没有音乐", systemImage: "music.note",
+                                       description: Text("可切换到「全部」查看其他文件。"))
+            }
         }
     }
 }

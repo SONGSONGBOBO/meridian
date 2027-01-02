@@ -91,6 +91,80 @@ final class ViewerUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 5))
         XCTAssertTrue(play.label.contains("继续播放") && play.label != checkpoint,
                       "Reopening a movie must advance the checkpoint")
+        if !play.hasFocus {
+            for _ in 0..<2 where !play.hasFocus { remote.press(.left) }
+        }
+        XCTAssertTrue(play.hasFocus)
+        remote.press(.select)
+        let playerVideo = app.descendants(matching: .any)["player.video"]
+        XCTAssertTrue(playerVideo.waitForExistence(timeout: 5))
+        remote.press(.playPause)
+        capture("tvControls")
+        func focusWithRemote(_ element: XCUIElement) {
+            if !element.hasFocus { remote.press(.up) }
+            for _ in 0..<6 where !element.hasFocus {
+                let focused = app.cells.matching(
+                    NSPredicate(format: "hasFocus == true")).firstMatch
+                remote.press(focused.exists &&
+                    focused.frame.midX > element.frame.midX ? .left : .right)
+            }
+        }
+        let playlistButton = app.cells.matching(
+            NSPredicate(format: "label == %@", "播放列表")).firstMatch
+        XCTAssertTrue(playlistButton.waitForExistence(timeout: 5))
+        focusWithRemote(playlistButton)
+        XCTAssertTrue(playlistButton.hasFocus, "Playlist control did not receive focus")
+        remote.press(.select)
+        let queuePanel = app.descendants(matching: .any)["player.queue.panel"]
+        XCTAssertTrue(queuePanel.waitForExistence(timeout: 5))
+        let currentRow = app.buttons.matching(
+            NSPredicate(format: "hasFocus == true AND label CONTAINS %@", "正在播放")).firstMatch
+        XCTAssertTrue(currentRow.waitForExistence(timeout: 5))
+        let currentLabel = currentRow.label
+        let rowNumbers = currentLabel.split(separator: " ").compactMap { Int($0) }
+        let currentNumber = try XCTUnwrap(rowNumbers.first,
+                                          "Cannot read current playlist position: \(currentLabel)")
+        let total = try XCTUnwrap(rowNumbers.dropFirst().first,
+                                  "Cannot read playlist total: \(currentLabel)")
+        XCTAssertEqual(total, 32, "Playlist row did not report all 32 videos")
+        let targetNumber = currentNumber < total ? currentNumber + 1 : currentNumber - 1
+        let targetRow = app.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "\(targetNumber) / \(total) ")).firstMatch
+        if currentNumber < total {
+            remote.press(.down)
+        } else {
+            remote.press(.up)
+        }
+        let targetFocused = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasFocus == true"), object: targetRow)
+        XCTAssertEqual(XCTWaiter().wait(for: [targetFocused], timeout: 4), .completed,
+                       "Next playlist row did not receive focus")
+        remote.press(.select)
+        let selectionClosed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: queuePanel)
+        XCTAssertEqual(XCTWaiter().wait(for: [selectionClosed], timeout: 5), .completed,
+                       "Playlist panel did not close after selection")
+        XCTAssertTrue(playerVideo.waitForExistence(timeout: 8))
+        focusWithRemote(playlistButton)
+        XCTAssertTrue(playlistButton.hasFocus, "Playlist control did not regain focus")
+        remote.press(.select)
+        XCTAssertTrue(queuePanel.waitForExistence(timeout: 5))
+        let targetPlaying = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format:
+                "label BEGINSWITH %@ AND label CONTAINS %@ AND hasFocus == true",
+                "\(targetNumber) / \(total) ", "正在播放"),
+            object: targetRow)
+        XCTAssertEqual(XCTWaiter().wait(for: [targetPlaying], timeout: 5), .completed,
+                       "Selected playlist row was not highlighted as playing")
+        capture("tvQueueNext")
+        remote.press(.menu)
+        let panelClosed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: queuePanel)
+        XCTAssertEqual(XCTWaiter().wait(for: [panelClosed], timeout: 5), .completed,
+                       "Playlist panel did not close")
+        remote.press(.menu)
+        if !play.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
         remote.press(.menu)
         XCTAssertTrue(movies.firstMatch.waitForExistence(timeout: 5))
         capture("back")
@@ -129,6 +203,76 @@ final class ViewerUITests: XCTestCase {
         device.orientation = .portrait
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 4))
+        back.tap()
+        XCTAssertTrue(movies.firstMatch.waitForExistence(timeout: 5))
+        let selectionMovie = movies.element(boundBy: 1)
+        XCTAssertTrue(selectionMovie.waitForExistence(timeout: 5))
+        let selectionTitle = selectionMovie.label
+        XCTAssertFalse(selectionTitle.isEmpty)
+        selectionMovie.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        if app.buttons["从头播放"].exists {
+            app.buttons["从头播放"].tap()
+        } else {
+            play.tap()
+        }
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        let playerVideo = app.descendants(matching: .any)["player.video"]
+        XCTAssertTrue(playerVideo.waitForExistence(timeout: 8))
+        let queueButton = app.buttons["player.queue"]
+        let queueReady = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", "共 32 项"), object: queueButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [queueReady], timeout: 8), .completed,
+                       "Directory queue did not load all 32 videos")
+        queueButton.tap()
+        let queuePanel = app.descendants(matching: .any)["player.queue.panel"]
+        XCTAssertTrue(queuePanel.waitForExistence(timeout: 5))
+        capture("queue")
+        let queueValue = queueButton.value as? String ?? ""
+        let currentNumber = try XCTUnwrap(
+            queueValue.split(separator: " ").compactMap { Int($0) }.first,
+            "Cannot read current queue position: \(queueValue)")
+        let currentRow = app.buttons["player.queue.row.\(currentNumber - 1)"]
+        XCTAssertTrue(currentRow.waitForExistence(timeout: 4))
+        XCTAssertTrue(currentRow.label.contains(selectionTitle) &&
+                      currentRow.label.contains("正在播放"),
+                      "Unexpected current queue row: \(currentRow.label)")
+        let targetIndex = currentNumber < 32 ? currentNumber : currentNumber - 2
+        let targetRow = app.buttons["player.queue.row.\(targetIndex)"]
+        XCTAssertTrue(targetRow.waitForExistence(timeout: 4))
+        let targetPrefix = "\(targetIndex + 1) / 32 "
+        XCTAssertTrue(targetRow.label.hasPrefix(targetPrefix),
+                      "Unexpected target queue row: \(targetRow.label)")
+        let targetTitle = String(targetRow.label.dropFirst(targetPrefix.count))
+        XCTAssertFalse(targetTitle.isEmpty)
+        targetRow.tap()
+        let switched = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@",
+                                   "第 \(targetIndex + 1) 项，共 32 项"),
+            object: queueButton)
+        XCTAssertEqual(XCTWaiter().wait(for: [switched], timeout: 8), .completed,
+                       "Queue selection did not change the current item")
+        let selectionClosed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: queuePanel)
+        XCTAssertEqual(XCTWaiter().wait(for: [selectionClosed], timeout: 5), .completed,
+                       "Playback queue stayed open after selection")
+        XCTAssertTrue(app.staticTexts[targetTitle].waitForExistence(timeout: 8),
+                      "Player did not switch to \(targetTitle)")
+        XCTAssertTrue(playerVideo.waitForExistence(timeout: 8))
+        capture("switched")
+        queueButton.tap()
+        let switchedRow = app.buttons["player.queue.row.\(targetIndex)"]
+        XCTAssertTrue(switchedRow.waitForExistence(timeout: 4))
+        XCTAssertTrue(switchedRow.label.contains(targetTitle) &&
+                      switchedRow.label.contains("正在播放"),
+                      "Selected queue row is not marked as playing: \(switchedRow.label)")
+        app.buttons["player.queue.close"].tap()
+        let queueClosed = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"), object: queuePanel)
+        XCTAssertEqual(XCTWaiter().wait(for: [queueClosed], timeout: 5), .completed,
+                       "Playback queue did not close")
+        done.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(movies.firstMatch.waitForExistence(timeout: 5))
         func section(_ name: String) {

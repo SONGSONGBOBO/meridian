@@ -45,6 +45,37 @@ enum Source: Hashable {
     case directory(String)
 
     var searchable: Bool { self != .directory("@locations") }
+
+    var supportsFolderFilter: Bool {
+        if case let .directory(path) = self { return path != "@locations" }
+        return false
+    }
+}
+
+enum FolderFilter: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case all
+    case video
+    case audio
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .all: "全部"
+        case .video: "视频"
+        case .audio: "音乐"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "square.grid.2x2"
+        case .video: "film"
+        case .audio: "music.note"
+        }
+    }
+
+    var kind: String? { self == .all ? nil : rawValue }
 }
 
 struct Page {
@@ -91,7 +122,7 @@ struct LibraryPage: Decodable {
     }
 }
 
-private struct DirectoryPage: Decodable {
+struct DirectoryPage: Decodable {
     struct File: Decodable {
         let name: String
         let path: String
@@ -160,8 +191,10 @@ final class BrowsingHistory {
 final class Catalog {
     let source: Source
     var search = ""
+    var filter = FolderFilter.all
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private(set) var loadedQuery: String?
+    private(set) var loadedFilter: FolderFilter?
     private(set) var revision = 0
     @ObservationIgnored private var handledRevision = 0
     private(set) var entries: [Entry] = []
@@ -176,24 +209,39 @@ final class Catalog {
 
     func refresh() {
         loadedQuery = nil
+        loadedFilter = nil
         revision += 1
     }
 
     func show(client: Client) async {
-        guard loadedQuery != query, !Task.isCancelled else { return }
+        let activeFilter = effectiveFilter(for: query)
+        guard loadedQuery != query || loadedFilter != activeFilter, !Task.isCancelled else { return }
         let manual = handledRevision != revision
         handledRevision = revision
-        await load(client: client, query: query, refresh: manual)
+        await load(client: client, query: query, filter: activeFilter, refresh: manual)
     }
 
     func load(client: Client, query: String, offset: Int = 0, refresh: Bool = false) async {
-        if offset != 0 && (loading || offset != next || loadedQuery != query) { return }
+        let activeFilter = effectiveFilter(for: query)
+        if offset != 0 && (loading || offset != next || loadedQuery != query || loadedFilter != activeFilter) {
+            return
+        }
+        await load(client: client, query: query, filter: activeFilter, offset: offset, refresh: refresh)
+    }
+
+    private func effectiveFilter(for query: String) -> FolderFilter {
+        source.supportsFolderFilter && query.isEmpty ? filter : .all
+    }
+
+    private func load(client: Client, query: String, filter: FolderFilter, offset: Int = 0,
+                      refresh: Bool = false) async {
         generation += 1
         let current = generation
         loading = true
         failure = nil
         if offset == 0 {
             loadedQuery = nil
+            loadedFilter = nil
             seen.removeAll(keepingCapacity: true)
             entries.removeAll(keepingCapacity: true)
             next = nil
@@ -201,10 +249,19 @@ final class Catalog {
         }
         defer { if current == generation { loading = false } }
         do {
-            if offset == 0 && !query.isEmpty && !refresh {
-                try await Task.sleep(for: .milliseconds(330))
+            let result: Page
+            if case let .directory(path) = source, let kind = filter.kind {
+                let media = try await client.folderMedia(path: path, kind: kind, offset: offset)
+                let remaining = media.total - media.offset
+                let following = remaining > FolderMediaPage.pageSize
+                    ? media.offset + FolderMediaPage.pageSize : nil
+                result = Page(entries: media.entries, next: following)
+            } else {
+                if offset == 0 && !query.isEmpty && !refresh {
+                    try await Task.sleep(for: .milliseconds(330))
+                }
+                result = try await client.page(source, query: query, offset: offset, refresh: refresh)
             }
-            let result = try await client.page(source, query: query, offset: offset, refresh: refresh)
             guard current == generation, !Task.isCancelled else { return }
             var page = result.entries.filter { seen.insert($0.path).inserted }
             // Keep the illustration with the item through navigation and favorites.
@@ -213,6 +270,7 @@ final class Catalog {
             }
             entries.append(contentsOf: page)
             loadedQuery = query
+            loadedFilter = filter
             next = result.next
             truncated = result.truncated
         } catch {
