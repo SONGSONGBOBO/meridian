@@ -18,6 +18,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const WATCH_CHANNEL_CAPACITY: usize = 256;
 const WATCH_PENDING_LIMIT: usize = 2048;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(180);
@@ -188,6 +191,8 @@ fn prepare_watcher(roots: Vec<PathBuf>, recursive: bool) -> Result<WatchParts, S
         return Err("媒体来源数量超过监听上限".into());
     }
     let mut normalized = Vec::new();
+    #[cfg(target_os = "macos")]
+    let mut identities = macos::RootIdentities::default();
     for root in roots {
         let metadata = std::fs::symlink_metadata(&root)
             .map_err(|error| bounded_error("无法访问媒体来源目录", error))?;
@@ -203,6 +208,8 @@ fn prepare_watcher(roots: Vec<PathBuf>, recursive: bool) -> Result<WatchParts, S
             return Err("媒体来源不能监听磁盘或文件系统根目录".into());
         }
         if !normalized.contains(&canonical) {
+            #[cfg(target_os = "macos")]
+            identities.record(&canonical, &metadata);
             normalized.push(canonical);
         }
     }
@@ -230,7 +237,15 @@ fn prepare_watcher(roots: Vec<PathBuf>, recursive: bool) -> Result<WatchParts, S
     let callback_overflow = Arc::clone(&overflow);
     let config = Config::default().with_follow_symlinks(false);
     let mut watcher = RecommendedWatcher::new(
-        move |result| {
+        move |result: notify::Result<Event>| {
+            #[cfg(target_os = "macos")]
+            let result = match result {
+                Ok(event) => match identities.classify(event) {
+                    Some(event) => Ok(event),
+                    None => return,
+                },
+                Err(error) => Err(error),
+            };
             if let Err(error) = callback_tx.try_send(result) {
                 if matches!(error, mpsc::error::TrySendError::Full(_)) {
                     callback_overflow.store(true, Ordering::Release);
