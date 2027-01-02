@@ -12,26 +12,28 @@ const MAX_BATCH_PATHS: usize = 128;
 pub(super) struct PendingHint {
     pub(super) remove: bool,
     pub(super) upsert: bool,
+    pub(super) unpaired_rename: bool,
 }
 
 impl PendingHint {
     pub(super) fn remove_only() -> Self {
         Self {
             remove: true,
-            upsert: false,
+            ..Self::default()
         }
     }
 
     pub(super) fn upsert_only() -> Self {
         Self {
-            remove: false,
             upsert: true,
+            ..Self::default()
         }
     }
 
     fn merge(&mut self, other: Self) {
         self.remove |= other.remove;
         self.upsert |= other.upsert;
+        self.unpaired_rename |= other.unpaired_rename;
     }
 }
 
@@ -114,6 +116,59 @@ struct UpsertWork {
     relative: String,
 }
 
+// FSEvents reports unpaired renames. On a case-insensitive volume both names
+// can still stat as files. Only inspect the parent when the event matches an
+// indexed file. Never replace an existing case-sensitive sibling.
+fn case_rename(
+    active: &ActiveIndex,
+    root: &Path,
+    data_dir: &Path,
+    path: &Path,
+    relative: &str,
+) -> Option<(RemovalWork, UpsertWork)> {
+    let old = active
+        .catalog
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .indexed_file_name(relative)?
+        .to_owned();
+    let folded = old.to_lowercase();
+    let mut actual = None;
+    for entry in std::fs::read_dir(path.parent()?).ok()? {
+        let name = entry.ok()?.file_name();
+        if name == old.as_str() {
+            return None;
+        }
+        let Some(name) = name.to_str() else { continue };
+        if name.to_lowercase() != folded {
+            continue;
+        }
+        if actual.is_some() {
+            return None;
+        }
+        actual = Some(path.with_file_name(name));
+    }
+    let actual = actual?;
+    if classify_path(root, data_dir, &actual) != Scope::Inside
+        || !active.accepts_file(actual.file_name()?.to_str()?)
+        || !matches!(inspect_path(root, &actual), PathState::File)
+    {
+        return None;
+    }
+    let previous = path.with_file_name(old);
+    Some((
+        RemovalWork {
+            relative: relative_key(root, &previous)?,
+            path: previous,
+            hint: PendingHint::remove_only(),
+        },
+        UpsertWork {
+            relative: relative_key(root, &actual)?,
+            path: actual,
+        },
+    ))
+}
+
 pub(super) fn apply_batch(
     inner: &AppInner,
     active: &ActiveIndex,
@@ -136,6 +191,7 @@ pub(super) fn apply_batch(
     let mut queue = VecDeque::from(paths);
     let mut removals: Vec<RemovalWork> = Vec::new();
     let mut upserts: Vec<UpsertWork> = Vec::new();
+    let mut resolved_rename = false;
     while let Some((path, hint)) = queue.pop_front() {
         if is_paused(inner) {
             result.deferred = true;
@@ -188,6 +244,16 @@ pub(super) fn apply_batch(
                         relative,
                     }),
                     PathState::File => {
+                        if hint.unpaired_rename {
+                            if let Some((from, to)) =
+                                case_rename(active, root, data_dir, &path, &relative)
+                            {
+                                resolved_rename = true;
+                                removals.push(from);
+                                upserts.push(to);
+                                continue;
+                            }
+                        }
                         if hint.remove {
                             removals.push(RemovalWork {
                                 path: path.clone(),
@@ -205,6 +271,14 @@ pub(super) fn apply_batch(
         }
     }
 
+    if resolved_rename {
+        // Either side may have delivered the same pair. Removing a tombstone
+        // twice would incorrectly mark the index as needing a full recheck.
+        removals.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
+        removals.dedup_by(|a, b| a.relative == b.relative);
+        upserts.sort_unstable_by(|a, b| a.relative.cmp(&b.relative));
+        upserts.dedup_by(|a, b| a.relative == b.relative);
+    }
     let mut phase_one = VecDeque::from(removals);
     while let Some(work) = phase_one.pop_front() {
         if is_paused(inner) {
@@ -265,4 +339,48 @@ pub(super) fn is_paused(inner: &AppInner) -> bool {
 
 pub(super) fn mark_dirty(active: &ActiveIndex) -> bool {
     !active.dirty.swap(true, Ordering::AcqRel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::files::find::catalog::{Catalog, ROOT};
+    use crate::{AppService, CoreConfig};
+
+    #[tokio::test]
+    async fn unpaired_case_rename_uses_disk_spelling_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let mut config = CoreConfig::new(tmp.path().join("share"), data.clone());
+        config.discover_tools = false;
+        let service = AppService::new(config).await.unwrap();
+        let root = service.root().canonicalize().unwrap();
+        let old = root.join("case.txt");
+        let new = root.join("CASE.txt");
+        std::fs::write(&new, b"new").unwrap();
+        let hint = PendingHint {
+            unpaired_rename: true,
+            ..PendingHint::upsert_only()
+        };
+        // A single destination event must suffice. Some systems report both.
+        for paths in [
+            vec![(new.clone(), hint)],
+            vec![(old.clone(), hint), (new.clone(), hint)],
+        ] {
+            let mut catalog = Catalog::new();
+            catalog.push(ROOT, "case.txt", false).unwrap();
+            let active = ActiveIndex {
+                canonical: root.clone(),
+                logical: String::new(),
+                kinds: Vec::new(),
+                catalog: std::sync::Arc::new(std::sync::RwLock::new(catalog)),
+                dirty: Default::default(),
+            };
+            let result = apply_batch(&service.inner, &active, &root, &data, paths);
+            assert!(result.changed && !result.needs_recheck && result.fatal.is_none());
+            let catalog = active.catalog.read().unwrap();
+            assert_eq!(catalog.search("case", "", "", 10).0, ["CASE.txt"]);
+        }
+        service.shutdown().await;
+    }
 }

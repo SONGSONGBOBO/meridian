@@ -353,6 +353,10 @@ fn ingest_event(
         EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
             PendingHint::remove_only()
         }
+        EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => PendingHint {
+            unpaired_rename: true,
+            ..PendingHint::upsert_only()
+        },
         _ => PendingHint::upsert_only(),
     };
     let mut activity = false;

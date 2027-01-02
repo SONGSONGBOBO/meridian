@@ -275,6 +275,17 @@ impl Catalog {
         (hits, truncated)
     }
 
+    #[cfg(feature = "library")]
+    pub(super) fn indexed_file_name(&self, relative: &str) -> Option<&str> {
+        let (parent, name) = match relative.rsplit_once('/') {
+            Some((dir, name)) => (self.resolve_exact_dir(dir)?, name),
+            None => (ROOT, relative),
+        };
+        let id = self.lookup_child_or_folded(parent, name)?;
+        (!self.entries[id as usize].is_dir())
+            .then(|| name_str_for(&self.entries, &self.name_pool, id))
+    }
+
     #[cfg(any(feature = "library", test))]
     pub(crate) fn apply_change(&mut self, relative: &str, exists: bool) -> bool {
         if relative.is_empty() {
