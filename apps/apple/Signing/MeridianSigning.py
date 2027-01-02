@@ -1,7 +1,7 @@
 """Meridian's macOS signing worker. One bounded operation per invocation.
 
 Use Apple's Xcode account, Keychain and CoreDevice. No passwords, network
-listeners, background daemons or process launch/termination commands.
+listeners or background daemons. Manual TV updates can close the installed app.
 """
 import argparse
 import contextlib
@@ -252,6 +252,34 @@ def activity(device):
         return process_state(result.get("runningProcesses"), device["platform"])
     except Problem:
         return "unknown"
+
+
+def close_tv_app(device, current):
+    """Close only the verified installation selected for a manual TV update."""
+    require(device["platform"] == "tvOS", "只能为 Apple TV 手动关闭应用。")
+    if not current.get("installed"):
+        return
+    result = core(["device", "info", "apps", "--bundle-id", BUNDLE, "--include-default-apps"], device)
+    apps = [app for app in result["apps"] if app.get("bundleIdentifier") == BUNDLE]
+    require(len(apps) == 1 and apps[0].get("builtByDeveloper") is True and
+            isinstance(apps[0].get("url"), str) and token(apps[0]["url"]) == current.get("location"),
+            "无法确认电视上安装的应用，已停止更新。")
+    location = urllib.parse.urlsplit(apps[0]["url"])
+    path = urllib.parse.unquote(location.path).rstrip("/")
+    require(location.scheme == "file" and not location.netloc and Path(path).name == APP,
+            "无法确认电视上的应用路径，已停止更新。")
+    result = core(["device", "info", "processes"], device, timeout=10)
+    rows = result.get("runningProcesses")
+    require(isinstance(rows, list) and process_state(rows, "tvOS") != "unknown",
+            "无法确认电视上的进程，已停止更新。")
+    executable = path + "/Meridian Viewer"
+    matches = [row for row in rows if isinstance(row, dict) and
+               urllib.parse.unquote(urllib.parse.urlsplit(str(row.get("executable", ""))).path) == executable]
+    require(len(matches) <= 1, "发现多个应用进程，已停止更新。")
+    if matches:
+        pid = matches[0].get("processIdentifier")
+        require(type(pid) is int and pid > 1, "无法确认应用进程，已停止更新。")
+        core(["device", "process", "terminate", "--pid", str(pid), "--kill", "--wait"], device, timeout=15)
 
 
 def profile_file(path):
@@ -591,9 +619,8 @@ class Manager:
         self.event(record, "uncertain", "安装结果尚未核实，暂不重复安装。请连接设备后重新检查，或在核实后清除待安装包。", RETRY)
         return False
 
-    def install(self, device, record):
-        # Both manual and automatic replacement go through this gate. Never
-        # quit, wake, unlock, start or bring a TV application to the foreground.
+    def install(self, device, record, close_tv=False):
+        # Both manual and automatic replacement go through the same final gate.
         require("candidate" in record, "尚无已验证的签名包，请先准备签名。")
         if record.get("submitted"):
             return self.verify_install(device, record)
@@ -605,6 +632,8 @@ class Manager:
             self.clear_stage(record)
             self.event(record, "unchanged", "设备已使用相同有效期的签名，未覆盖。", RECHECK)
             return False
+        if close_tv:
+            close_tv_app(device, current)
         record["activity"] = activity(device)
         blocked = quiet(record["activity"])
         if blocked:
@@ -690,7 +719,7 @@ class Manager:
         record.pop("acknowledged", None)
         self.event(record, "discarded", message, RECHECK)
 
-    def operate(self, action, device, record, root):
+    def operate(self, action, device, record, root, close_tv=False):
         if action == "status":
             return
         if action == "enable":
@@ -704,7 +733,7 @@ class Manager:
         elif action == "update":
             require(not record.get("submitted"), "上次安装结果不明，请先重新检查。")
             if self.prepare(device, record, root, False):
-                self.install(device, record)
+                self.install(device, record, close_tv=close_tv)
         elif action in ("build", "check"):
             team = record["status"].get("team") or configured_team(root, device["platform"])
             require(team, "请在 Xcode 为目标设备设置自动签名和开发团队。")
@@ -715,7 +744,8 @@ class Manager:
                 _, new = build_app(self.home, project, device, team, record["status"], False)
                 self.message = "构建验证成功，签名到期 " + local_time(effective_expiry(new)) + "。未安装。"
 
-    def run(self, action, target=None, root=None, television=False):
+    def run(self, action, target=None, root=None, television=False, close_tv=False):
+        require(not close_tv or (action == "update" and television), "只能在手动更新 Apple TV 时关闭应用。")
         if action in ("disable", "discard"):
             # Both operations are local. They must work when a target has
             # disappeared from CoreDevice or its profile list is ambiguous.
@@ -759,7 +789,7 @@ class Manager:
                 if action == "status" and record.get("submitted"):
                     self.verify_install(device, record)
                 else:
-                    self.operate(action, device, record, root)
+                    self.operate(action, device, record, root, close_tv=close_tv)
             except (Problem, OSError, KeyError, ValueError, TypeError) as exc:
                 reason = str(exc) if isinstance(exc, Problem) else "设备或签名数据不完整，暂停操作。"
                 record["issue"] = reason
@@ -806,6 +836,7 @@ def main():
     parser.add_argument("--target")
     parser.add_argument("--project", type=Path)
     parser.add_argument("--television", action="store_true")
+    parser.add_argument("--close-tv-app", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     error = None
@@ -821,7 +852,7 @@ def main():
             restore_profiles(HOME)
             manager = Manager()
             require(args.action in ("status", "tick") or args.target or args.television, "请指定目标设备。")
-            manager.run(args.action, args.target, args.project, args.television)
+            manager.run(args.action, args.target, args.project, args.television, args.close_tv_app)
     except Problem as exc:
         error = str(exc)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, plistlib.InvalidFileException):

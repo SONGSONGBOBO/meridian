@@ -109,6 +109,18 @@ class SigningTests(unittest.TestCase):
         self.manager.run("update", "tv", self.home)
         self.install_app.assert_not_called()
 
+    def test_manual_tv_update_closes_app_before_install(self):
+        self.mock("close_tv_app")
+        self.manager.run("update", "1234567890ABCDEF", self.home, television=True, close_tv=True)
+        self.close_tv_app.assert_called_once()
+        self.install_app.assert_called_once()
+
+    def test_manual_tv_update_does_not_install_if_close_fails(self):
+        self.mock("close_tv_app", side_effect=signing.Problem("无法关闭应用"))
+        with self.assertRaises(signing.Problem):
+            self.manager.run("update", "1234567890ABCDEF", self.home, television=True, close_tv=True)
+        self.install_app.assert_not_called()
+
     def test_manual_same_profile_requires_idle_and_cannot_claim_success_on_timeout(self):
         self.build_app.return_value = self.product, dict(NEW, expiry=OLD["expiry"], profile="OLD")
         self.check_app.return_value = self.build_app.return_value[1]
@@ -390,6 +402,29 @@ class SigningTests(unittest.TestCase):
 
 
 class AppleToolTests(unittest.TestCase):
+    def test_manual_close_targets_only_verified_installed_app(self):
+        url = "file:///private/Apps/Meridian%20Viewer.app/"
+        current = dict(OLD, location=signing.token(url))
+        app = {"bundleIdentifier": signing.BUNDLE, "builtByDeveloper": True, "url": url}
+        rows = [dict(executable=url + "Meridian%20Viewer", processIdentifier=800)]
+        with patch.object(signing, "core", side_effect=[{"apps": [app]}, {"runningProcesses": rows}, {}]) as core:
+            signing.close_tv_app(DEVICE, current)
+            self.assertEqual(core.call_args.args[0],
+                             ["device", "process", "terminate", "--pid", "800", "--kill", "--wait"])
+        with patch.object(signing, "core", return_value={"apps": [app]}) as core:
+            with self.assertRaises(signing.Problem):
+                signing.close_tv_app(DEVICE, dict(current, location="different"))
+            self.assertEqual(core.call_count, 1)
+
+    def test_manual_close_does_not_terminate_another_installation(self):
+        url = "file:///private/Apps/Meridian%20Viewer.app/"
+        current = dict(OLD, location=signing.token(url))
+        app = {"bundleIdentifier": signing.BUNDLE, "builtByDeveloper": True, "url": url}
+        rows = [dict(executable="file:///other/Meridian%20Viewer.app/Meridian%20Viewer", processIdentifier=801)]
+        with patch.object(signing, "core", side_effect=[{"apps": [app]}, {"runningProcesses": rows}]) as core:
+            signing.close_tv_app(DEVICE, current)
+            self.assertEqual(core.call_count, 2)
+
     def test_first_install_uses_only_configured_viewer_for_chosen_sdk(self):
         def target(name, platform, bundle, team):
             return dict(target=name, buildSettings=dict(PLATFORM_NAME=platform,
