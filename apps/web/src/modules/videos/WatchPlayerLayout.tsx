@@ -10,6 +10,7 @@ import { ArrowLeft, ListVideo } from 'lucide-react';
 import type { VideoItem } from './model';
 import { watchStageAspect } from './WatchUtils';
 import { PlayerControls } from './PlayerControls';
+import { FilmInfo } from './FrameDetails';
 import { PlayerStage } from './PlayerStage';
 import { WatchQueue } from './WatchQueue';
 import type { PlayerPlaybackController } from './usePlayerPlayback';
@@ -137,6 +138,7 @@ export function WatchPlayerLayout(view: WatchPlayerView) {
           <h1 title={view.title}>{view.title}</h1>
           {view.contextLabel ? <p title={view.contextLabel}>{view.contextLabel}</p> : null}
         </div>
+        {view.sourceUrl && <FilmInfo key={view.sessionKey} video={view.videoRef} />}
         <button
           type="button"
           className="watch-header-button watch-queue-toggle"

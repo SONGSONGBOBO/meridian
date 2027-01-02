@@ -45,6 +45,9 @@ impl AuthState {
         self.share_devices
             .as_ref()
             .and_then(|store| store.validate_and_touch_device(candidate))
+            // This listener has no directory-scoped file view. Never promote an
+            // existing restricted device to a full-share identity.
+            .filter(|device| !device.access.restricted())
             .map(|device| (Some(device.id), device.name, Some(device.permissions)))
     }
 }
@@ -63,6 +66,12 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn device_allows(permissions: DevicePermissions, method: &Method, path: &str) -> bool {
+    if path.starts_with("/api/live/") {
+        return (method == Method::POST && matches!(path, "/api/live/play" | "/api/live/stop"))
+            || (matches!(*method, Method::GET | Method::HEAD)
+                && (matches!(path, "/api/live/catalog" | "/api/live/guide")
+                    || path.starts_with("/api/live/logo/")));
+    }
     if path.starts_with("/api/books/sources/") {
         return method == Method::POST && (path.ends_with("/search") || path.ends_with("/preview"));
     }
@@ -144,6 +153,7 @@ pub(crate) async fn workspace_precondition(
 ) -> Response {
     let path = req.uri().path();
     let changes_disk = path == "/api/files"
+        || path.starts_with("/api/live/")
         || path == "/api/books"
         || path.starts_with("/api/books/")
         || path.starts_with("/api/files/")
@@ -253,7 +263,8 @@ pub(crate) async fn require_token(
     let is_video_thumb = path.starts_with("/api/videos/") && path.ends_with("/thumb");
     let query_allowed = req.method() == Method::GET
         && (matches!(path, "/api/files/raw" | "/api/files/thumb" | "/api/events")
-            || is_video_thumb);
+            || is_video_thumb
+            || (cfg!(feature = "videos") && path.starts_with("/api/live/logo/")));
     let query_token = if query_allowed {
         req.uri().query().and_then(|query| {
             url::form_urlencoded::parse(query.as_bytes())

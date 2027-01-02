@@ -4,6 +4,15 @@ use crate::{error::CoreError, platform::db, service::AppService};
 use std::path::Path;
 
 impl AppService {
+    /// Free space on the volume that holds private media buffers and recordings.
+    pub async fn media_available_bytes(&self) -> Result<Option<u64>, CoreError> {
+        let path = self.inner.config.data_dir.clone();
+        tokio::task::spawn_blocking(move || available_disk_bytes(&path))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(CoreError::Io)
+    }
+
     /// Return the active workspace's indexed file count and reclaimable DB bytes.
     pub(crate) async fn media_index_sizes(&self) -> Result<(u64, u64), CoreError> {
         let mut conn = self.inner.pool.acquire().await?;

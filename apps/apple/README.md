@@ -1,16 +1,36 @@
 # Meridian Viewer · Apple 客户端预览版
 
-原生 SwiftUI 工程面向 tvOS 17、iOS / iPadOS 17 和 macOS 14 及以上。使用现有 Meridian 桌面端共享监听器。Viewer 只读访问共享位置，Mac 上可以与负责文件管理和下载的 Meridian 工作台并存。
+原生 SwiftUI 工程面向 tvOS 17、iOS / iPadOS 17 和 macOS 14 及以上。可以在本机添加直播源，也可以连接 Meridian 桌面端共享监听器。Viewer 只读访问共享位置，Mac 上可以与负责文件管理和下载的 Meridian 工作台并存。
 
 [各设备设计、验收与后续计划](PLAN.md)
+
+## 看直播
+
+**无需电脑**。在配对页点「看直播 · 无需连接电脑」。已配对设备直接打开「直播」标签。主机较旧、未开启直播或未授权时，本机入口仍可用。应用没有预置频道，请只添加可信且有权观看的内容。
+
+1. 点「添加」。单个 HLS 地址选择「直播地址」。一份包含多个频道的 UTF-8 M3U 或 TXT 清单选择「订阅链接」，也可粘贴列表文本。Apple TV 可通过系统输入框填写或粘贴链接。
+2. 推荐 HTTPS。HTTP 仅允许与配对页相同的局域网 IPv4 例外。拒绝内嵌用户名、密码和 Meridian 播放票据的地址。订阅请求不携带主机授权、不跟随重定向，最大 4 MiB，最多 5,000 个频道，每台最多 16 条线路。M3U 订阅支持相对路径、分组、台号和节目表标识。TXT 支持「分组名,#genre#」及「频道名,地址」。同组同台的重复条目会合并为备用线路。
+3. 勾选「将名称和地址保存到本机钥匙串」后，下次可从顶部菜单打开或移除。单独保存的直播地址按添加顺序组成「本机频道」，可以连续换台。重新打开订阅或点刷新会重新读取原地址。粘贴的列表、未保存的源和它们的观看记录只在本次会话内使用。频道收藏和最近观看按电脑工作区、本机频道或订阅隔离，偏好设置中只保存标识摘要。启动并确认画面后才计入最近观看。
+4. 按名称、台号或分组寻找频道，点星标收藏。输入台号后提交可直接选台。播放中可切换频道和线路、暂停、后退或前进 30 秒。Apple TV 用播放暂停键控制，隐藏控制后用上下方向键换台，按确认键重新显示控制。iPhone 和 iPad 轻点画面显示控制，Mac 使用系统播放器的全屏按钮。
+
+**电脑共享**。主机需要开启直播并向本设备共享频道。点频道旁的日历看节目单，只有主机标为可回看且已结束的节目提供「回看」。在「录像」中播放已完成的录制。直播时点更多菜单选择「开启主机时移」，等主机积累分片后即可回退。直连源只能使用流自身提供的可跳转范围。节目单、主机时移、转码和录像依赖主机，录制计划和直播源权限在主机管理。
+
+**播放和解码**。Viewer 通过 [AVPlayer](https://developer.apple.com/documentation/avfoundation/avplayer) 使用系统原生解码路径，保留系统可用的硬件加速。更多菜单的「显示播放信息」同时列出线路、主机处理方式和本机能力。原片播放时，手机、平板和 Mac 可点信息按钮，Apple TV 在开播时短暂显示。能读到已启用视频轨时显示轨道编码，否则列出 H.264、HEVC 的设备能力。[VideoToolbox 硬解查询](https://developer.apple.com/documentation/videotoolbox/vtishardwaredecodesupported(_:)) 只说明设备对该编码的支持。AVPlayer 没有向这里提供本次解码会话的硬件使用标志，因此界面标明「实际解码器未知」。主机编码器名称只描述服务器端转码。
+
+- 主机频道默认请求自动播放。允许直连的线路可在播放器中单独选择。播放地址只接受已配对主机上与本次会话匹配的 HLS 或录像路径。频道、台标和节目单使用带授权的 API，请求播放和停止还会带工作区标识。AVPlayer 和本机订阅请求都不接收 Meridian 令牌。临时票据不写入收藏、偏好设置或钥匙串。
+- 只有 POST /api/live/play 使用独立连接池，允许 42 秒请求等待、45 秒资源总时限，供主机识别视频源和启动 FFmpeg。频道和节目单保留 15 秒请求与 35 秒资源时限，停止请求单独限制为 5 秒。视频帧检查在播放器装入媒体后才计时。
+- 用 [AVPlayerItemVideoOutput](https://developer.apple.com/documentation/avfoundation/avplayeritemvideooutput) 抽样视频帧显示时间，结合媒体时钟检查进度。开播 18 秒内没有连续视频帧，或播放中连续 12 秒画面没有推进，会尝试备用线路。手动暂停时不计时。主机支持时，普通直播和节目回看再依次尝试重封装、转换音轨、硬件转码、允许的软件转码。回看重试始终保留节目起止时间。主机时移只尝试时移线路，录像只按录像 ID 打开。本机直连只切换原始线路，系统无法解码的格式需换源或使用支持转码的电脑。
+- 切台、退到后台、退出和换线时解除播放、释放观察器并请求关闭已有票据。播放请求晚到时也会尝试关闭返回的票据。断网或应用被系统终止时仍需依赖主机超时回收。
 
 ## Apple Watch 伴侣端 · watchOS 10+
 
 1. 在 Xcode 安装 iOS 和 watchOS 平台支持。使用自己的签名时，在 `Common.xcconfig` 中将 `MERIDIAN_BUNDLE_ID` 改为唯一标识，并给 `Meridian` 与 `Meridian Watch` 两个目标选择同一个 Team。手表标识和伴侣关联从这个配置自动生成。
 2. 选择 `Meridian` 方案运行到 iPhone，再选择 `Meridian Watch` 方案运行到已配对的手表。模拟器测试需先将一台 iPhone 与一台 Watch 模拟器配对。Mac 和 Apple TV 的构建不嵌入手表应用。
-3. 在 iPhone 打开 Viewer 并播放影片，保持应用在前台。抬腕打开 Meridian，点中间按钮播放或暂停，左右各跳转 10 秒。首次连接时手表会自动查询状态。看到「已连接 iPhone」时，将手机端切回前台。看到「未连接」时，让设备靠近并解锁 iPhone，点「重新连接」。
+3. 在 iPhone 打开 Viewer 并播放影片或直播，保持应用在前台。抬腕打开 Meridian，点中间按钮播放或暂停。影片模式左右各跳转 10 秒，直播模式显示频道和缓冲状态，左右切换上一台和下一台。首次连接时手表会自动查询状态。看到「已连接 iPhone」时，将手机端切回前台。看到「未连接」时，让设备靠近并解锁 iPhone，点「重新连接」。
 
-手表通过 WatchConnectivity 即时查询当前播放器，手机只返回临时会话 ID、最多 80 个字符的显示名称和播放状态。影片名会显示在配对手表上。切换影片或手机离开前台后，旧会话的指令失效。两端请一起更新，手机只处理当前会话中带有时间戳且在 5 秒内收到的控制指令。手表离开活动状态时清除显示数据，不缓存媒体、不接触主机地址或访问令牌、不排队补发指令。暂不支持独立播放、浏览目录、后台控制、遥控 Apple TV 或 Mac。
+手表通过 WatchConnectivity 即时查询当前播放器，手机只返回临时遥控会话 ID、最多 80 个字符的显示名称及播放状态。片名或频道名会显示在配对手表上。切台、切换影片或手机离开前台后，旧会话的指令失效。两端请一起更新，手机只处理匹配当前会话和媒体类型、带有时间戳且在 5 秒内收到的控制指令。手表离开活动状态时清除遥控数据，不排队补发操作。手机不会传输主机地址、访问令牌、播放票据或直播源地址。不支持浏览电脑目录、后台控制或遥控 Apple TV、Mac。
+
+**手表本机试播**。在手表点「在手表上试播」，自行输入不含用户名、密码和查询参数的公开 HTTPS 视频地址。只在前台使用，停止或退出时清除播放器。使用支持 watchOS 的 [SwiftUI VideoPlayer](https://developer.apple.com/documentation/avkit/videoplayer/init(player:)) 和 AVPlayer，优先请求低码率。旧版 [WatchKit 媒体播放器](https://developer.apple.com/documentation/watchkit/wkinterfacecontroller/presentmediaplayercontroller(with:options:completion:)) 仅支持文件。Apple 的 [watchOS 视频指引](https://developer.apple.com/design/human-interface-guidelines/playing-video) 建议前台短片，未保证连续 HLS 电视直播。手表没有 Viewer 的视频帧输出接口，只检查视频轨、非零画面尺寸和播放进度，无法证明画面持续渲染或正在硬解。该试播入口尚未实机验证，失败时请使用 iPhone 播放并在手表上遥控。
 
 ### 连接与恢复
 
@@ -46,6 +66,7 @@
 ```bash
 apps/apple/check.sh status     # 查看 Xcode、SDK 和已安装的模拟器运行时
 apps/apple/check.sh test       # Swift 编译、连接状态、超时和本地逻辑检查
+apps/apple/check.sh live-core  # 独立 Swift 直播协议、清单、重试、视频时钟与票据模拟测试
 apps/apple/check.sh live       # 加测实际 Rust 共享服务和 AVFoundation
 apps/apple/check.sh screens    # macOS 窗口渲染样本，写入 .scratch/apple-native/
 apps/apple/check.sh mac        # 构建本机架构的 dist/apple/Meridian Viewer.app
@@ -53,6 +74,7 @@ apps/apple/check.sh xcode      # Xcode Release 构建，Mac、iOS 和 tvOS 模�
 ```
 
 - Mac 脚本可用带 Swift 6 和 macOS SDK 的 Command Line Tools 运行。生成的应用使用本机临时签名。对外分发需要另行签名和公证。
+- Xcode 16 的同步目录会把 Sources 和 Shared 加入 Viewer，把 Watch 和 Shared 加入手表。测试只由检查脚本编译。直播核心可单独运行，无真实频道、主机和钥匙串依赖。Mac 的 test 另生成本地 H.264 短片，检查视频帧时间戳和解码信息。
 - 使用 Xcode 16 或更高版本打开 [Meridian.xcodeproj](Meridian.xcodeproj)，选择 Meridian 方案和目标设备。iPhone、iPad 与 Apple TV 需要对应的平台 SDK。真机安装时选择自己的开发团队和可签名的应用标识符。模拟器构建检查关闭签名。
 - 配套 Mac 主机可运行 `pnpm package:release:mac --preset media --targets portable` 构建。若需要邮箱等标准工作台功能，选择 `--preset standard` 并使用满足锁文件依赖的 Rust 工具链。
 - `live` 需要 Rust 和工作台构建依赖。它只启动临时回环实例，生成无声 H.264 文件，自动批准该测试实例上的申请，检查单次领取、权限、特殊字符路径、搜索、分页、超限响应、分段读取、前后跳转解码和 AVPlayer 续播。测试不会使用正式共享目录或钥匙串。输出耗时包括本机请求和解码 JSON，不反映实际 Wi-Fi、GPU 渲染或硬件解码速度。
@@ -64,10 +86,16 @@ apps/apple/check.sh xcode      # Xcode Release 构建，Mac、iOS 和 tvOS 模�
 - 列表使用惰性布局。图片独立连接池对同一主机限制为 3 条连接，按 192、480、1600 像素档位请求并用 Image I/O 在后台降采样。相同请求合并，最后一个视图离开后取消。每个连接的图片缓存成本目标为 32 MiB，实际进程还包括当前画面、内置素材与系统播放器缓冲。取不到影片封面时显示内置装饰图，和视频内容无关。照片只在详情页尝试回退到不超过 16 MiB 的原图。
 - 原片通过 AVFoundation 按需读取，每个 Range 最多 1 MiB，检查 206、区间和总长度。仅支持当前设备系统可解码的格式，没有服务器转码、独立外挂字幕或离线下载。缺少 FFmpeg 时电脑可能无法生成影片缩略图。
 - 播放中约每 10 秒以及暂停、退出时记录位置。不到 5 秒或接近片尾时清除续播点。最多保留 60 个续播点，按服务器和共享根分开，恢复时再次检查文件大小和修改时间。收藏和进度仅在本设备保存。忘记连接不会清除这些记录。
-- 设备只在钥匙串中保存最近一次连接的地址和令牌，钥匙串不可用时仅本次会话使用。令牌放在请求头，媒体地址不含令牌，请求不跟随重定向。HTTP **未加密**，请仅在可信局域网使用。客户端限制地址范围，网络配置按 [Apple 的 IP 网段例外说明](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains) 列出对应网段。
+- 配对地址和令牌保存在本机钥匙串，用户主动保存的直播源放在另一个钥匙串条目。钥匙串不可用时仅本次会话使用。共享 API 和原片分段请求通过请求头携带令牌，不跟随重定向。HTTP **未加密**，请仅在可信局域网使用。客户端限制 HTTP 地址范围，网络配置按 [Apple 的 IP 网段例外说明](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains) 列出对应网段。
 - 文件写入、下载管理、共享组跳转和桌面专属工具仍由原工作台或已支持相应能力的浏览器入口提供。
 
-## 本轮验证结果
+## 直播改动的验证范围
+
+Windows 上使用临时解包的 Swift 6.3.3，在 Swift 5 语言模式和 Swift 6 严格并发模式下运行了可移植测试。覆盖地址边界、M3U / TXT、分组换台、收藏和最近观看、重试顺序、节目区间、画面冻结、Watch 消息隔离和取消后的票据回收。另用 127.0.0.1 模拟开播等待 36 秒，期间可读取节目单，正常和已取消的两次请求各关闭一张票据。该回环测试对 Windows 的网络回调和锁做了临时适配，未访问真实频道。
+
+四个平台的 Swift 源文件通过语法解析。此环境无 Apple SDK，未完成 Xcode 类型检查、真实 AVFoundation 帧测试、模拟器、真机、频道兼容性和硬解实测。以下为先前原片功能记录。
+
+## 先前的原片验证结果
 
 Apple M4、macOS 26.5.1、Swift 6.3.3、Rust 1.94.1。使用 `live` 的调试构建连续运行 10 次，每次启动全新的临时主机并生成 2,000 个单字节文本文件。先请求目录首 60 项，再立即跳到偏移 1,980 的末页。第二次读取可复用主机端排序缓存。同期有桌面打包任务运行。
 

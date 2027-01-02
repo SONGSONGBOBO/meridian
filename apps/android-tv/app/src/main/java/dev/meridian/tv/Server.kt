@@ -69,6 +69,7 @@ data class ServerInfo(
     val library: Boolean,
     val groups: Boolean,
     val metadata: Boolean,
+    val liveTv: Boolean = false,
 )
 
 data class Peer(val name: String, val group: String, val id: String, val origin: String)
@@ -273,6 +274,7 @@ private constructor(
             caps?.optBoolean("library", true) ?: true,
             caps?.optBoolean("groups", true) ?: true,
             caps != null,
+            caps?.optBoolean("liveTv", false) ?: false,
         )
     }
 

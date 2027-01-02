@@ -39,6 +39,7 @@ const STANDALONE_BLOCKED_API_ROUTES = [
   '/api/search/index/cover-cache',
   '/api/media/sources',
   '/api/media/videos',
+  '/api/live/catalog',
   '/api/media/folder?path=',
   '/api/downloads',
   '/api/downloads/policy',
@@ -391,6 +392,16 @@ async function checkServerPackage(directory) {
       assertStandaloneDataIsolation(tmp, dataDir);
     } else {
       const mediaSources = await get('/api/media/sources');
+      const capabilities = await (await get('/api/capabilities')).json();
+      assert.equal(capabilities.liveTv, has('videos'), 'liveTv capability');
+      const tv = await get('/api/live/catalog');
+      assert.equal(tv.status, has('videos') ? 200 : 404, 'live/catalog');
+      if (tv.ok) {
+        const catalog = await tv.json();
+        assert.equal(catalog.workspaceId, system.workspaceId);
+        assert.deepEqual(catalog.channels, [], 'fresh workspaces must have no preset channels');
+        assert.equal(catalog.settings.software, false, 'CPU video encoding requires opt-in');
+      }
       assert.equal(mediaSources.status, has('library') || has('videos') ? 200 : 404, 'media/sources');
       if (mediaSources.status === 200) {
         const sources = await mediaSources.json();

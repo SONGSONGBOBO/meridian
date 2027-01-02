@@ -21,7 +21,7 @@ downloads = ["meridian-core/downloads"]
 library = ["meridian-core/library"]
 clipboard = ["meridian-core/clipboard"]
 books = ["meridian-core/books"]
-videos = ["meridian-core/videos"]
+videos = ["meridian-core/videos", "dep:chrono", "dep:flate2", "dep:quick-xml", "dep:tempfile", "dep:sha2"]
 vision = ["dep:zip", "dep:sha2", "dep:base64", "dep:tempfile", "meridian-core/vision"]
 vision-standalone = ["vision"]
 vision-onnx = ["vision", "dep:ort", "dep:image", "dep:unicode-normalization", "dep:libloading"]
@@ -49,6 +49,9 @@ mime_guess.workspace = true
 percent-encoding.workspace = true
 uuid.workspace = true
 url.workspace = true
+chrono = { workspace = true, optional = true }
+quick-xml = { version = "0.38", optional = true }
+flate2 = { version = "1", optional = true }
 
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }

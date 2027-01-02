@@ -257,6 +257,10 @@ function usage(plan, name, { runtimeBundled = false, looseRuntime = false } = {}
       '数据目录需位于共享目录之外。局域网访问请指定 --host 0.0.0.0 并使用 --token 设置独立的随机令牌。');
   }
   lines.push('', '本机可浏览本机文件，远程设备只可访问共享目录和已配置的共享路径。');
+  if (plan.features.includes('videos')) {
+    lines.push('电视直播可在「管理 → 添加来源」导入频道。默认仅主机可见，编辑来源可指定共享设备。',
+      '原流 HLS 可直接收看。主机转封装、时移、录像和转码需要 FFmpeg。详见 docs/LIVE_TV.md。');
+  }
   if (plan.features.includes('downloads')) {
     lines.push(plan.bundled ? '本包已附带 yt-dlp。' : '本包未附带 yt-dlp。请在「设置 → 媒体工具」下载，或配置 PATH / MERIDIAN_YTDLP。',
       windows ? '可在媒体工具中安装 ffmpeg 与 ffprobe。' : '可用 brew install ffmpeg 安装 ffmpeg 与 ffprobe。');
@@ -379,6 +383,7 @@ function collect(
       }
     } else {
       for (const file of ['README.md', 'LICENSE']) copy(path.join(root, file));
+      if (plan.features.includes('videos')) copy(path.join(root, 'docs/LIVE_TV.md'), 'docs/LIVE_TV.md');
     }
     if (plan.features.includes('vision')) {
       const tools = visionPackageToolOptions(profile);

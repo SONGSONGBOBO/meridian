@@ -30,6 +30,7 @@ async fn only_compiled_features_register_routes() {
         ("/api/files", true),
         ("/api/system", true),
         ("/api/media/videos", cfg!(feature = "videos")),
+        ("/api/live/catalog", cfg!(feature = "videos")),
         ("/api/media/folder", cfg!(feature = "videos")),
         (
             "/api/media/sources",

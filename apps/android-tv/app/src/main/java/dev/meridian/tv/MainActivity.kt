@@ -72,7 +72,7 @@ fun Meridian(vm: TvModel) {
     LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
     val session = vm.session
     if (session == null) {
-        WithBackdrop { Connections(vm) }
+        if (vm.liveOpen) LiveScreen(vm, null) else WithBackdrop { Connections(vm) }
         return
     }
     val context = LocalContext.current.applicationContext
@@ -114,6 +114,10 @@ fun Meridian(vm: TvModel) {
     var details by remember(session) { mutableStateOf<Media?>(null) }
     val playing = vm.playing
     val photo = vm.photo
+    if (vm.liveOpen) {
+        key(session) { LiveScreen(vm, loader) }
+        return
+    }
     Box(Modifier.fillMaxSize().background(Ink)) {
         // Only one surface receives keys. Recreate lists at the selected file on return.
         val covered = playing != null || photo != null

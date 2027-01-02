@@ -6,7 +6,7 @@
 
 - `Authorization: Bearer <token>`
 - `X-Meridian-Token: <token>`
-- 仅 `GET /api/files/raw`、`GET /api/files/thumb`、`GET /api/videos/{id}/thumb` 与 `GET /api/events` 额外接受 `?token=<token>`（用于 `<img>/<video>/<iframe>` 与 `EventSource`）；列表、设置和其它所有写请求**不接受**查询令牌，必须使用上方请求头。
+- 文件原片、缩略图、事件流以及已编入的直播台标 GET 请求可以使用查询令牌。列表、设置和写入操作只接受请求头认证。直播媒体使用下文的临时会话路径，不传设备令牌。
 
 ### Android TV 与 Apple 原生客户端
 
@@ -321,6 +321,47 @@ SSE 事件 `library-scan` 通知客户端拉取最新状态，`library` 通知�
 `GET /api/library` 响应包含 `scannedFiles`（`library_files` 当前索引总数，含被过滤器隐藏的条目）与 `lastScannedAt`（毫秒时间戳或 `null`）；`truncated` 表示最近一次扫描不完整。GET 不会因首次访问、过期或文件写操作自动重扫。`categories[].count` 与 `total` 同时包含解析档案与目录扫描文件；`extractors` 含 `本地文件` 来源（有扫描文件时）。`q` 对扫描文件匹配文件名与逻辑路径。
 
 清空 / 移除历史不会删除磁盘文件、`videos` 档案、`file_links` 或标签。
+
+## 电视直播
+
+启用 `videos` 后，`GET /api/capabilities` 返回 `liveTv: true`。仅授权目录的设备不可使用主机直播库。所有 POST、PUT、DELETE 要同时发送 `X-Meridian-Workspace`，值取自频道库的 `workspaceId`。时间为 Unix 秒。使用步骤见[电视直播说明](LIVE_TV.md)。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/live/catalog` | 返回 `admin`、`workspaceId`、`ffmpeg`、`channels`、`sources`、`devices`、`settings` 和 `recordings`。非主机仅返回获授权的频道、线路和可回放录像。 |
+| `GET /api/live/guide?channelId=…` | 返回 `programs`，包含 `title`、`start`、`end`、`description`、`catchup`。 |
+| `GET /api/live/logo/{id}` | 受授权限制的台标，允许图片元素的查询令牌。 |
+| `POST /api/live/play` | 请求 `{channelId, lineId, mode}`，回看追加 `start` 和 `end`，录像用 `{recordingId}`。返回 `{sessionId,path,mode,format,encoder}`。 |
+| `GET /api/live/stream/{sessionId}/{file}` | 仅接受当前监听器签发的临时媒体地址。按媒体类型提供 HLS、MP4、初始化片段或已登记的分片，支持字节范围。客户端只能在已配对主机上解析返回的相对路径。 |
+| `POST /api/live/stop` | `{sessionId}`，结束自己的会话，重复关闭安全。 |
+
+播放模式有 `auto`、`proxy`、`remux`、`audio`、`hardware`、`software`、`timeshift`。只有允许直连的来源才提供可分发的 `directUrl`。主机媒体路径使用随机临时票据，不能持久化或附加设备令牌。配对权限和直播源权限在每次读取时复核。默认闲置 3 分钟后回收，时移增加所选缓冲窗口，录像为 1 小时，绝对期限 12 小时。停播、禁用来源或删除对应授权会提前失效。
+
+以下接口仅物理主机可用，包括在桌面工作台上调用的回环 API。远端的主机文件访问权限不包含直播管理。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/live/sources` | `name` 和 `kind` 必填。`list` 提交 `text`，`subscription` 提交 `url`，`guide` 提交 XMLTV 文本或订阅网址，`xtream` 提交服务网址、`username` 和 `password`。 |
+| `PUT /api/live/sources/{id}` | 更新名称、地址、授权、启用状态或订阅频率。访问字段为 `share: private/all/selected`、`devices: string[]`、`direct`、`lan`。`refreshHours: 0` 关闭自动更新。 |
+| `POST /api/live/sources/{id}/refresh`、`DELETE /api/live/sources/{id}` | 更新或删除来源。更新失败保留原数据。 |
+| `PUT /api/live/channels/{id}`、`DELETE /api/live/channels/{id}` | 编辑或移除频道。编辑包含 `name,group,number,tvgId,logoUrl,lines`，线路按数组顺序确定优先级。 |
+| `GET /api/live/export?format=json` | 显式导出，支持 `json`、`m3u`、`txt`。不导出 Xtream 账号线路。 |
+| `POST /api/live/probe` | 传 `channelId` 和 `lineId`，返回实际视频帧检测结果及耗时。 |
+| `PUT /api/live/settings` | 保存 `software,encoder,timeshiftMinutes,recordLimitGiB`。 |
+| `POST /api/live/recordings` | `{channelId,lineId,title,start,end}`，返回 `id`。 |
+| `POST /api/live/recordings/{id}/stop`、`DELETE /api/live/recordings/{id}` | 停止或取消，删除已停止的录像及其文件。 |
+
+### 直播联调
+
+以下测试只使用本机回环监听器、临时资料库与合成片源。从仓库根目录执行。
+
+```sh
+cargo test --locked -p meridian-server --features videos --test live_http -- --include-ignored
+cargo test --locked -p meridian-server --features library,videos --test share_groups tv_roundtrip -- --ignored --nocapture
+node scripts/test-live-tv.mjs --server <带视频的发布版服务端路径> --playwright <playwright包目录> --chromium <浏览器路径>
+```
+
+第一项的真实分片、探测、时移和录制测试需要 FFmpeg。第二项还需要 Android SDK、JDK 17 和 Gradle，会验证两台主机的播放会话及限定目录设备。第三项使用发布包内嵌前端，首条线路模拟故障，备用线路每秒更新真实 MPEG-TS 分片。测试会检查真实视频尺寸、时间进度、时移窗口、快退、回到直播、关闭会话和请求头隔离。传入 `--mse` 可单独覆盖没有原生 HLS 的浏览器。已在仓库安装 Playwright 及对应浏览器时可省略最后两个路径参数。
 
 ## 媒体来源与索引
 

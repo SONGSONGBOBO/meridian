@@ -11,15 +11,25 @@ struct MeridianWatch: App {
                 ScrollView {
                     VStack(spacing: 7) {
                         if let item = remote.item, item.id != nil {
-                            Text(remote.busy ? "正在同步…" : (item.playing ? "正在播放" : "已暂停"))
+                            Text(status(item))
                                 .font(.caption2).foregroundStyle(.mint)
                             Text(item.title).font(.headline).lineLimit(2).truncationMode(.middle)
                                 .privacySensitive()
                             HStack(spacing: 4) {
-                                control(.backward, "gobackward.10", "后退 10 秒")
+                                if item.live == true {
+                                    control(.previousChannel, "backward.end.fill", "上一频道")
+                                        .disabled(!item.supportsChannelChange)
+                                } else {
+                                    control(.backward, "gobackward.10", "后退 10 秒")
+                                }
                                 control(item.playing ? .pause : .play, item.playing ? "pause.fill" : "play.fill",
                                         item.playing ? "暂停" : "播放").tint(.mint)
-                                control(.forward, "goforward.10", "前进 10 秒")
+                                if item.live == true {
+                                    control(.nextChannel, "forward.end.fill", "下一频道")
+                                        .disabled(!item.supportsChannelChange)
+                                } else {
+                                    control(.forward, "goforward.10", "前进 10 秒")
+                                }
                             }
                         } else {
                             connection
@@ -27,11 +37,20 @@ struct MeridianWatch: App {
                     }
                     .multilineTextAlignment(.center)
                     .disabled(remote.busy)
+                    NavigationLink("在手表上试播") { WatchLiveView() }
+                        .font(.footnote)
                 }
                 .navigationTitle("Meridian")
             }
             .onChange(of: phase, initial: true) { _, phase in remote.visible(phase == .active) }
         }
+    }
+
+    private func status(_ item: NowPlaying) -> String {
+        if remote.busy { return "正在同步…" }
+        if !item.playing { return "已暂停" }
+        if item.buffering == true { return "正在缓冲…" }
+        return item.live == true ? "iPhone 直播" : "正在播放"
     }
 
     @ViewBuilder private var connection: some View {
@@ -51,7 +70,7 @@ struct MeridianWatch: App {
         case .openPhone:
             message("iphone", "已连接 iPhone", "请在手机上打开 Meridian")
         case .connected:
-            message("play.rectangle", "等待播放", "请在 iPhone 上播放影片")
+            message("play.rectangle", "等待播放", "请在 iPhone 上播放影片或直播")
         }
     }
 

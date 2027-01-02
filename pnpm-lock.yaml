@@ -228,6 +228,9 @@ importers:
       hash-wasm:
         specifier: 4.12.0
         version: 4.12.0
+      hls.js:
+        specifier: 1.7.5
+        version: 1.7.5
       lucide-react:
         specifier: ^1.94.0
         version: 1.94.0(@types/react@19.3.4)(react@19.3.1)
@@ -1290,6 +1293,9 @@ packages:
 
   hash-wasm@4.12.0:
     resolution: {integrity: sha512-+/2B2rYLb48I/evdOIhP+K/DD2ca2fgBjp6O+GBEnCDk2e4rpeXIK8GvIyRPjTezgmWn9gmKwkQjjx6BtqDHVQ==}
+
+  hls.js@1.7.5:
+    resolution: {integrity: sha512-QeE7+eC4fQ5LoeUbfg86tf6M5Nr9LMPMtRCRN42SsKM7AAKGjNULFFlWfKlNZDtBbFBmwQ8VM/pKIcx7TvNE5g==}
 
   jiti@2.7.0:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
@@ -2424,6 +2430,8 @@ snapshots:
   graceful-fs@4.2.12: {}
 
   hash-wasm@4.12.0: {}
+
+  hls.js@1.7.5: {}
 
   jiti@2.7.0: {}
 

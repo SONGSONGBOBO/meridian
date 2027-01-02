@@ -6,6 +6,11 @@ struct NowPlaying: Codable, Equatable, Sendable {
     let playing: Bool
     // Optional so older viewers and watches can still exchange snapshots.
     var phoneInactive: Bool?
+    var live: Bool?
+    var buffering: Bool?
+    var canStep: Bool?
+
+    var supportsChannelChange: Bool { id != nil && live == true && canStep != false }
 
     static let idle = NowPlaying(id: nil, title: "", playing: false)
     static let inactive = NowPlaying(id: nil, title: "", playing: false, phoneInactive: true)
@@ -24,7 +29,7 @@ struct RemoteRetry {
 }
 
 struct RemoteRequest: Codable, Sendable {
-    enum Action: String, Codable, Sendable { case status, play, pause, backward, forward }
+    enum Action: String, Codable, Sendable { case status, play, pause, backward, forward, previousChannel, nextChannel }
     static let timeout: TimeInterval = 5
     let action: Action
     let id: UUID?
@@ -41,6 +46,16 @@ struct RemoteRequest: Codable, Sendable {
     func controls(_ current: UUID?, now: Date = Date()) -> Bool {
         guard action != .status, id != nil, id == current, let sentAt else { return false }
         return abs(now.timeIntervalSince(sentAt)) < Self.timeout
+    }
+
+    func controls(_ snapshot: NowPlaying, now: Date = Date()) -> Bool {
+        guard snapshot.phoneInactive != true, controls(snapshot.id, now: now) else { return false }
+        switch action {
+        case .previousChannel, .nextChannel: return snapshot.supportsChannelChange
+        case .forward, .backward: return snapshot.live != true
+        case .play, .pause: return true
+        case .status: return false
+        }
     }
 
     func destination(at seconds: Double, duration: Double) -> Double? {

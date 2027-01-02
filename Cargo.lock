@@ -2977,12 +2977,15 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
  "uuid",
+ "webview2-com",
  "windows-capture",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
 ]
 
@@ -3020,6 +3023,7 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.22.1",
+ "chrono",
  "clap",
  "flate2",
  "futures-util",
@@ -3032,6 +3036,7 @@ dependencies = [
  "mime_guess",
  "ort",
  "percent-encoding",
+ "quick-xml 0.38.4",
  "reqwest 0.12.28",
  "rust-embed",
  "serde",
@@ -3989,6 +3994,15 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "quick-xml"
+version = "0.38.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quick-xml"

@@ -11,8 +11,8 @@ android {
         applicationId "dev.meridian.tv"
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName "0.3.4"
+        versionCode 8
+        versionName "0.4.0"
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -38,6 +38,9 @@ dependencies {
     implementation 'androidx.compose.material:material-icons-core:1.7.8'
     implementation 'androidx.tv:tv-material:1.0.0'
     implementation 'androidx.media3:media3-exoplayer:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.6.1'
+    implementation 'androidx.media3:media3-exoplayer-rtsp:1.6.1'
     implementation 'androidx.media3:media3-ui:1.6.1'
     implementation 'androidx.media3:media3-session:1.6.1'
     implementation 'androidx.media3:media3-datasource-okhttp:1.6.1'
@@ -56,4 +59,5 @@ tasks.withType(Test).configureEach {
     maxHeapSize = '2200m'
     // Each opt-in integration run uses a new, loopback-only server.
     inputs.property("fixture", providers.environmentVariable("MERIDIAN_TV_FIXTURE").orElse(""))
+    inputs.property("liveSample", providers.environmentVariable("MERIDIAN_TV_LIVE_SAMPLE").orElse(""))
 }

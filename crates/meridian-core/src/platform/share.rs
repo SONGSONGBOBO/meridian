@@ -50,12 +50,32 @@ impl DevicePermissions {
     }
 }
 
+/// Only the owning desktop chooses this scope. It is never part of a delegated credential.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
+pub enum DeviceAccess {
+    #[default]
+    Shared,
+    Host,
+    Directories {
+        groups: Vec<String>,
+    },
+}
+
+impl DeviceAccess {
+    pub fn restricted(&self) -> bool {
+        matches!(self, Self::Directories { .. })
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ShareDevice {
     pub id: String,
     pub name: String,
     pub token: String,
+    #[serde(default)]
+    pub access: DeviceAccess,
     #[serde(default = "DevicePermissions::legacy")]
     pub permissions: DevicePermissions,
     pub created_at: Millis,
@@ -128,13 +148,20 @@ fn ensure_share_schema(conn: &Connection) -> rusqlite::Result<()> {
     if !has {
         conn.execute_batch("ALTER TABLE share_devices ADD COLUMN permissions TEXT")?;
     }
+    let has_access: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('share_devices') WHERE name='access_policy')",
+        [], |r| r.get(0),
+    )?;
+    if !has_access {
+        conn.execute_batch(r#"ALTER TABLE share_devices ADD COLUMN access_policy TEXT NOT NULL DEFAULT '{"mode":"shared"}'"#)?;
+    }
     Ok(())
 }
 
 fn load_devices(conn: &Connection) -> Result<Vec<ShareDevice>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, token, created_at, last_used_at, permissions \
+            "SELECT id, name, token, created_at, last_used_at, permissions, access_policy \
              FROM share_devices ORDER BY created_at ASC, rowid ASC",
         )
         .map_err(|error| format!("无法读取授权设备：{error}"))?;
@@ -144,6 +171,8 @@ fn load_devices(conn: &Connection) -> Result<Vec<ShareDevice>, String> {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 token: row.get(2)?,
+                access: serde_json::from_str(&row.get::<_, String>(6)?)
+                    .unwrap_or_else(|_| DeviceAccess::Directories { groups: vec![] }),
                 created_at: row.get(3)?,
                 last_used_at: row.get(4)?,
                 permissions: row
@@ -159,10 +188,10 @@ fn load_devices(conn: &Connection) -> Result<Vec<ShareDevice>, String> {
 
 fn persist_device(conn: &Connection, device: &ShareDevice) -> Result<(), String> {
     conn.execute(
-        "INSERT INTO share_devices(id, name, token, created_at, last_used_at, updated_at, permissions) \
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+        "INSERT INTO share_devices(id, name, token, created_at, last_used_at, updated_at, permissions, access_policy) \
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
          ON CONFLICT(id) DO UPDATE SET \
-             name = excluded.name, token = excluded.token, permissions=excluded.permissions, \
+             name = excluded.name, token = excluded.token, permissions=excluded.permissions, access_policy=excluded.access_policy, \
              last_used_at = excluded.last_used_at, updated_at = excluded.updated_at",
         params![
             device.id,
@@ -170,7 +199,8 @@ fn persist_device(conn: &Connection, device: &ShareDevice) -> Result<(), String>
             device.token,
             device.created_at,
             device.last_used_at,
-            now_ms(), serde_json::to_string(&device.permissions).map_err(|e|e.to_string())?
+            now_ms(), serde_json::to_string(&device.permissions).map_err(|e|e.to_string())?,
+            serde_json::to_string(&device.access).map_err(|e|e.to_string())?
         ],
     )
     .map_err(|error| format!("无法保存授权设备到数据库：{error}"))?;
@@ -253,6 +283,7 @@ impl ShareDeviceStore {
                                 id: uuid::Uuid::new_v4().simple().to_string(),
                                 name: "旧版共享设备（已迁移）".to_string(),
                                 token,
+                                access: DeviceAccess::Shared,
                                 permissions: DevicePermissions::legacy(),
                                 created_at: now_ms(),
                                 last_used_at: None,
@@ -311,6 +342,7 @@ impl ShareDeviceStore {
             id: uuid::Uuid::new_v4().simple().to_string(),
             name: display_name,
             token: new_token(),
+            access: DeviceAccess::Shared,
             permissions: DevicePermissions::default(),
             created_at: now_ms(),
             last_used_at: None,
@@ -462,12 +494,11 @@ impl ShareDeviceStore {
                 .devices
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
-            let mut updated = matched.clone();
-            if let Some(device) = guard.iter_mut().find(|device| device.id == id) {
-                device.last_used_at = Some(now);
-                updated = device.clone();
-            }
-            updated
+            let device = guard
+                .iter_mut()
+                .find(|device| device.id == id && constant_time_eq(&device.token, candidate))?;
+            device.last_used_at = Some(now);
+            device.clone()
         };
         let _ = self.with_connection(|conn| {
             conn.execute(
@@ -529,6 +560,7 @@ mod tests {
         let legacy = vec![
             ShareDevice {
                 id: "legacy-a".to_string(),
+                access: DeviceAccess::Shared,
                 name: "旧手机".to_string(),
                 token: "a".repeat(64),
                 permissions: DevicePermissions::legacy(),
@@ -537,6 +569,7 @@ mod tests {
             },
             ShareDevice {
                 id: "legacy-b".to_string(),
+                access: DeviceAccess::Shared,
                 name: "旧平板".to_string(),
                 token: "b".repeat(64),
                 permissions: DevicePermissions::legacy(),

@@ -79,6 +79,10 @@ internal fun Entry(
     hide: Boolean = false,
     addressField: Boolean = false,
     initial: Boolean = false,
+    urlField: Boolean = false,
+    verticalKeys: Boolean = false,
+    maxLength: Int = 256,
+    lines: Int = 1,
     submit: () -> Unit,
     change: (String) -> Unit,
 ) {
@@ -92,13 +96,14 @@ internal fun Entry(
         }
     BasicTextField(
         value,
-        { change(it.take(256)) },
-        singleLine = true,
+        { change(it.take(maxLength)) },
+        singleLine = lines == 1,
+        maxLines = lines,
         modifier =
             modifier
                 .focusRequester(requester)
                 .onPreviewKeyEvent { event ->
-                    if (!addressField || event.type != KeyEventType.KeyDown) false
+                    if ((!addressField && !urlField && !verticalKeys) || event.type != KeyEventType.KeyDown) false
                     else
                         when (event.key) {
                             Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
@@ -115,7 +120,8 @@ internal fun Entry(
         keyboardOptions =
             KeyboardOptions(
                 imeAction = ImeAction.Done,
-                keyboardType = if (addressField) KeyboardType.Uri else KeyboardType.Text,
+                keyboardType = if (addressField || urlField) KeyboardType.Uri else KeyboardType.Text,
+                autoCorrectEnabled = if (urlField) false else null,
             ),
         keyboardActions = KeyboardActions(onDone = { submit() }),
         visualTransformation =
@@ -196,6 +202,7 @@ internal fun Connections(vm: TvModel) {
                 )
                 if (initial && ticket == null) {
                     BiliEntry { activity.openBili() }
+                    LiveEntry(vm::openLive)
                 }
                 if (current != null) {
                     Label(if (vm.temporary) "本机密钥存储不可用，本次连接不保存" else "当前连接", Mint)
@@ -345,7 +352,7 @@ internal fun Connections(vm: TvModel) {
 private fun BiliEntry(open: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.padding(top = 10.dp)
+        Modifier.widthIn(min = 266.dp).padding(top = 6.dp)
             .onFocusChanged { focused = it.isFocused }
             .lift(focused, 1.045f)
             .clip(RoundedCornerShape(18.dp))

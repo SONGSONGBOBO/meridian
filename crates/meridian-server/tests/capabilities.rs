@@ -63,6 +63,7 @@ async fn capabilities_need_device_auth_and_expose_only_public_fields() {
         a,
         json!({
             "serverId": id, "rootId": root_id, "protocol": 1,
+            "liveTv": cfg!(feature = "videos"),
             "library": cfg!(feature = "library"), "groups": true
         })
     );

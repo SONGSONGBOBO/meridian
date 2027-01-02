@@ -24,6 +24,7 @@ const BooksPage = __BOOKS__ ? lazy(() => import('../modules/books/BooksPage')) :
 const ReaderPage = __BOOKS__ ? lazy(() => import('../modules/books/ReaderPage')) : null;
 const ClipboardPage = __CLIPBOARD__ ? lazy(() => import('../modules/media-vault/clipboard/ClipboardPage')) : null;
 const VideosPage = __VIDEOS__ ? lazy(() => import('../modules/videos/VideosPage')) : null;
+const LivePage = __VIDEOS__ ? lazy(() => import('../modules/live/LivePage')) : null;
 const WatchPage = __VIDEOS__ ? lazy(() => import('../modules/videos/WatchPage')) : null;
 const VisionPage = __VISION__ ? lazy(() => import('../modules/vision/VisionPage')) : null;
 const MailPage = __MAIL__ ? lazy(() => import('../modules/mail/MailPage')) : null;
@@ -91,6 +92,9 @@ function MainRoutes({
         />
         {VideosPage && (
           <Route path="videos" element={<Suspended><VideosPage /></Suspended>} />
+        )}
+        {LivePage && !system.directoryOnly && (
+          <Route path="live" element={<Suspended><LivePage system={system} /></Suspended>} />
         )}
         {DownloadsPage && (
           <Route path="downloads" element={<Suspended><DownloadsPage /></Suspended>} />

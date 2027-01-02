@@ -18,18 +18,27 @@ struct Meridian: App {
 
 struct RootView: View {
     @State private var session = Session()
+    @State private var standalone = false
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
-            if let connection = session.active {
+            if standalone {
+                NavigationStack {
+                    LiveTVView(connection: nil) { standalone = false }
+                        .navigationTitle("直播")
+                }
+            } else if let connection = session.active {
                 Workspace(session: session, connection: connection)
                     .id(connection.id)
                     .onChange(of: phase) { _, next in
                         if next == .active { Task { await session.revalidate(connection) } }
                     }
             } else {
-                PairingView(session: session)
+                PairingView(session: session) {
+                    session.cancel()
+                    standalone = true
+                }
             }
         }
         #if os(iOS)
@@ -44,6 +53,7 @@ struct RootView: View {
 enum Destination: String, Identifiable, CaseIterable {
     case library = "资料库"
     case files = "文件"
+    case live = "直播"
     case saved = "我的"
     case host = "连接"
 
@@ -52,6 +62,7 @@ enum Destination: String, Identifiable, CaseIterable {
         switch self {
         case .library: "play.rectangle.on.rectangle"
         case .files: "folder"
+        case .live: "tv"
         case .saved: "bookmark"
         case .host: "network"
         }
@@ -135,6 +146,8 @@ struct Workspace: View {
                     BrowserView(connection: connection, source: .library) { selection = .files }
                 case .files:
                     BrowserView(connection: connection, source: .directory("@locations"))
+                case .live:
+                    LiveTVView(connection: connection)
                 case .saved:
                     SavedView(connection: connection)
                 case .host:

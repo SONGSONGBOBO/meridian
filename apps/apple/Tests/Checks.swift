@@ -16,6 +16,8 @@ struct Checks {
             case "--live": try await live(address: args[2])
             default:
                 try unit()
+                try await LiveChecks.run()
+                try await liveViewer()
                 try await watchLink()
             }
         } catch {
@@ -25,6 +27,11 @@ struct Checks {
     }
 
     static func unit() throws {
+        let oldHost = try JSONDecoder().decode(Capabilities.self,
+            from: Data(#"{"serverId":"host","rootId":"root","library":true}"#.utf8))
+        let newHost = try JSONDecoder().decode(Capabilities.self,
+            from: Data(#"{"serverId":"host","rootId":"root","library":false,"liveTv":true}"#.utf8))
+        try check(oldHost.liveTv == nil && newHost.liveTv == true, "Live capability compatibility")
         let id = UUID()
         let now = NowPlaying(id: id, title: "电影", playing: true)
         let payload = try JSONEncoder().encode(now)
@@ -51,6 +58,19 @@ struct Checks {
         let origin = try Endpoint(" １９２.１６８.１.１：９００１ ")
         try check(origin.address == "192.168.1.1:9001", "Full-width address")
         let client = try Client(Login(address: "10.0.0.1", token: "test-access"))
+        var tune = try client.request("live/play")
+        try check(Transport.livePool(for: tune) === Transport.main, "Non-POST received longer live timeout")
+        tune.httpMethod = "POST"
+        let opening = Transport.livePool(for: tune)
+        try check(opening !== Transport.main && opening.configuration.timeoutIntervalForRequest == 42 &&
+                  opening.configuration.timeoutIntervalForResource == 45, "FFmpeg opening resource deadline")
+        for route in ["live/stop", "live/catalog", "live/guide", "files/raw"] {
+            var normal = try client.request(route)
+            if route == "live/stop" { normal.httpMethod = "POST" }
+            try check(Transport.livePool(for: normal) === Transport.main &&
+                      Transport.main.configuration.timeoutIntervalForRequest == 15 &&
+                      Transport.main.configuration.timeoutIntervalForResource == 35, "Unexpected extended timeout")
+        }
         let request = try client.request("files/raw", ["path": "星空 + 海 #1 & %.mp4"])
         let url = request.url!.absoluteString
         try check(!url.contains("test-access") && url.contains("%2B") && url.contains("%23")
@@ -106,6 +126,50 @@ struct Checks {
         input.markAsFinished()
         await writer.finishWriting()
         try check(writer.status == .completed, "Cannot finish fixture")
+    }
+
+    static func liveViewer() async throws {
+        let directory = LiveDirectory(connection: nil)
+        directory.paste("一组,#genre#\n测试一,https://example.invalid/1.m3u8\n测试二,https://example.invalid/2.m3u8")
+        while directory.loading { try await Task.sleep(for: .milliseconds(10)) }
+        try check(directory.channels.count == 2 && directory.groups == ["一组"], "Standalone list")
+        let second = directory.channels[1]
+        directory.toggle(second)
+        directory.watched(second)
+        directory.section = .favorites
+        try check(directory.visible == [second], "Isolated live favorites")
+        directory.section = .recent
+        try check(directory.visible == [second], "Isolated live history")
+        directory.query = "1"
+        try check(directory.visible.isEmpty, "Channel filter")
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await movie(url)
+        let item = AVPlayerItem(url: url)
+        let output = LiveFrames(item: item)
+        let player = AVPlayer(playerItem: item)
+        defer {
+            player.pause()
+            item.remove(output.output)
+            player.replaceCurrentItem(with: nil)
+        }
+        var sample = LiveHeartbeat(now: ProcessInfo.processInfo.systemUptime)
+        player.play()
+        for _ in 0..<160 {
+            try Task.checkCancellation()
+            try check(item.status != .failed, "Video output setup")
+            let time = player.currentTime()
+            let frame = output.timestamp(at: time)
+            let state = sample.sample(now: ProcessInfo.processInfo.systemUptime, seconds: time.seconds,
+                                      frame: frame, paused: false)
+            if state == .playing { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try check(sample.confirmed, "Live frame monitor did not receive advancing video timestamps")
+        let diagnostic = await VideoDiagnostics.inspect(item)
+        try check(diagnostic.contains("视频轨 H.264") && diagnostic.contains("实际解码器未知"), "Decoder diagnostic")
+        print("Passed isolated live browsing and synthetic H.264 frame output checks")
     }
 
     static func live(address: String) async throws {

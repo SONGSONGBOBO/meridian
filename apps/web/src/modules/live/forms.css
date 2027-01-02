@@ -1,0 +1,72 @@
+.live-select {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--card);
+  padding: 6px 10px;
+  font-size: 14px;
+  font-weight: 400;
+  min-height: 36px;
+  box-shadow: var(--shadow-xs);
+}
+.live-fields, .live-field, .live-form-section, .live-split { min-width: 0; display: grid; gap: 16px; }
+.live-fields { margin: 0; padding: 0; }
+.live-field { align-content: start; gap: 7px; font-size: 13px; font-weight: 530; }
+.live-field :is(input,textarea,select) { width: 100%; max-width: 100%; font-weight: 400; }
+.live-field small, .live-hint, .live-switch small {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.live-form-section { gap: 14px; border-top: 1px solid var(--border); padding-top: 15px; }
+.live-split { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.live-split > :only-child { grid-column: 1 / -1; }
+.live-switch { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.live-switch label { display: grid; gap: 4px; cursor: pointer; }
+.live-switch strong { font-size: 13px; font-weight: 560; }
+.live-secret { position: relative; min-width: 0; }
+.live-secret input { padding-right: 44px; }
+.live-secret button { position: absolute; right: 0; top: 0; width: 40px; height: 100%; display: grid; place-items: center; color: var(--muted-foreground); }
+.live-form-error { font-size: 13px; padding: 10px 18px; background: var(--danger-soft); color: var(--danger); }
+.live-danger { color: var(--danger); }
+.live-notice { border-left: 3px solid var(--warning); padding: 10px 12px; font-size: 13px; background: var(--warning-soft); color: var(--foreground); }
+.live-dialog [role=switch] { width: 36px; min-height: 20px; }
+.live-dialog h2 { overflow-wrap: anywhere; }
+.live-dialog p { overflow-wrap: anywhere; font-size: 13px; }
+.live-library { background: var(--card); border: 1px solid var(--border); border-radius: var(--live-radius); padding: clamp(14px, 2cqi, 24px); }
+.live-toolbar, .live-entry, .live-actions, .live-page-buttons { display: flex; align-items: center; min-width: 0; gap: 8px; flex-wrap: wrap; }
+.live-toolbar { padding-bottom: 16px; gap: 10px; border-bottom: 1px solid var(--border); }
+.live-toolbar h2 { font-size: 18px; font-weight: 600; margin-right: auto; }
+.live-entry { gap: 14px; padding: 16px 0; }
+.live-entry:last-child { padding-bottom: 3px; }
+.live-entry + .live-entry { border-top: 1px solid var(--border); }
+.live-entry-copy { display: grid; align-content: center; gap: 4px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.live-entry-copy strong { font-weight: 580; line-height: 1.45; }
+.live-entry-copy p { font-size: 12px; color: var(--muted-foreground); }
+.live-actions { margin-left: auto; gap: 6px; }
+.live-job-status { min-width: 62px; font-size: 12px; font-weight: 550; color: var(--muted-foreground); }
+.live-job-status[data-status=recording], .live-job-status[data-status=failed] { color: var(--danger); }
+.live-job-status[data-status=ready] { color: var(--success); }
+.live-job-status[data-status=scheduled] { color: var(--accent); }
+.live-page-buttons { padding: 12px 0; font-size: 12px; color: var(--muted-foreground); justify-content: center; }
+.live-page-buttons > span:first-child { margin-right: auto; }
+@container live (max-width: 600px) {
+  .live-entry { gap: 8px; padding: 12px 0; }
+  .live-entry .live-actions { flex-basis: 100%; justify-content: flex-end; }
+  .live-job-status { text-align: right; }
+  .live-toolbar h2 { display: none; }
+  .live-toolbar .live-select { margin-right: auto; font-size: 14px; max-width: 48%; }
+}
+@media (max-width: 560px) {
+  .live-split { grid-template-columns: minmax(0, 1fr); }
+  .live-dialog .live-fields { gap: 14px; }
+}
+@media (pointer: coarse), (max-width: 767px) {
+  .live-library button, .live-dialog button:not([role=switch]) { min-height: 42px; }
+  .live-library :is(.live-actions, .live-management-tabs) button { min-width: 40px; }
+  :is(.live-dialog, .live-fields) :is(input:not([type=checkbox]), textarea, select) { font-size: 16px; min-height: 42px; }
+  .live-dialog button[aria-label=关闭] { top: 4px; right: 5px; min-width: 44px; }
+}

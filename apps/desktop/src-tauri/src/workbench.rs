@@ -11,6 +11,9 @@ mod mail_jobs;
 #[cfg(windows)]
 #[path = "tasks.rs"]
 mod tasks;
+#[cfg(all(windows, feature = "videos"))]
+#[path = "video_decoder.rs"]
+mod video_decoder;
 
 use meridian_core::platform::legacy;
 use meridian_core::platform::local_db::{
@@ -985,6 +988,8 @@ pub(super) fn run() {
                 state.restore_network_share(DEFAULT_SHARE_PORT, !startup.warnings.is_empty()),
             );
             app.manage(state);
+            #[cfg(all(windows, feature = "videos"))]
+            video_decoder::install(app);
             #[cfg(windows)]
             app.manage(tasks::MonitorState::default());
 
@@ -1055,6 +1060,8 @@ pub(super) fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime,
+            #[cfg(all(windows, feature = "videos"))]
+            video_decoder::video_decoder,
             #[cfg(all(windows, feature = "vision"))]
             crate::vision_capture::vision_windows,
             #[cfg(all(windows, feature = "vision"))]

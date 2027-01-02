@@ -39,6 +39,7 @@ pub(crate) async fn capabilities(
         "serverId": identity.server_id.simple().to_string(),
         "rootId": identity.root_id,
         "library": cfg!(feature = "library"),
+        "liveTv": cfg!(feature = "videos"),
         "groups": state.auth.share_devices.is_some(),
         "protocol": 1,
     }));

@@ -246,7 +246,8 @@ impl AppService {
             .clone()
     }
 
-    pub(crate) fn ffmpeg(&self) -> Option<PathBuf> {
+    /// Resolved host tool, shared by media jobs and the optional live TV gateway.
+    pub fn ffmpeg(&self) -> Option<PathBuf> {
         self.inner
             .tools
             .read()

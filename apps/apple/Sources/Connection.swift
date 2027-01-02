@@ -2,24 +2,30 @@ import Foundation
 import Observation
 import Security
 
-private actor Keychain {
+actor Keychain {
+    private let account: String
+
+    init(account: String = "paired-host") {
+        self.account = account
+    }
+
     private var key: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: "dev.meridian.viewer",
-         kSecAttrAccount as String: "paired-host"]
+         kSecAttrAccount as String: account]
     }
 
-    func load() -> Login? {
+    func load<T: Decodable & Sendable>(_ type: T.Type) -> T? {
         var query = key
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
               let data = value as? Data else { return nil }
-        return try? JSONDecoder().decode(Login.self, from: data)
+        return try? JSONDecoder().decode(type, from: data)
     }
 
-    func save(_ login: Login) -> Bool {
-        guard let data = try? JSONEncoder().encode(login) else { return false }
+    func save<T: Encodable & Sendable>(_ value: T) -> Bool {
+        guard let data = try? JSONEncoder().encode(value) else { return false }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
@@ -71,7 +77,7 @@ final class Session {
         guard !restored else { return }
         restored = true
         busy = true
-        let saved = await keychain.load()
+        let saved = await keychain.load(Login.self)
         busy = false
         guard let saved else { return }
         rememberedAddress = saved.address
@@ -80,7 +86,7 @@ final class Session {
     }
 
     func reconnect() async {
-        guard let saved = await keychain.load(), !busy, saved.address == rememberedAddress else { return }
+        guard let saved = await keychain.load(Login.self), !busy, saved.address == rememberedAddress else { return }
         address = saved.address
         connect(saved: saved)
     }
@@ -161,7 +167,8 @@ final class Session {
         do {
             let caps = try await connection.client.capabilities()
             guard active?.id == connection.id, !Task.isCancelled else { return }
-            if caps.scope != connection.caps.scope || caps.library != connection.caps.library {
+            if caps.scope != connection.caps.scope || caps.library != connection.caps.library ||
+                caps.liveTv != connection.caps.liveTv {
                 active = Connection(client: connection.client, caps: caps, remembered: connection.remembered)
             }
         } catch ClientError.http(401) {

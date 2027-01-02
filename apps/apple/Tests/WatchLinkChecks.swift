@@ -82,6 +82,16 @@ extension Checks {
         try check(remote.item == nil && remote.busy, "Timed-out reply accepted")
         link.replies[9](second)
         try check(remote.item == second && !remote.busy, "Timeout did not recover")
+        let station = NowPlaying(id: UUID(), title: "7  山海", playing: true, live: true, buffering: false)
+        remote.refresh()
+        link.replies[10](station)
+        remote.send(.forward)
+        try check(link.requests.count == 11 && !remote.busy, "Seek dispatched on a live station")
+        remote.send(.nextChannel)
+        try check(link.requests[11].action == .nextChannel && link.requests[11].controls(station), "Watch channel change")
+        link.replies[11](second)
+        remote.send(.previousChannel)
+        try check(link.requests.count == 12 && !remote.busy, "Channel change dispatched for a movie")
         print("Passed Watch first activation, reconnection, backoff, stale replies and foreground checks")
     }
 }

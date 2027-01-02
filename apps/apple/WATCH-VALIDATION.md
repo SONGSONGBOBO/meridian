@@ -1,5 +1,7 @@
 # Apple Watch 与 iPhone 连接及实片复测
 
+本记录早于直播改动。它覆盖影片遥控和重连，直播切台及手表本机试播仍待在 Apple 平台验证。
+
 2027-01-02，Apple M4，macOS 26.5.1，Xcode 26.6（17F113）。使用独立的 iPhone 17e 和 Apple Watch SE 3（40 mm）模拟器，iOS / watchOS 均为 26.5。未使用实体设备。
 
 ## 首次启动

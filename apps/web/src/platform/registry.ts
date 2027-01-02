@@ -4,6 +4,7 @@ import {
   Network,
   BookOpen,
   CirclePlay,
+  Tv,
   Clipboard,
   Download,
   FolderOpen,
@@ -77,6 +78,14 @@ export const MEDIA_VAULT_MODULE: ToolModule = {
       to: '/videos',
       icon: CirclePlay,
       description: '浏览和播放共享空间中的视频',
+      groupId: 'media-vault',
+    }, {
+      id: 'live',
+      label: '电视直播',
+      shortLabel: '直播',
+      to: '/live',
+      icon: Tv,
+      description: '观看直播、查看节目单、管理频道源和录像',
       groupId: 'media-vault',
     }] : []),
     ...(__DOWNLOADS__ ? [{

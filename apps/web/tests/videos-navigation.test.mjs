@@ -30,11 +30,14 @@ test('desktop and mobile navigation expose videos only when enabled', async () =
   const enabled = await import('../src/platform/registry.ts?video=enabled');
   assert.deepEqual(
     enabled.MEDIA_VAULT_MODULE.navItems.map((item) => item.id),
-    ['files', 'videos', 'downloads', 'library', 'books', 'clipboard'],
+    ['files', 'videos', 'live', 'downloads', 'library', 'books', 'clipboard'],
   );
   assert.equal(enabled.findNavItem('/videos').id, 'videos');
   assert.equal(enabled.findNavItem('/videos').to, '/videos');
   assert.equal(enabled.isNavActive(enabled.findNavItem('/videos'), '/videos'), true);
+
+  assert.equal(enabled.findNavItem('/live').id, 'live');
+  assert.ok(mobileNavigation(enabled.MEDIA_VAULT_MODULE.navItems).more.some(item => item.id === 'live'));
 
   globalThis.__VIDEOS__ = false;
   const disabled = await import('../src/platform/registry.ts?video=disabled');

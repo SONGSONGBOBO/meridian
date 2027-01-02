@@ -31,7 +31,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -92,7 +91,7 @@ private fun buildPlayer(
     }
     return ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
-        .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+        .setRenderersFactory(preferredVideoRenderers(context))
         .setLoadControl(loadControl.build())
         .setBandwidthMeter(probe.meter)
         .setSeekBackIncrementMs(10_000)

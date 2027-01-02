@@ -1333,10 +1333,10 @@ pub async fn extract_video_frame(
     Err(ToolRunError::Failed(last_error))
 }
 
-// A hard exit bypasses shutdown(). Closing the last job handle then stops
-// the downloader and its descendants before the next service reopens .part.
+/// Keep this handle alive while a media process runs. If the Windows host
+/// exits abruptly, closing the last job handle also stops the child process.
 #[cfg(windows)]
-pub(crate) fn hold_process_tree(
+pub fn hold_process_tree(
     child: &tokio::process::Child,
 ) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};

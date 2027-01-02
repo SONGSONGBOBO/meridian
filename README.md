@@ -22,6 +22,12 @@ Meridian Viewer 使用 SwiftUI 和系统播放器，面向 tvOS 17、iOS / iPadO
 
 仅限可信局域网，HTTP 传输未加密。Mac 可以运行 `apps/apple/check.sh mac` 构建 Viewer。其他设备请使用 [Xcode 工程](apps/apple/Meridian.xcodeproj) 和 [构建与验收说明](apps/apple/README.md)。
 
+## 电视直播
+
+带视频功能的工作台支持 [电视直播](docs/LIVE_TV.md)。打开「电视直播 → 管理 → 添加来源」，导入自己的 M3U、TXT、JSON、单条 HLS 地址或网络订阅。来源默认仅主机可见，编辑来源可向已授权设备共享。XMLTV 节目单单独导入和授权。主机提供多线路、检测、回看、时移、预约录像和可选的硬件转码。
+
+[Android TV](apps/android-tv/README.md) 和 [Apple 原生 Viewer](apps/apple/README.md) 可以在未配对时独立添加直播源。电脑和手机浏览器通过主机的「电视直播」收看。优先使用终端硬件解码能力，实际解码器取决于片源、系统和驱动。主机软件视频转码默认关闭。
+
 ## Android TV 快速使用
 
 电视端是独立 APK，支持 Android 8.0 及以上的兼容电视和盒子。电脑负责管理共享文件，电视通过局域网直接读取原片。请使用本次带电视配对功能的桌面端。

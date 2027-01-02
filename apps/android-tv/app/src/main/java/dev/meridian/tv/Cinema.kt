@@ -56,7 +56,10 @@ internal fun Navigation(vm: TvModel) {
             listOf(Tab.HOME, Tab.LIBRARY, Tab.FILES, Tab.FAVORITES, Tab.HISTORY).forEach { entry ->
                 if (entry == Tab.LIBRARY && !session.info.library) return@forEach
                 NavItem(entry.label, tab == entry, narrow) { vm.choose(entry) }
-                if (entry == Tab.HOME) NavItem("哔哩哔哩", false, narrow) { context.openBili() }
+                if (entry == Tab.HOME) {
+                    NavItem("直播", false, narrow, vm::openLive)
+                    NavItem("哔哩哔哩", false, narrow) { context.openBili() }
+                }
             }
         }
         Row(

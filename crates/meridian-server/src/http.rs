@@ -166,6 +166,10 @@ pub fn build_router(
         .route("/api/files/tags/remove", post(files::remove_file_tag));
     #[cfg(feature = "books")]
     let api = api.merge(crate::routes::books::routes());
+    #[cfg(feature = "videos")]
+    let (live_api, live_media) = crate::routes::live::routes(&state.service);
+    #[cfg(feature = "videos")]
+    let api = api.merge(live_api);
     #[cfg(any(feature = "downloads", feature = "library"))]
     let api = api.route("/api/videos/{id}/thumb", get(files::video_thumbnail));
     #[cfg(feature = "downloads")]
@@ -280,6 +284,10 @@ pub fn build_router(
             inject_access_scope,
         ));
 
+    // Native video elements cannot attach a bearer to every HLS subrequest.
+    // Only capability-scoped, short-lived media reads have their own authentication.
+    #[cfg(feature = "videos")]
+    let api = api.merge(live_media);
     Router::new()
         .merge(api)
         .merge(crate::groups::pairing())

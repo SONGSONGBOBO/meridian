@@ -5,6 +5,7 @@ import AVKit
 final class Playback {
     private(set) var player: AVPlayer?
     private(set) var failure: String?
+    private(set) var diagnostic = VideoDiagnostics.general
     private var stream: Stream?
     private var playing: Entry?
     private var timer: Any?
@@ -37,6 +38,11 @@ final class Playback {
                         #if os(iOS)
                         PhoneRemote.shared.detach(self.player)
                         #endif
+                    }
+                    if item.status == .readyToPlay, file.kind == "video" {
+                        let result = await VideoDiagnostics.inspect(item)
+                        guard self.player?.currentItem === item else { return }
+                        self.diagnostic = result
                     }
                     #if os(iOS)
                     if item.status == .readyToPlay { PhoneRemote.shared.changed() }
@@ -99,6 +105,7 @@ struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var playback = Playback()
+    @State private var showDiagnostic = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -107,7 +114,15 @@ struct PlayerScreen: View {
                 Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Text(entry.name).font(.headline).lineLimit(1)
+                if entry.kind == "video" {
+                    Button { showDiagnostic.toggle() } label: {
+                        Image(systemName: "info.circle")
+                    }.accessibilityLabel("解码信息")
+                }
             }.padding(.horizontal).frame(minHeight: 48)
+            if showDiagnostic {
+                Text(playback.diagnostic).font(.caption).padding(.horizontal).padding(.bottom, 8)
+            }
             #endif
             Group {
                 if let failure = playback.failure {
@@ -127,6 +142,18 @@ struct PlayerScreen: View {
         .preferredColorScheme(.dark)
         #if os(tvOS)
         .ignoresSafeArea()
+        .overlay(alignment: .top) {
+            if entry.kind == "video", showDiagnostic {
+                Text(playback.diagnostic)
+                    .font(.caption).padding().background(.black.opacity(0.75), in: Capsule())
+                    .padding(.top, 72).allowsHitTesting(false)
+            }
+        }
+        .task(id: playback.diagnostic) {
+            showDiagnostic = true
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            showDiagnostic = false
+        }
         .onExitCommand { dismiss() }
         #elseif os(macOS)
         .frame(minWidth: 600, idealWidth: 960, minHeight: 400, idealHeight: 600)
@@ -143,7 +170,7 @@ struct PlayerScreen: View {
 }
 
 #if os(macOS)
-private struct SystemPlayer: NSViewRepresentable {
+struct SystemPlayer: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
@@ -152,7 +179,9 @@ private struct SystemPlayer: NSViewRepresentable {
         view.showsFullScreenToggleButton = true
         return view
     }
-    func updateNSView(_ view: AVPlayerView, context: Context) {}
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
 }
 #else
 private struct SystemPlayer: UIViewControllerRepresentable {

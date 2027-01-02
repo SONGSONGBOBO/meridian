@@ -44,6 +44,7 @@ internal class PlaybackProbe(context: Context) : AnalyticsListener, TransferList
             .setInitialBitrateEstimate(DefaultBandwidthMeter.DEFAULT_INITIAL_BITRATE_ESTIMATE)
             .build()
     private var decoder: String? = null
+    private var decoderType: VideoDecoderType? = null
     private var renderEpoch = 0
 
     override fun onTransferInitializing(
@@ -72,6 +73,7 @@ internal class PlaybackProbe(context: Context) : AnalyticsListener, TransferList
         initializationDurationMs: Long,
     ) {
         decoder = decoderName
+        decoderType = actualDecoderType(decoderName)
         renderEpoch++
     }
 
@@ -79,7 +81,10 @@ internal class PlaybackProbe(context: Context) : AnalyticsListener, TransferList
         eventTime: AnalyticsListener.EventTime,
         decoderName: String,
     ) {
-        if (decoder == decoderName) decoder = null
+        if (decoder == decoderName) {
+            decoder = null
+            decoderType = null
+        }
     }
 
     override fun onVideoDisabled(
@@ -87,6 +92,7 @@ internal class PlaybackProbe(context: Context) : AnalyticsListener, TransferList
         decoderCounters: DecoderCounters,
     ) {
         decoder = null
+        decoderType = null
     }
 
     override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
@@ -103,6 +109,7 @@ internal class PlaybackProbe(context: Context) : AnalyticsListener, TransferList
             renderEpoch,
             counters?.droppedBufferCount,
             decoder,
+            decoderType,
         )
     }
 }
@@ -114,6 +121,7 @@ internal data class PlaybackSample(
     val renderEpoch: Int,
     val dropped: Int? = null,
     val decoder: String? = null,
+    val decoderType: VideoDecoderType? = null,
 ) {
     // Measure over the actual monotonic interval, even if the UI thread ran late.
     fun bitsPerSecond(previous: PlaybackSample?): Double? {
@@ -207,7 +215,8 @@ private fun PlaybackProbe.readout(
     return PlaybackReadout(
         "$state   ${clockText(player.currentPosition)} / $duration",
         listOfNotNull(dimensions, sourceFps).joinToString(" · ").ifEmpty { UNKNOWN },
-        listOfNotNull(video?.codec(), sample.decoder ?: UNKNOWN).joinToString(" · "),
+        listOfNotNull(sample.decoderType?.label, video?.codec(), sample.decoder ?: UNKNOWN)
+            .joinToString(" · "),
         audioTrackText(player.audioFormat),
         sample.framesPerSecond(previous)?.let { "%.1f fps".format(Locale.ROOT, it) } ?: UNKNOWN,
         sample.dropped,

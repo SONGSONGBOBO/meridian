@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>在局域网发现并连接你的 Meridian 电脑，用于浏览共享文件和播放媒体。</string>
+    <string>在局域网发现并连接你的 Meridian 电脑，浏览共享文件，播放本地影片和你添加的直播频道。</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_meridian._tcp</string>

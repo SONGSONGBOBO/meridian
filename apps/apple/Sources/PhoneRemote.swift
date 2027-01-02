@@ -7,6 +7,7 @@ import WatchConnectivity
 final class PhoneRemote: NSObject, WCSessionDelegate {
     static let shared = PhoneRemote()
     private weak var player: AVPlayer?
+    private weak var live: LivePlayback?
     private var session: WCSession?
     private var id: UUID?
     private var title = ""
@@ -30,17 +31,19 @@ final class PhoneRemote: NSObject, WCSessionDelegate {
         session.activate()
     }
 
-    func attach(_ player: AVPlayer, name: String) {
+    func attach(_ player: AVPlayer, name: String, live: LivePlayback? = nil) {
         guard session != nil else { return }
         self.player = player
+        self.live = live
         id = UUID()
-        title = String(name.prefix(80))
+        title = LiveURL.displayName(name, fallback: live == nil ? "影片" : "直播")
         changed()
     }
 
     func detach(_ player: AVPlayer?) {
         guard self.player === player else { return }
         self.player = nil
+        live = nil
         id = nil
         title = ""
         changed()
@@ -60,7 +63,12 @@ final class PhoneRemote: NSObject, WCSessionDelegate {
 
     private var snapshot: NowPlaying {
         guard visible, UIApplication.shared.applicationState == .active else { return .inactive }
-        guard let player, player.currentItem?.status == .readyToPlay else { return .idle }
+        guard let player else { return .idle }
+        if let live {
+            return NowPlaying(id: id, title: title, playing: !live.paused,
+                              live: live.target.isLive, buffering: live.waiting, canStep: live.canStep)
+        }
+        guard player.currentItem?.status == .readyToPlay else { return .idle }
         return NowPlaying(id: id, title: title, playing: player.rate != 0)
     }
 
@@ -111,17 +119,22 @@ final class PhoneRemote: NSObject, WCSessionDelegate {
 
     private func handle(_ request: RemoteRequest) async -> NowPlaying {
         guard session?.activationState == .activated else { return .inactive }
-        guard request.controls(snapshot.id), let player, let item = player.currentItem else { return snapshot }
+        guard request.controls(snapshot), let player, let item = player.currentItem else { return snapshot }
         switch request.action {
         case .status: break
         case .play:
+            if let live { live.setPaused(false); break }
             if item.duration.seconds.isFinite && player.currentTime().seconds >= item.duration.seconds {
                 guard await player.seek(to: .zero), request.controls(snapshot.id) else { return snapshot }
             }
             player.play()
-        case .pause: player.pause()
+        case .pause:
+            if let live { live.setPaused(true) } else { player.pause() }
+        case .previousChannel, .nextChannel:
+            live?.step(request.action == .nextChannel ? 1 : -1)
         case .forward, .backward:
             if let target = request.destination(at: player.currentTime().seconds, duration: item.duration.seconds) {
+                if let live { live.seek(to: target); break }
                 await player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                                   toleranceBefore: .zero, toleranceAfter: .zero)
             }

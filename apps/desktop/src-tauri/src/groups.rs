@@ -39,15 +39,14 @@ pub(super) enum Command {
     },
 }
 
-#[tauri::command]
-pub(super) async fn share_groups(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    command: Command,
-) -> Result<Value, String> {
+pub(super) fn require_main(window: &WebviewWindow) -> Result<(), String> {
     let url = window.url().map_err(|_| "无法验证主窗口")?;
+    require_main_origin(window.label(), &url)
+}
+
+pub(super) fn require_main_origin(label: &str, url: &tauri::Url) -> Result<(), String> {
     let origin = (url.scheme(), url.host_str(), url.port());
-    if window.label() != "main"
+    if label != "main"
         || !(matches!(
             origin,
             ("https" | "http", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None)
@@ -59,6 +58,16 @@ pub(super) async fn share_groups(
     {
         return Err("仅限本机桌面端操作".into());
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub(super) async fn share_groups(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    command: Command,
+) -> Result<Value, String> {
+    require_main(&window)?;
     let store = state.share_devices.clone();
     let check = |origin: &str| -> Result<(), String> {
         let share = state.network_share_state();

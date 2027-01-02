@@ -495,6 +495,8 @@ async fn tv_roundtrip() {
     .unwrap();
     let scan = other.service.scan_library().await.unwrap();
     assert_eq!(scan.media_files, 1);
+    #[cfg(feature = "videos")]
+    let _live_fixture = live_tv_fixture(&[&hub, &other], &dir.join("星空 + 海 #1.mp4")).await;
     let group = hub.db.save_group(None, "Family", "Home", vec![]).unwrap();
     hub.add(&group, &other, "Storage").await;
     let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -544,6 +546,54 @@ async fn tv_roundtrip() {
     .await
     .unwrap();
     assert!(result.success() && paired);
+}
+
+// Exercise the actual LAN and delegated playback clients without a third-party source.
+#[cfg(all(feature = "library", feature = "videos"))]
+async fn live_tv_fixture(
+    nodes: &[&Node],
+    sample: &std::path::Path,
+) -> (Vec<ServerHandle>, tokio::task::JoinHandle<()>) {
+    use axum::{http::HeaderMap, routing::get, Router};
+    let data = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-i"])
+        .arg(sample)
+        .args(["-map", "0:v:0", "-c:v", "copy", "-f", "mpegts", "pipe:1"])
+        .output()
+        .unwrap();
+    assert!(data.status.success() && data.stdout.starts_with(&[0x47]));
+    let chunk = axum::body::Bytes::from(data.stdout);
+    let video=Router::new().route("/index.m3u8",get(||async{
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\npart.ts?private=test\n#EXT-X-ENDLIST\n"
+    })).route("/part.ts",get(move|headers:HeaderMap|async move{
+        assert!(!headers.contains_key("authorization"));
+        chunk
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = format!("http://{}/index.m3u8", socket.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(socket, video).await.unwrap() });
+    let mut hosts = Vec::new();
+    let client = Client::builder().no_proxy().build().unwrap();
+    for n in nodes {
+        let local = spawn_server(n.service.clone(), ServerOptions::embedded("fixture"))
+            .await
+            .unwrap();
+        let result = client
+            .post(format!("{}/api/live/sources", local.base_url))
+            .bearer_auth("fixture")
+            .header("X-Meridian-Workspace", n.service.workspace_id())
+            .json(&json!({"kind":"list","name":"合成直播","text":source,"lan":true,"share":"all"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            result.status().is_success(),
+            "{}",
+            result.text().await.unwrap()
+        );
+        hosts.push(local);
+    }
+    (hosts, task)
 }
 
 /// The Swift probe creates a silent movie with AVFoundation, then exercises

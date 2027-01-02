@@ -5,6 +5,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -43,6 +44,10 @@ class LiveServerTest {
             val host = hub.connect(hub.peers().single())
             val info = host.info()
             assertTrue(info.library)
+            if (hubInfo.liveTv) {
+                checkLive(Session(hub, hubInfo, hub))
+                checkLive(Session(host, info, hub))
+            }
             assertNotEquals(hubInfo.namespace, info.namespace)
             val file = host.files("", 0).entries.single { it.kind == "video" }
             val movie = host.library(0).entries.single()
@@ -69,6 +74,41 @@ class LiveServerTest {
                     source.close()
                 }
             }
+        }
+    }
+
+    private suspend fun checkLive(session: Session) {
+        val provider = session.liveCatalog()
+        assertFalse(provider.admin)
+        val channel = provider.channels.single()
+        assertEquals("合成直播", channel.name)
+        assertNull(channel.lines.single().url)
+        val stream = provider.play(LiveRequest(channel), LiveRoute(0, "auto"))
+        assertEquals("proxy", stream.mode)
+        val gateway = requireNotNull(stream.gateway)
+        val client = liveHttpClient(gateway)
+        val request = Request.Builder().url(gateway).build()
+        try {
+            val text = client.newCall(request).execute().use {
+                assertEquals(200, it.code)
+                requireNotNull(it.body).string()
+            }
+            assertTrue(text.startsWith("#EXTM3U"))
+            assertFalse(text.contains("private="))
+            val segment = text.lineSequence().first { it.endsWith(".ts") }
+            val target = requireNotNull(gateway.resolve(segment))
+            client.newCall(request.newBuilder().url(target).build()).execute().use {
+                assertEquals(200, it.code)
+                val bytes = requireNotNull(it.body).bytes()
+                assertTrue(bytes.size > 188)
+                assertEquals(0x47, bytes[0].toInt())
+                assertEquals(0x47, bytes[188].toInt())
+            }
+        } finally {
+            provider.stopLive(requireNotNull(stream.sessionId))
+        }
+        withTimeout(10_000) {
+            while (client.newCall(request).execute().use { it.code } != 404) delay(100)
         }
     }
 }

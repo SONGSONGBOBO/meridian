@@ -98,13 +98,15 @@ final class WatchRemote: ObservableObject {
 
     func send(_ action: RemoteRequest.Action) {
         guard active, !busy, action == .status || item?.id != nil else { return }
+        let request = RemoteRequest(action: action, id: item?.id)
+        guard action == .status || request.controls(item ?? .idle) else { return }
         guard transport.state == .reachable else { sync(); return }
         busy = true
         sequence += 1
         let current = sequence
         let failure: State = action == .status && state != .confirming ? .connecting : .confirming
         schedule(after: .seconds(RemoteRequest.timeout)) { $0.finish(current, nil, failure) }
-        transport.send(RemoteRequest(action: action, id: item?.id)) { [weak self] reply in
+        transport.send(request) { [weak self] reply in
             self?.finish(current, reply, failure)
         }
     }

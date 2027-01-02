@@ -50,6 +50,19 @@ data class Playback(
 
 class TvModel(application: Application) : AndroidViewModel(application) {
     private val accounts = Accounts(application)
+    internal val live = LiveLibrary(application, viewModelScope, accounts)
+    internal var liveOpen by mutableStateOf(false)
+        private set
+
+    internal fun openLive() {
+        if (session == null || location.tab == Tab.SERVERS || ticket != null) cancel()
+        liveOpen = true
+    }
+
+    internal fun closeLive() {
+        liveOpen = false
+    }
+
     var temporary by mutableStateOf(false)
         private set
 
@@ -155,6 +168,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
         }
         val server = Server.direct(origin, credential)
         val info = server.info()
+        live.clearHost(origin)
         temporary =
             withContext(Dispatchers.IO) {
                 runCatching { accounts.save(origin, credential) }.isFailure
@@ -165,7 +179,12 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun remember(address: String) = task {
         val server = withContext(Dispatchers.IO) { accounts.open(address) }
-        val info = server.info()
+        val info = try {
+            server.info()
+        } catch (e: HttpFailure) {
+            if (e.status == 401 || e.status == 403) live.clearHost(address)
+            throw e
+        }
         temporary = false
         enter(Session(server, info, server))
     }
@@ -173,6 +192,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
     fun forget(address: String) {
         cancel()
         accounts.remove(address)
+        live.clearHost(address)
         addresses = accounts.names()
         if (session?.home?.origin == address) {
             session = null
@@ -238,6 +258,7 @@ class TvModel(application: Application) : AndroidViewModel(application) {
 
     fun back(): Boolean {
         when {
+            liveOpen -> closeLive()
             playing != null -> playing = null
             photo != null -> photo = null
             busy -> cancel()

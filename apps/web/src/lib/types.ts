@@ -51,6 +51,7 @@ export interface ParseSettings {
 }
 
 export interface SystemInfo extends ParseSettings {
+  directoryOnly?: boolean;
   maxUploadBytes?: number;
   resumableUploadBytes?: number;
   imageThumbnails?: boolean;

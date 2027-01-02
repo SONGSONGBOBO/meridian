@@ -14,7 +14,7 @@ const pages = {
   library: ['LibraryPage'],
   downloads: ['DownloadsPage'],
   clipboard: ['ClipboardPage'],
-  videos: ['VideosPage', 'WatchPage'],
+  videos: ['VideosPage', 'WatchPage', 'LivePage'],
   vision: ['VisionPage'],
 };
 const endpoints = {
@@ -22,7 +22,7 @@ const endpoints = {
   library: ['/api/library'],
   downloads: ['/api/downloads'],
   clipboard: ['/api/clipboard'],
-  videos: ['/api/media/videos', '/api/media/folder'],
+  videos: ['/api/media/videos', '/api/media/folder', '/api/live/'],
   vision: ['/api/vision'],
 };
 

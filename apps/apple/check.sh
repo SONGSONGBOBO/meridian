@@ -9,6 +9,12 @@ swift=(xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-appl
 art=(apps/android-tv/app/src/main/res/drawable-nodpi/{fjords,scenes}.webp)
 
 case "${1:-test}" in
+  live-core)
+    swiftc -parse-as-library -swift-version 5 -D LIVE_PORTABLE_TESTS -warnings-as-errors \
+      apps/apple/Shared/{LiveMedia,Remote}.swift apps/apple/Sources/{LiveModels,LivePlaylist,LiveGateway}.swift \
+      apps/apple/Tests/LiveChecks.swift -o "$out/live-core"
+    "$out/live-core"
+    ;;
   test|live|screens)
     "${swift[@]}" -D CHECKS -warnings-as-errors "${sources[@]}" apps/apple/Watch/WatchRemote.swift apps/apple/Tests/*.swift -o "$out/checks"
     "$out/checks"
@@ -66,5 +72,5 @@ case "${1:-test}" in
     fi
     du -sh "$watch"
     ;;
-  *) echo "Usage: $0 [test|live|screens|mac|status|xcode]" >&2; exit 2 ;;
+  *) echo "Usage: $0 [test|live-core|live|screens|mac|status|xcode]" >&2; exit 2 ;;
 esac

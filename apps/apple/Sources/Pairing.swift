@@ -64,6 +64,7 @@ private struct PairButtonStyle: ButtonStyle {
 
 struct PairingView: View {
     @Bindable var session: Session
+    var openLive: () -> Void = {}
     @State private var discovery = Discovery()
     @State private var token = ""
     @State private var manual = false
@@ -78,7 +79,7 @@ struct PairingView: View {
                         HStack(alignment: .center, spacing: 48) {
                             VStack(alignment: .leading, spacing: 18) {
                                 Wordmark()
-                                Text("浏览共享文件\n播放本地影片")
+                                Text("浏览共享文件\n看影片和直播")
                                     .font(.system(size: television ? 78 : 45, weight: .bold))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -130,6 +131,16 @@ struct PairingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Button("取消申请") { session.cancel() }
             } else {
+                Button {
+                    openLive()
+                } label: {
+                    Label("看直播 · 无需连接电脑", systemImage: "tv")
+                        .frame(maxWidth: .infinity, minHeight: television ? 56 : 44)
+                }
+                #if !os(tvOS)
+                .buttonStyle(.bordered)
+                #endif
+                Divider()
                 Text("连接电脑").font(.title.bold())
                 Text("在电脑端打开「设置与系统 → 授权设备」，开启网络共享。")
                     .foregroundStyle(.white.opacity(0.82)).fixedSize(horizontal: false, vertical: true)

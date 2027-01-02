@@ -37,13 +37,7 @@ struct Endpoint: Equatable, Sendable {
         if raw.hasSuffix("/") { raw.removeLast() }
         let parts = raw.split(separator: ":", omittingEmptySubsequences: false)
         guard (1...2).contains(parts.count) else { throw ClientError.address }
-        let octets = parts[0].split(separator: ".", omittingEmptySubsequences: false)
-        let ip = octets.compactMap { UInt8($0) }
-        guard octets.count == 4, ip.count == 4,
-              ip.map(String.init).joined(separator: ".") == parts[0],
-              ip[0] == 10 || ip[0] == 127 ||
-              (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && (16...31).contains(ip[1])) ||
-              (ip[0] == 100 && (64...127).contains(ip[1])) else { throw ClientError.address }
+        guard LiveURL.isLAN(String(parts[0])) else { throw ClientError.address }
         let port = parts.count == 2 ? String(parts[1]) : (explicitHTTP ? "80" : "9001")
         guard let number = UInt16(port), number > 0, String(number) == port else {
             throw ClientError.address
@@ -74,6 +68,7 @@ struct Capabilities: Decodable, Sendable {
     let serverId: String
     let rootId: String
     let library: Bool
+    var liveTv: Bool?
 
     var scope: String { serverId + "/" + rootId }
 }
@@ -140,16 +135,25 @@ private final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Senda
 enum Transport {
     static let main = pool(6)
     static let images = pool(3)
+    private static let liveOpenings = pool(3, requestTimeout: LiveGateway.openTimeout,
+                                           resourceTimeout: LiveGateway.openTimeout + 3)
 
-    private static func pool(_ connections: Int) -> URLSession {
+    // A URLRequest timeout alone cannot raise URLSession's resource deadline.
+    // Keep catalog, guide and stop traffic off slow FFmpeg opening connections.
+    static func livePool(for request: URLRequest) -> URLSession {
+        request.httpMethod == "POST" && request.url?.path == "/api/live/play" ? liveOpenings : main
+    }
+
+    private static func pool(_ connections: Int, requestTimeout: TimeInterval = 15,
+                             resourceTimeout: TimeInterval = 35) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 35
+        config.timeoutIntervalForRequest = requestTimeout
+        config.timeoutIntervalForResource = resourceTimeout
         config.httpMaximumConnectionsPerHost = connections
         return URLSession(configuration: config)
     }
