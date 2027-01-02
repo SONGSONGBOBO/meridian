@@ -240,3 +240,43 @@ async fn watching_is_opt_in_and_detects_changes_without_scanning_other_folders()
     s.music_remove_folder(&id).await.unwrap();
     s.shutdown().await;
 }
+
+#[tokio::test]
+async fn watching_rescans_when_a_directory_is_moved_into_a_watched_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = service(&dir, "watched").await;
+    let music = s.root().join("songs");
+    fs::create_dir_all(&music).unwrap();
+    let incoming = dir.path().join("incoming").join("album");
+    fs::create_dir_all(&incoming).unwrap();
+    fs::write(incoming.join("moved.wav"), wav()).unwrap();
+    let _id = s.music_add_folder("songs".into()).await.unwrap();
+    let config = s.music_collection(true).await.unwrap();
+    let watch = Monitor::default();
+    let scan = Scan::default();
+    let status = watch
+        .configure(&s, &scan, &config.folders, Some(true))
+        .await
+        .unwrap();
+    assert_eq!(status.watching, 1);
+    while scan.status().running {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(scan.status().scanned, 0);
+    fs::rename(&incoming, music.join("album")).unwrap();
+    for _ in 0..100 {
+        if s.music_collection(false).await.unwrap().count == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    }
+    assert_eq!(s.music_collection(false).await.unwrap().count, 1);
+    while scan.status().running {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        scan.status().scanned >= 1,
+        "a moved directory must trigger a full verification walk"
+    );
+    s.shutdown().await;
+}

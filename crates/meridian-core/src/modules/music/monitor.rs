@@ -1,5 +1,5 @@
-//! Opt-in, workspace scoped watching. The callbacks do not read metadata or
-//! touch SQLite. A single consumer coalesces changes and verifies every path.
+//! Opt-in, workspace scoped watching. The callbacks do not touch SQLite. A
+//! single consumer coalesces changes and verifies every path.
 use super::{access, applies, error, AppService, Folder, Result, Scan};
 use crate::{models::AccessScope, modules::files::file_kind_from_name};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -39,6 +39,61 @@ struct Root {
     logical: String,
     binding: String,
     dir: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use notify::{
+        event::{CreateKind, ModifyKind},
+        Event, EventKind,
+    };
+    use std::{
+        collections::BTreeMap,
+        fs::{self, Metadata},
+        os::unix::fs::MetadataExt,
+        path::{Path, PathBuf},
+    };
+
+    #[derive(Default)]
+    pub(super) struct RootIdentities(BTreeMap<PathBuf, (u64, u64)>);
+
+    impl RootIdentities {
+        pub(super) fn record(&mut self, path: &Path, metadata: &Metadata) {
+            self.0
+                .insert(path.to_owned(), (metadata.dev(), metadata.ino()));
+        }
+
+        fn same_directory(&self, path: &Path) -> bool {
+            let Some(expected) = self.0.get(path) else {
+                return false;
+            };
+            fs::symlink_metadata(path).is_ok_and(|metadata| {
+                metadata.is_dir() && (metadata.dev(), metadata.ino()) == *expected
+            })
+        }
+
+        pub(super) fn classify(&self, mut event: Event) -> Option<Event> {
+            if event.need_rescan() || event.paths.is_empty() {
+                return Some(event);
+            }
+            match event.kind {
+                EventKind::Create(CreateKind::Folder)
+                | EventKind::Modify(
+                    ModifyKind::Metadata(_) | ModifyKind::Data(_) | ModifyKind::Any,
+                ) => {
+                    // FSEvents can replay the creation and metadata updates of a
+                    // just-configured root after watch() returns. Suppress those
+                    // only while the path still refers to the original directory.
+                    event.paths.retain(|path| !self.same_directory(path));
+                    if event.paths.is_empty() {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            Some(event)
+        }
+    }
 }
 
 impl Monitor {
@@ -95,7 +150,34 @@ impl Monitor {
             let overflow = Arc::new(AtomicBool::new(false));
             let flag = overflow.clone();
             let (watcher, roots) = tokio::task::spawn_blocking(move || {
+                let mut candidates = Vec::new();
+                #[cfg(target_os = "macos")]
+                let mut identities = macos::RootIdentities::default();
+                for (id, path) in wanted {
+                    let Ok(entry) = access::resolve_dir_path(&ctx, &path) else {
+                        continue;
+                    };
+                    let Some(dir) = entry.canonical else { continue };
+                    #[cfg(target_os = "macos")]
+                    if let Ok(metadata) = std::fs::symlink_metadata(&dir) {
+                        identities.record(&dir, &metadata);
+                    }
+                    candidates.push(Root {
+                        id,
+                        logical: path,
+                        binding: super::binding(&entry.space_root),
+                        dir,
+                    });
+                }
                 let mut w = notify::recommended_watcher(move |event: notify::Result<Event>| {
+                    #[cfg(target_os = "macos")]
+                    let event: notify::Result<Event> = match event {
+                        Ok(event) => match identities.classify(event) {
+                            Some(event) => Ok(event),
+                            None => return,
+                        },
+                        Err(error) => Err(error),
+                    };
                     let changes = match event {
                         Ok(e) if matches!(e.kind, EventKind::Access(_)) => return,
                         Ok(e) if !e.need_rescan() => e.paths,
@@ -108,20 +190,11 @@ impl Monitor {
                 .ok();
                 let mut roots = Vec::new();
                 if let Some(watcher) = &mut w {
-                    for (id, path) in wanted {
-                        let Ok(entry) = access::resolve_dir_path(&ctx, &path) else {
-                            continue;
-                        };
-                        let Some(dir) = entry.canonical else { continue };
-                        if watcher.watch(&dir, RecursiveMode::Recursive).is_err() {
+                    for root in candidates {
+                        if watcher.watch(&root.dir, RecursiveMode::Recursive).is_err() {
                             continue;
                         }
-                        roots.push(Root {
-                            id,
-                            logical: path,
-                            binding: super::binding(&entry.space_root),
-                            dir,
-                        });
+                        roots.push(root);
                     }
                 }
                 (w, roots)
@@ -268,10 +341,11 @@ async fn consume(
     }
 }
 
-#[cfg(all(windows, test))]
+#[cfg(all(any(windows, target_os = "macos"), test))]
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn watch_suffix_matches_the_same_local_or_unc_volume_only() {
         let dir = Path::new(r"\\?\D:\work\music");
@@ -288,5 +362,67 @@ mod tests {
         );
         assert!(relative_change(dir, Path::new(r"\\box\other\music\song.wav")).is_none());
         assert!(!visible(Path::new(r"..\song.wav")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn late_root_events_only_suppress_the_original_watched_directory() {
+        use notify::event::{
+            CreateKind, DataChange, Flag, MetadataKind, ModifyKind, RemoveKind, RenameMode,
+        };
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("songs");
+        fs::create_dir(&root).unwrap();
+        let mut ids = macos::RootIdentities::default();
+        ids.record(&root, &fs::symlink_metadata(&root).unwrap());
+
+        let create = Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.clone());
+        assert!(ids.classify(create.clone()).is_none());
+        for kind in [
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Extended)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+        ] {
+            assert!(ids
+                .classify(Event::new(kind).add_path(root.clone()))
+                .is_none());
+        }
+
+        let child = root.join("album");
+        let mixed = create.clone().add_path(child.clone());
+        assert_eq!(ids.classify(mixed).unwrap().paths, [child]);
+        let rescan = create.clone().set_flag(Flag::Rescan);
+        assert!(ids.classify(rescan).unwrap().need_rescan());
+        assert!(ids
+            .classify(Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(root.clone()))
+            .is_some());
+        assert!(ids
+            .classify(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any)))
+                    .add_path(root.clone())
+            )
+            .is_some());
+        assert!(ids
+            .classify(Event::new(EventKind::Other).add_path(root.clone()))
+            .is_some());
+
+        let original = tmp.path().join("old");
+        fs::rename(&root, &original).unwrap();
+        assert!(ids.classify(create.clone()).is_some());
+        assert!(ids
+            .classify(
+                Event::new(EventKind::Modify(ModifyKind::Metadata(
+                    MetadataKind::Extended
+                )))
+                .add_path(root.clone())
+            )
+            .is_some());
+        std::os::unix::fs::symlink(&original, &root).unwrap();
+        assert!(ids.classify(create.clone()).is_some());
+        fs::remove_file(&root).unwrap();
+        fs::create_dir(&root).unwrap();
+        assert!(ids.classify(create).is_some());
     }
 }
